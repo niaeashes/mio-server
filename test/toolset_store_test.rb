@@ -161,6 +161,32 @@ class ToolsetStoreTest < Minitest::Test
     assert_equal "requested", store.request("weather")["status"]
   end
 
+  # A mailbox-like API: the family's data, mail written by others, at a
+  # place that holds the data already. The family grants internal by
+  # approving the file; the default is external.
+  def test_an_internal_toolset_can_be_used_with_the_familys_data
+    mailbox = WEATHER.sub("name: weather", "name: mailbox").sub("name: forecast", "name: find_mail")
+                     .sub("  private_input: false", "  private_input: true\n  egress: internal")
+    out = tools.call("propose_toolset", { "definition" => mailbox }, { kind: "chat" })
+    assert_includes out, "touches the family's data; effect: read; the family's data may be sent there (egress internal)"
+    assert_equal "internal", @toolsets.read("proposed", "mailbox").dig("traits", "egress") # shown when the family approves
+    @toolsets.approve("mailbox", by: "Ken")
+    assert_equal({ "egress" => "internal", "private_input" => true, "untrusted_output" => true, "effect" => "read" },
+                 @toolsets.list.first["traits"])
+    @toolsets.propose(YAML.dump(Mio::Practices.find("tavily").definition))
+    @toolsets.approve("tavily", by: "Ken")
+
+    inside = @mindsets.propose(name: "mail-digest", description: "Sums up the day's mail", prompt: "Sum it up.", toolsets: %w[mailbox],
+                               llm: "local")
+    assert_equal ["inside", "internal"], [inside.side, inside.traits["egress"]]
+    e = assert_raises(ArgumentError) do
+      @mindsets.propose(name: "mail-digest", description: "d", prompt: "p", toolsets: %w[mailbox tavily], llm: "local")
+    end
+    assert_includes e.message, "private input, untrusted output and external egress"
+    assert_raises(H::Error) { @toolsets.propose(mailbox.sub("egress: internal", "egress: trusted")) }
+    assert_equal "external", H.new(YAML.safe_load(WEATHER)).egress
+  end
+
   def test_the_app_reads_declines_and_retires
     @toolsets.propose(WEATHER)
     app = signed_in_app(db: @db, hub: Mio::Hub.new, worker: nil, persona: persona, toolsets: @toolsets)

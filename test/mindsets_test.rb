@@ -44,11 +44,21 @@ class MindsetsTest < Minitest::Test
   end
 
   def test_taint_leaves_read_tools_and_with_private_input_no_egress
-    trusted = M::Toolset.new(name: "calendar", tools: %w[read_calendar], egress: :trusted, private_input: true, untrusted_output: false, effect: :read)
-    m = M::Mindset.new(name: "m", toolsets: [M::RECORDS, M::TASKS, trusted])
-    assert_equal %w[status read_history search_history create_task read_calendar], m.tool_names
-    assert_equal %w[status read_history search_history], m.tool_names(tainted: true)
+    # A mailbox: the family's data, mail written by others (untrusted), at a
+    # place that holds it already (internal). Reading it taints the job,
+    # and the job may still read it.
+    mail = M::Toolset.new(name: "mail", tools: %w[read_mail], egress: :internal, private_input: true, untrusted_output: true, effect: :read)
+    m = M::Mindset.new(name: "m", toolsets: [M::RECORDS, M::TASKS, mail])
+    assert_equal %w[status read_history search_history create_task read_mail], m.tool_names
+    assert_equal %w[status read_history search_history read_mail], m.tool_names(tainted: true)
     refute m.allowed?("create_task", tainted: true)
+    # Beside a place outside (external), it is refused outright.
+    web = M::Toolset.new(name: "web", tools: %w[look_up], egress: :external, private_input: false, untrusted_output: false, effect: :read)
+    assert_raises(ArgumentError) { M::Mindset.new(name: "bad", toolsets: [mail, web]) }
+    # With family data and no untrusted output, an external one may sit beside; once tainted, it goes.
+    calendar = M::Toolset.new(name: "calendar", tools: %w[read_calendar], egress: :internal, private_input: true, untrusted_output: false, effect: :read)
+    m = M::Mindset.new(name: "m", toolsets: [calendar, web])
+    assert_equal %w[read_calendar], m.tool_names(tainted: true)
     # Without family data, egress stays; anything with an effect does not.
     poster = M::Toolset.new(name: "poster", tools: %w[post], egress: :external, private_input: false, untrusted_output: true, effect: :world)
     out = M::Mindset.new(name: "out", toolsets: [TAVILY.toolset, M::FETCH, poster])

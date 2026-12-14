@@ -17,15 +17,17 @@ module Mio
   # "{{args.<name>}}". No other templating, so a request has no shape the
   # file did not give it.
   #
-  # Traits: egress and untrusted output follow from the origin (an API
-  # outside the house: external, untrusted). What the code cannot tell
-  # (whether it touches the family's data, what it changes) is the file's,
-  # which the family writes or approves.
+  # Traits: its output is always untrusted (nothing shows who wrote what an
+  # API returns). egress is external unless the file says internal: that
+  # the origin is a place the family's data may go (their own mailbox,
+  # say), a loosening the family grants by approving the file. Whether it
+  # touches the family's data and what it changes are the file's too.
   class HTTPToolset
     class Error < StandardError; end
 
     METHODS = %w[GET POST PUT PATCH DELETE].freeze
     EFFECTS = %w[read write world].freeze
+    EGRESS = %w[external internal].freeze
     NAME = /\A[a-z][a-z0-9-]{1,39}\z/
     TOOL_NAME = /\A[a-z][a-z0-9_]{1,63}\z/
     PLACEHOLDER = /\A\{\{args\.([a-z0-9_]+)\}\}\z/
@@ -41,7 +43,7 @@ module Mio
       def fields_of(kind) = fields.select { |_, spec| spec.is_a?(Hash) && spec["kind"] == kind }.keys
     end
 
-    attr_reader :name, :description, :origin, :slot, :private_input, :effect, :tools
+    attr_reader :name, :description, :origin, :slot, :private_input, :effect, :egress, :tools
 
     def initialize(data, source: nil)
       where = source ? "#{source}: " : ""
@@ -58,6 +60,8 @@ module Mio
       raise Error, "#{where}traits.private_input: true or false" unless [true, false].include?(@private_input)
       @effect = traits["effect"].to_s
       raise Error, "#{where}traits.effect: one of #{EFFECTS.join(", ")}" unless EFFECTS.include?(@effect)
+      @egress = (traits["egress"] || "external").to_s
+      raise Error, "#{where}traits.egress: one of #{EGRESS.join(", ")}" unless EGRESS.include?(@egress)
       list = data["tools"]
       raise Error, "#{where}tools: a list" unless list.is_a?(Array) && !list.empty?
       @tools = list.map { tool(_1, where) }.to_h { [_1.name, _1] }
@@ -73,7 +77,7 @@ module Mio
 
     # As a Mindsets::Toolset.
     def toolset
-      Mindsets::Toolset.new(name: @name, tools: @tools.keys, egress: :external, private_input: @private_input,
+      Mindsets::Toolset.new(name: @name, tools: @tools.keys, egress: @egress.to_sym, private_input: @private_input,
                             untrusted_output: true, effect: @effect.to_sym, credentials: @slot ? [@slot.name] : [],
                             definitions: definitions)
     end
