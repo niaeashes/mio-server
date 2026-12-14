@@ -5,6 +5,7 @@ require_relative "mio/urls"
 require_relative "mio/persona"
 require_relative "mio/ollama"
 require_relative "mio/openai_compatible"
+require_relative "mio/credentials"
 require_relative "mio/web"
 require_relative "mio/tools"
 require_relative "mio/inferences"
@@ -39,6 +40,10 @@ module Mio
     ENV["TZ"] = config.time_zone
     db = DB.new(config.db_path, logger: logger)
     logger = Logs::Recorder.new(logger, db: db, keep_days: config.log_keep_days)
+    # Entered by the family in the app, used only as the slots say; never in a log line.
+    credentials = Credentials::Store.new(db: db, slots: Mindsets::SLOTS, logger: logger,
+                                         cipher: Credentials::Cipher.load(env: ENV, path: config.credentials_key_path, logger: logger))
+    logger.mask = ->(text) { credentials.mask(text) }
     persona = Persona.load(config.persona_path)
     logger.info("persona: #{File.file?(config.persona_path) ? config.persona_path : "none (no #{config.persona_path})"}")
     hub = Hub.new
@@ -63,11 +68,13 @@ module Mio
     search = case config.search_api
              when "tavily"
                TavilySearch.new(api_key: config.search_api_key, max_results: config.search_max_results,
-                                snippet_chars: config.search_snippet_chars)
+                                snippet_chars: config.search_snippet_chars, credentials: credentials)
              end
     fetcher = Fetcher.new(runtime: config.container_runtime, image: config.fetcher_image,
                           max_chars: config.fetch_max_chars, timeout: config.fetch_timeout, logger: logger)
-    logger.warn("search.api_key_env is not set; web_search will fail") if config.search_api_key.to_s.empty?
+    if config.search_api_key.to_s.empty? && !credentials.usable?(TavilySearch::CREDENTIAL.name)
+      logger.warn("the tavily credential is not set (ask Mio for it in the chat); web_search will fail")
+    end
 
     # --- inside ---
     reminders = Reminders.new(db: db)
@@ -81,7 +88,8 @@ module Mio
     desk = TaskDesk.new(db: db, cleanser: cleanser, hub: hub, logger: logger)
     heartbeat_items = Heartbeat::Items.new(config.heartbeat_path)
     tools = Tools.new(db: db, assistant_name: persona.name, task_desk: desk, documents: documents,
-                      heartbeat_items: heartbeat_items, reminders: reminders, sessions: sessions, mindsets: mindsets)
+                      heartbeat_items: heartbeat_items, reminders: reminders, sessions: sessions, mindsets: mindsets,
+                      credentials: credentials, hub: hub)
 
     # heartbeat.md is read for every job, so edits apply without a restart.
     factory = lambda do |on_status|
@@ -112,7 +120,7 @@ module Mio
     logger.info("sign-in: passkeys at #{auth.origin}")
     App.new(db: db, hub: hub, worker: worker, persona: persona, documents: documents, reminders: reminders,
             heartbeat_items: heartbeat_items, sessions: sessions, usage_links: usage_links, auth: auth, logger: logger,
-            mindsets: mindsets)
+            mindsets: mindsets, credentials: credentials)
   end
 
   # Build one inference client from a named Config::LLM. Both kinds answer

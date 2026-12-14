@@ -6,7 +6,7 @@ class MindsetsTest < Minitest::Test
   def names(defs) = defs.map { _1.dig(:function, :name) }
 
   def test_every_built_in_tool_is_in_exactly_one_toolset
-    all = [M::RECORDS, M::SESSION, M::SCHEDULES, M::TASKS, M::MINDSETS, M::WEB].flat_map(&:tools)
+    all = [M::RECORDS, M::SESSION, M::SCHEDULES, M::TASKS, M::MINDSETS, M::CREDENTIALS, M::WEB].flat_map(&:tools)
     assert_equal names(M.catalog).sort, all.sort
     assert_equal all.uniq, all
   end
