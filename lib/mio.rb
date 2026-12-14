@@ -76,7 +76,7 @@ module Mio
     rules = Privacy::Rules.new(path: config.private_terms_path, db: db)
     cleanser = Privacy::Cleanser.new(rules: rules, llm: llm, logger: logger)
     # Proposed by Mio, made active by the family (in the app).
-    mindsets = Mindsets::Store.new(config.mindsets_dir, llms: config.llms.map(&:name), rules: rules)
+    mindsets = Mindsets::Store.new(config.mindsets_dir, llms: config.llms.to_h { [_1.name, _1.data] }, rules: rules)
     logger.info("mindsets: #{config.mindsets_dir}")
     desk = TaskDesk.new(db: db, cleanser: cleanser, hub: hub, logger: logger)
     heartbeat_items = Heartbeat::Items.new(config.heartbeat_path)

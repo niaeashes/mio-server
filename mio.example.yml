@@ -1,11 +1,14 @@
 # Copy to mio.yml. This file is read once at startup.
 # API keys belong in .env; api_key_env names the variable, not the key itself.
+# data: what an endpoint may be given. private: the family's data too (agent.llm must be);
+# public (the default): only what may go outside. Mark private only endpoints you trust with it.
 # Relative paths are relative to the project root.
 llms:
   local:
     api: ollama
     url: http://<ollama-host>:11434  # the machine Ollama runs on
     model: muse-glimmer:30b-mlx
+    data: private
     num_ctx: 16384
     keep_alive: 24h
     timeout: 900
@@ -14,6 +17,7 @@ llms:
     url: https://api.together.xyz/v1
     model: meta-models/Muse-Glimmer-30B
     api_key_env: TOGETHER_API_KEY
+    data: public                 # research and defined mindsets only
     timeout: 180
     reasoning_effort: medium     # tool phase; empty means do not send
     rewrite_reasoning_effort:   # rewrite phase

@@ -8,7 +8,7 @@ class MindsetStoreTest < Minitest::Test
     @dir = Dir.mktmpdir
     @terms = File.join(@dir, "private_terms.txt")
     File.write(@terms, "Sakura Elementary\n")
-    @store = Mio::Mindsets::Store.new(File.join(@dir, "mindsets"), llms: %w[local cloud],
+    @store = Mio::Mindsets::Store.new(File.join(@dir, "mindsets"), llms: { "local" => "private", "cloud" => "public" },
                                       rules: Mio::Privacy::Rules.new(path: @terms, db: @db))
   end
 
@@ -77,6 +77,21 @@ class MindsetStoreTest < Minitest::Test
     File.write(path, File.read(path).sub("three or more shops", "Sakura Elementary"))
     assert_raises(ArgumentError) { @store.approve("price-compare", by: "Ken") }
     assert_nil @store.active("price-compare")
+  end
+
+  # A toolset with the family's data (one day, say, a mailbox): only on an
+  # endpoint mio.yml marks private, and never beside the Web.
+  def test_family_data_needs_a_private_endpoint
+    mail = Mio::Mindsets::Toolset.new(name: "mail", tools: %w[read_mail], egress: :none, private_input: true,
+                                      untrusted_output: true, effect: :read)
+    store = Mio::Mindsets::Store.new(File.join(@dir, "m2"), llms: { "local" => "private", "cloud" => "public" },
+                                     definable: { "mail" => mail, "web" => Mio::Mindsets::WEB })
+    args = { name: "mail-digest", description: "Sums up the day's mail", prompt: "Sum up today's mail.", toolsets: %w[mail] }
+    assert_includes assert_raises(ArgumentError) { store.propose(**args, llm: "cloud") }.message, "data: private in mio.yml (local)"
+    assert_raises(ArgumentError) { store.propose(**args) } # none named
+    assert_equal "inside", store.propose(**args, llm: "local").side
+    e = assert_raises(ArgumentError) { store.propose(**args, toolsets: %w[mail web], llm: "local") }
+    assert_includes e.message, "private input, untrusted output and external egress"
   end
 
   def test_remove_and_names_that_cannot_be_opened

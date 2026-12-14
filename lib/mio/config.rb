@@ -22,9 +22,15 @@ module Mio
     # One named inference endpoint. api_key_env names an environment variable;
     # the key itself never appears in the YAML file. usage: an http(s) URL of
     # the service's own usage / billing page, only shown as a link in the app.
+    # data: what it may be given, written by the family (an endpoint sees
+    # the whole context, and nothing but this file can tell where it goes):
+    # private (the family's data too) or public (only what may go outside;
+    # the default).
     class LLM
+      DATA = %w[private public].freeze
+
       attr_reader :name, :api, :url, :model, :num_ctx, :keep_alive, :timeout,
-                  :reasoning_effort, :rewrite_reasoning_effort, :prices, :api_key_env, :usage
+                  :reasoning_effort, :rewrite_reasoning_effort, :prices, :api_key_env, :usage, :data
 
       def initialize(name, values, env: ENV)
         @name = name
@@ -40,10 +46,13 @@ module Mio
         @prices = nil unless @prices&.size == 3
         @api_key_env = values["api_key_env"]
         @usage = values["usage"]
+        @data = values["data"] || "public"
         @env = env
       end
 
       def api_key = api_key_env ? @env[api_key_env] : nil
+
+      def private? = data == "private"
     end
 
     def self.root = ROOT
@@ -66,14 +75,15 @@ module Mio
     def initialize(values = {}, logger: nil, env: ENV)
       values = normalize_map(values, "")
       reject_unknown(values, %w[llms agent research documents mindsets search fetch heartbeat logs auth db persona time_zone], "")
-      llms = normalize_map(values.fetch("llms", { "local" => {} }), "llms")
+      # Without llms: the Ollama on this machine, which may see everything.
+      llms = normalize_map(values.fetch("llms", { "local" => { "data" => "private" } }), "llms")
       raise Error, "llms: at least one inference endpoint is required" if llms.empty?
 
       @llms = llms.to_h do |name, settings|
         prefix = "llms.#{name}"
         settings = normalize_map(settings, prefix)
         reject_unknown(settings, %w[api url model api_key_env timeout num_ctx keep_alive reasoning_effort
-                                    rewrite_reasoning_effort prices usage], prefix)
+                                    rewrite_reasoning_effort prices usage data], prefix)
         api = string(settings, "api", "#{prefix}.api", default: "ollama")
         raise Error, "#{prefix}.api: must be ollama or openai, got #{api.inspect}" unless %w[ollama openai].include?(api)
 
@@ -97,6 +107,10 @@ module Mio
         settings["api_key_env"] = string(settings, "api_key_env", "#{prefix}.api_key_env")
         settings["keep_alive"] = string(settings, "keep_alive", "#{prefix}.keep_alive")
         settings["usage"] = web_url(settings, "usage", "#{prefix}.usage")
+        data = string(settings, "data", "#{prefix}.data")
+        unless data.nil? || LLM::DATA.include?(data)
+          raise Error, "#{prefix}.data: must be private or public, got #{data.inspect}"
+        end
         unless name.is_a?(String) || name.is_a?(Symbol)
           raise Error, "llms: endpoint names must be strings, got #{name.inspect}"
         end
@@ -107,6 +121,11 @@ module Mio
                                          "session_gap_minutes" => 60 })
       @agent_llm = string(agent, "llm", "agent.llm")
       raise Error, "agent.llm: unknown inference endpoint #{@agent_llm.inspect}" unless @llms.key?(@agent_llm)
+      # The inside's chat sees the family's data (Mindsets: its mindsets touch it).
+      unless @llms[@agent_llm].private?
+        raise Error, "agent.llm: #{@agent_llm} is given the family's data; set llms.#{@agent_llm}.data: private " \
+                     "(only on an endpoint you trust with it)"
+      end
       numbers(agent, "agent", { "max_tool_steps" => :integer, "history_tokens" => :integer, "reply_chars" => :integer,
                                 "session_gap_minutes" => :integer })
       raise Error, "agent.session_gap_minutes: must be at least 1" if agent["session_gap_minutes"] < 1

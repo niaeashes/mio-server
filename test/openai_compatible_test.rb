@@ -111,7 +111,7 @@ class OpenAICompatibleTest < Minitest::Test
 
   def test_api_selection
     cfg = Mio::Config.new(config_values(llms: { local: { api: "openai", url: "https://api.together.xyz/v1", model: "m",
-                                                           api_key_env: "TEST_LLM_KEY", timeout: 1 } }),
+                                                           api_key_env: "TEST_LLM_KEY", timeout: 1, data: "private" } }),
                           env: { "TEST_LLM_KEY" => "secret" })
     io = StringIO.new
     client = Mio.llm(cfg.llm, logger: Logger.new(io))

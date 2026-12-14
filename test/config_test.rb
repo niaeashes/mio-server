@@ -84,7 +84,7 @@ class ConfigTest < Minitest::Test
     assert_equal ["local", "ollama", "http://127.0.0.1:11434", "muse-glimmer:30b-mlx"],
                  [cfg.llm.name, cfg.llm.api, cfg.llm.url, cfg.llm.model]
     assert_equal [16_384, "24h", 900], [cfg.llm.num_ctx, cfg.llm.keep_alive, cfg.llm.timeout]
-    remote = config(llms: { other: { api: "openai", url: "http://x", model: "m" } }, agent: { llm: "other" })
+    remote = config(llms: { other: { api: "openai", url: "http://x", model: "m", data: "private" } }, agent: { llm: "other" })
     assert_equal 180, remote.llm.timeout
     assert_equal [6, 4000, 80], [cfg.max_tool_steps, cfg.history_tokens, cfg.reply_target_chars]
     assert_equal ["tavily", 5, 300], [cfg.search_api, cfg.search_max_results, cfg.search_snippet_chars]
@@ -122,7 +122,7 @@ class ConfigTest < Minitest::Test
 
   # llms.<name>.usage is opened by the app: http(s) URLs with a host only.
   def test_usage_link
-    ok = ->(url) { config(llms: { local: { usage: url } }).llm.usage }
+    ok = ->(url) { config(llms: { local: { usage: url, data: "private" } }).llm.usage }
     assert_equal "https://billing.example/usage", ok.(" https://billing.example/usage ")
     assert_nil ok.("")
     assert_nil config.llm.usage
@@ -131,6 +131,18 @@ class ConfigTest < Minitest::Test
     error({ llms: { local: { usage: "billing.example" } } }, "llms.local.usage")
     error({ llms: { local: { usage: "https://a b" } } }, "llms.local.usage")
     error({ llms: { local: { usage: 1 } } }, "llms.local.usage")
+  end
+
+  # What an endpoint may be given is the family's to write; the inside's
+  # chat sees the family's data, so its endpoint must say private.
+  def test_llm_data
+    assert_equal "private", config.llm.data # no llms: the Ollama here
+    cfg = config(llms: { local: { data: "private" }, cloud: { api: "openai", url: "http://x", model: "m" } })
+    assert_equal %w[private public], cfg.llms.map(&:data)
+    e = error({ llms: { local: {} } }, "agent.llm")
+    assert_includes e.message, "llms.local.data: private"
+    error({ llms: { local: { data: "public" } } }, "agent.llm")
+    error({ llms: { local: { data: "secret" } } }, "llms.local.data")
   end
 
   def test_numbers_are_not_accepted_as_strings
@@ -143,16 +155,16 @@ class ConfigTest < Minitest::Test
   end
 
   def test_api_keys_are_read_by_environment_variable_name
-    cfg = config({ llms: { local: { api: "openai", url: "http://x", model: "m", api_key_env: "REMOTE_KEY" } } },
+    cfg = config({ llms: { local: { api: "openai", url: "http://x", model: "m", api_key_env: "REMOTE_KEY", data: "private" } } },
                  env: { "REMOTE_KEY" => "secret", "TAVILY_API_KEY" => "tavily-secret" })
     assert_equal "secret", cfg.llm.api_key
     assert_equal "tavily-secret", cfg.search_api_key
-    assert_nil config(llms: { local: { api_key_env: "UNSET" } }).llm.api_key
+    assert_nil config(llms: { local: { api_key_env: "UNSET", data: "private" } }).llm.api_key
   end
 
   def test_empty_api_key_only_warns
     io = StringIO.new
-    config({ llms: { local: { api_key_env: "UNSET_KEY" } } }, logger: Logger.new(io))
+    config({ llms: { local: { api_key_env: "UNSET_KEY", data: "private" } } }, logger: Logger.new(io))
     assert_includes io.string, "UNSET_KEY is not set"
   end
 
