@@ -2,8 +2,8 @@ require "json"
 require "rack"
 
 module Mio
-  # HTTP side: JSON API + SSE, used by the native app (apple/).
-  # Listens on 127.0.0.1 only; `tailscale serve` proxies to it.
+  # HTTP side: JSON API + SSE for the apps.
+  # Listens on 127.0.0.1 by default; an https reverse proxy forwards to it.
   # Who is speaking: the user of the bearer token (Auth; sign-in is
   # required), and every /api/ call but the token exchange needs one; the
   # sign-in page is under /auth/.
@@ -73,8 +73,7 @@ module Mio
 
       case [req.request_method, req.path_info]
       in ["GET", "/api/session"]
-        # auth stays in the API (it was "tailscale" without sign-in, before
-        # sign-in became required).
+        # auth is kept for apps that read it.
         json(me: me, persona: { name: @persona.name, avatar: @persona.avatar }, auth: "passkey")
       in ["DELETE", "/api/auth/token"]
         @auth.sign_out(Auth.bearer(env))
@@ -102,6 +101,9 @@ module Mio
       in ["GET", "/api/status"] then json(status_json)
       in ["GET", "/api/logs"] then json(logs_json(req.params))
       # Documents: read from the files every time (hand edits show at once).
+      # Documents and logs carry text from the Web: clients must not render
+      # HTML or arbitrary Markdown, only headings, paragraphs, lists, links,
+      # emphasis and code, with http(s) links only.
       in ["GET", "/api/documents"] then json(documents: @documents ? @documents.list : [])
       in ["GET", %r{\A/api/documents/([a-z]+)/([^/]+)\z}]
         # Documents#read accepts known states and plain names only, and
@@ -147,11 +149,8 @@ module Mio
     end
 
     # What the models cost, from the inferences recorded: this month (local
-    # time) and in all, each per endpoint and model (DB#usage_by_model) with
-    # the totals. cost_usd is nil when no call of the period has a cost;
-    # unpriced_calls are calls whose cost is not known (Ollama, no prices,
-    # rows from before costs were recorded), so the total leaves them out.
-    # links: the services' own usage pages, to check against.
+    # time) and in all. Calls whose cost is unknown are counted apart and
+    # left out of the total. links: the services' own usage pages.
     def usage_json
       now = @clock.call
       month_start = Time.new(now.year, now.month, 1).iso8601(3)

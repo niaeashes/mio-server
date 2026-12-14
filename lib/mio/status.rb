@@ -1,11 +1,10 @@
 require "time"
 
 module Mio
-  # What the status tool returns: in one call, the recent jobs (with how
-  # long they took and how fast the model was), the tasks, the recent
-  # documents (never their text), the reminders and the heartbeat's
-  # checklist, numbered as edit_reminders / edit_heartbeat number them.
-  # Read only, so any job may call it.
+  # What the status tool returns: how jobs, tasks, documents (never their
+  # text), reminders and the heartbeat checklist stand, in one call, with
+  # the numbers edit_reminders / edit_heartbeat use. Read only, so any job
+  # may call it.
   class Status
     MAX_CHARS = 3000
     JOBS = 10

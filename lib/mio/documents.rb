@@ -9,25 +9,11 @@ module Mio
   # files by hand; everything is read afresh each time, nothing is cached.
   #
   # The directory a document is in is its state, as far as checking it for
-  # prompt injection goes (the check itself is not here yet):
+  # prompt injection goes:
   #   unchecked/   came from outside (a task's result); not checked yet
   #   checked/     passed the check
   #   quarantine/  caught by the check: the inside never reads it
   # A file the family put somewhere by hand has the state of that place.
-  #
-  # A task's result is written to unchecked/ as "YYYY-MM-DD-NNNN.md" (the
-  # day and the task id):
-  #   ---
-  #   task: 12
-  #   origin: research   (where it came from)
-  #   question: ...      (the task as it went out; nothing about the family)
-  #   created_at: ...
-  #   sources: [...]
-  #   ---
-  #   # title
-  #   ## Conclusion
-  #   ...
-  #
   # Whoever shows or reads a document that is not checked must treat it as
   # untrusted.
   class Documents
@@ -89,8 +75,7 @@ module Mio
     end
 
     # Every *.md right under the state directories, the latest added or
-    # edited first: [{name, state, title, question, origin, task,
-    # created_at, updated_at, openable}]
+    # edited first.
     def list
       STATES.flat_map do |state|
         dir = dir_for(state)
@@ -110,9 +95,8 @@ module Mio
       end.sort_by { [_1["updated_at"], _1["created_at"].to_s, _1["name"]] }.reverse
     end
 
-    # One document: {name, state, title, meta, body} (body without the front
-    # matter), or nil when the state or the name is not allowed or there is
-    # no such file.
+    # One document (body without the front matter), or nil when the state or
+    # the name is not allowed or there is no such file.
     def read(state, name)
       path = path_for(state, name) or return nil
       doc = parse(read_text(path))

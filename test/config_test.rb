@@ -18,7 +18,7 @@ class ConfigTest < Minitest::Test
   # The example is copied to mio.yml; its auth.origin is a placeholder to replace.
   def example(origin: nil)
     text = File.read(File.join(Mio::Config.root, "mio.example.yml"))
-    text = text.sub(%r{https://<machine>\.<tailnet>\.ts\.net}, origin) if origin
+    text = text.sub(%r{https://<host>}, origin) if origin
     path = File.join(@tmp ||= Dir.mktmpdir, "mio.yml")
     File.write(path, text)
     Mio::Config.load(path, logger: Logger.new(File::NULL), env: {})
@@ -29,11 +29,11 @@ class ConfigTest < Minitest::Test
   def test_example_needs_its_origin_replaced
     e = assert_raises(Mio::Config::Error) { example }
     assert_includes e.message, "auth.origin"
-    assert_equal "https://mio.tail1.ts.net", example(origin: "https://mio.tail1.ts.net").auth_origin
+    assert_equal "https://mio.example.net", example(origin: "https://mio.example.net").auth_origin
   end
 
   def test_example_loads_and_validates
-    cfg = example(origin: "https://mio.tail1.ts.net")
+    cfg = example(origin: "https://mio.example.net")
     assert_equal "local", cfg.llm.name
     assert_equal "ollama", cfg.llm.api
     assert_equal "together", cfg.llm(:together).name
@@ -68,10 +68,10 @@ class ConfigTest < Minitest::Test
     error({ auth: {} }, "auth.origin")
     e = assert_raises(Mio::Config::Error) { Mio::Config.new({}, env: {}) }
     assert_includes e.message, "auth.origin: is required"
-    assert_equal "https://mio.tail1.ts.net", config(auth: { origin: "https://Mio.tail1.ts.net/" }).auth_origin
+    assert_equal "https://mio.example.net", config(auth: { origin: "https://Mio.example.net/" }).auth_origin
     assert_equal "https://mio.example:8443", config(auth: { origin: "https://mio.example:8443" }).auth_origin
     assert_equal "http://localhost:4567", config(auth: { origin: "http://localhost:4567" }).auth_origin
-    ["http://mio.tail1.ts.net", "https://100.64.0.1", "http://127.0.0.1:4567", "https://mio.example/path",
+    ["http://mio.example.net", "https://100.64.0.1", "http://127.0.0.1:4567", "https://mio.example/path",
      "https://mio.example?x=1", "https://mio.example#x", "mio.example", "ftp://mio.example"].each do |bad|
       error({ auth: { origin: bad } }, "auth.origin")
     end

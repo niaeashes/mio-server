@@ -3,8 +3,8 @@ require "logger"
 require "uri"
 
 module Mio
-  # Settings are read once, from mio.yml. Only API keys, MIO_CONFIG and PORT
-  # remain in the environment. Relative paths are relative to the project root.
+  # Settings are read once, from mio.yml; only API keys stay in the
+  # environment. Relative paths are relative to the project root.
   class Config
     class Error < StandardError; end
 
@@ -189,8 +189,7 @@ module Mio
     def documents_dir = project_path(@documents["dir"])
     # Where research notes were before documents (moved once at startup).
     def old_reports_dir = project_path("data/reports")
-    # Words that must never leave the house, one per line. Edited by the
-    # family only; re-read for every card.
+    # Words that must never leave the house (Privacy::Rules).
     def private_terms_path = project_path(@research["private_terms"])
     def search_api = @search["api"]
     def search_api_key = @env[@search["api_key_env"]]
@@ -273,7 +272,7 @@ module Mio
     def parse_auth_origin(value)
       if value.nil? || value.strip.empty?
         raise Error, "auth.origin: is required; set it to the server URL the app uses " \
-                     "(https://<machine>.<tailnet>.ts.net, or http://localhost:4567 to try it on this Mac)"
+                     "(https://<host>, or http://localhost:4567 to try it on this Mac)"
       end
       uri = URI.parse(value.strip) rescue nil
       ok = uri && uri.host && !uri.host.empty? && [nil, "", "/"].include?(uri.path) && uri.query.nil? && uri.fragment.nil? && uri.userinfo.nil? &&

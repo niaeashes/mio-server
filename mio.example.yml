@@ -4,7 +4,7 @@
 llms:
   local:
     api: ollama
-    url: http://100.x.y.z:11434  # Mac mini's Tailscale IP
+    url: http://<ollama-host>:11434  # the machine Ollama runs on
     model: muse-glimmer:30b-mlx
     num_ctx: 16384
     keep_alive: 24h
@@ -58,11 +58,11 @@ logs:
   keep_days: 14                 # log lines kept in the DB (shown in the app's Logs) are deleted after this
 
 # Passkey sign-in. Required: the server does not start until origin is set.
-# Set it to the server URL the app uses (the tailscale serve address); passkeys are tied
+# Set it to the server URL the app uses (the https address in front of it); passkeys are tied
 # to its host, so changing it means registering again. http is allowed for localhost only
 # (http://localhost:4567 to try it on this Mac).
 auth:
-  origin: https://<machine>.<tailnet>.ts.net  # replace with yours
+  origin: https://<host>  # replace with yours
 
 db: data/mio.sqlite3
 persona: persona.md   # optional and private (.gitignore); without it no character is used

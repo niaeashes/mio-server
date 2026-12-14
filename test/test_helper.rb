@@ -1,3 +1,7 @@
+# Tests never touch the real network, real inference or real data: the LLM,
+# search and fetcher are the fakes below, and the DB is a temporary file or
+# :memory:. Run them all with
+#   bundle exec ruby -Ilib -Itest -e 'Dir["test/*_test.rb"].each { require File.expand_path(_1) }'
 ENV["TZ"] = "Asia/Tokyo"
 require "minitest/autorun"
 require "tmpdir"
@@ -46,7 +50,7 @@ module TestHelpers
     end
   end
 
-  ORIGIN = "https://mio.example.ts.net"
+  ORIGIN = "https://mio.example.net"
 
   # Settings for Config.new, with the required auth.origin filled in
   # (unless the test gives its own auth).

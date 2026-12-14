@@ -5,7 +5,7 @@
 #   bin/mio-user invite USER_ID      an invite code that adds a passkey to the user (another Apple account,
 #                                    or after auth.origin changed); whoever uses it signs in as them
 #   bin/mio-user list                the users and the devices each is signed in on
-#   bin/mio-user link LOGIN USER_ID  messages sent before as a Tailscale login become the user's
+#   bin/mio-user link LOGIN USER_ID  messages sent before under a proxy login name become the user's
 #   bin/mio-user revoke USER_ID      signs the user out on every device
 require_relative "../lib/mio"
 

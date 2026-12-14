@@ -3,13 +3,11 @@ module Mio
   # stdout, so the family can read it in the app (GET /api/logs) to see
   # what happened and why: audit and debugging, inside the house only.
   #
-  # Every line is tagged with the job and the session (see
-  # DB#session_of_job) it was logged in, taken from the context the
-  # workers set around a job (Inferences.with(job_id:, session:)); lines
-  # logged outside any job have neither. The lines are what the code logs,
-  # which includes tool arguments, cleansing verdicts and what the outside
-  # searched and fetched; they are only shown to the family, never given to
-  # a model or sent out. Lines older than logs.keep_days are deleted.
+  # Every line is tagged with the job and the session it was logged in,
+  # taken from the context the workers set around a job (Inferences.with);
+  # lines logged outside any job have neither. Lines may carry parts of the
+  # conversation, so they are only shown to the family, never given to a
+  # model or sent out.
   module Logs
     LEVELS = %w[debug info warn error fatal].freeze
     # A longer line (a backtrace, a long tool argument) is cut in the DB.

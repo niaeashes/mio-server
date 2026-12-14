@@ -23,15 +23,12 @@ module Mio
   #   page -> POST /auth/login/verify | /auth/register/verify    -> mio://auth?code=...
   #   app -> POST /api/auth/token {code, verifier}                -> token
   #
-  # The code is good once, for CODE_SECONDS, and only with the verifier
-  # (PKCE): another app that catches the mio:// URL (it does not go through
-  # the OS with ASWebAuthenticationSession, but might if the page is opened
-  # by hand) cannot use it.
+  # The code is good once, for a short time, and only with the verifier
+  # (PKCE): another app that catches the mio:// URL cannot use it.
   #
-  # Registering needs an invite (one use, INVITE_HOURS): made by a signed-in
-  # user in the app, or with bin/mio-user for the first one. Pending
-  # ceremonies and codes live in memory only; a restart drops them (sign
-  # in again). Tokens and invite codes are stored as SHA-256 only.
+  # Registering needs an invite. Pending ceremonies and codes live in memory
+  # only; a restart drops them. Tokens and invite codes are stored as
+  # SHA-256 only.
   class Auth
     class Error < StandardError; end
 

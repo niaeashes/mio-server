@@ -1,6 +1,6 @@
-# Bind to localhost by default: tailscale serve is then the sole way in, with
-# https at the address auth.origin names. HOST (e.g. the Tailscale IP) listens
-# there directly instead; the API still needs a signed-in family member, but
+# Bind to localhost by default: an https reverse proxy on this machine is then
+# the sole way in, at the address auth.origin names. HOST listens there
+# directly instead; the API still needs a signed-in family member, but
 # passkeys work only on pages opened from auth.origin.
 bind "tcp://#{ENV.fetch("HOST", "127.0.0.1")}:#{ENV.fetch("PORT", "4567")}"
 # Each open SSE connection holds a thread.

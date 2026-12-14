@@ -5,10 +5,7 @@ require "time"
 require_relative "urls"
 
 module Mio
-  # SQLite store for messages (with a full-text index), jobs (the inference
-  # queues, their checkpoints and their record), inferences (one row per
-  # call to a model), log lines (see Logs), reminders, tasks and a little
-  # key-value state.
+  # SQLite store for everything the server keeps (see SCHEMA).
   # One connection shared behind a mutex: traffic is tiny, correctness matters more.
   class DB
     SCHEMA = <<~SQL
@@ -16,7 +13,7 @@ module Mio
         id         INTEGER PRIMARY KEY AUTOINCREMENT,
         role       TEXT NOT NULL,             -- user / assistant
         kind       TEXT NOT NULL DEFAULT 'chat', -- chat / ack / error / research ("Researching: …") / document_link ("Document: …")
-        speaker    TEXT,                      -- who sent it (user messages): "user:<id>" (passkey sign-in); a tailscale login in messages from before sign-in was required
+        speaker    TEXT,                      -- who sent it (user messages): "user:<id>" (passkey sign-in); a login name from the proxy in messages from before sign-in was required
         speaker_name TEXT,
         user_id    INTEGER,                   -- users.id of the sender (passkey sign-in, or linked by bin/mio-user)
         content    TEXT NOT NULL,
@@ -39,7 +36,7 @@ module Mio
         finished_at TEXT
       );
       CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status, id);
-      -- One call to a model. stage: tools / rewrite / cleanse / research.
+      -- One call to a model (see Inferences).
       CREATE TABLE IF NOT EXISTS inferences (
         id                INTEGER PRIMARY KEY AUTOINCREMENT,
         job_id            INTEGER,
@@ -60,7 +57,7 @@ module Mio
       -- Sessions). Jobs run in one, log lines belong to one.
       CREATE TABLE IF NOT EXISTS sessions (
         id               INTEGER PRIMARY KEY AUTOINCREMENT,
-        kind             TEXT NOT NULL,       -- chat / heartbeat / reminder / report / research
+        kind             TEXT NOT NULL,       -- Sessions::KINDS
         started_at       TEXT NOT NULL,
         start_message_id INTEGER,             -- chat: the first message of its history
         parent_id        INTEGER,             -- research / report: the session the task was asked in
@@ -237,9 +234,9 @@ module Mio
     # [from, before), followed by the reply to it, as [[user, reply...], ...].
     # Acks and errors are UI-only. Grouping by thread keeps roles alternating
     # even when several messages were sent before the first reply arrived.
-    # Assistant chat messages that answer nothing (spoken by the heartbeat)
-    # are turns of their own, [[assistant]], in id order.
-    # With limit, only the last `limit` user turns (and the heartbeat
+    # Assistant chat messages that answer nothing (a heartbeat or reminder
+    # speaking up) are turns of their own, [[assistant]], in id order.
+    # With limit, only the last `limit` user turns (and the unanswering
     # messages after the first of them).
     def history_turns(before:, from: 0, limit: nil)
       sync do
@@ -354,8 +351,7 @@ module Mio
 
     def job(id) = sync { (r = @db.execute("SELECT * FROM jobs WHERE id = ?", [id]).first) && job_row(r) }
 
-    # The latest jobs, newest first, each with what its inferences add up
-    # to: inferences, input_tokens, output_tokens, generation_ms.
+    # The latest jobs, newest first, each with what its inferences add up to.
     def recent_jobs(limit: 10)
       sync do
         @db.execute(<<~SQL, [limit]).map { row(_1).except("state") }
@@ -386,10 +382,8 @@ module Mio
     end
 
     # What the inferences since `since` (an ISO8601 time; nil: all) add up
-    # to, per endpoint (llm) and model: calls, input_tokens, cached_tokens,
-    # output_tokens, cost_usd (nil: none of its calls has a cost) and
-    # priced_calls (calls with a cost). Costliest first. Rows from before
-    # the model was recorded have model nil.
+    # to, per endpoint (llm) and model, costliest first. cost_usd is nil when
+    # none of the calls has a cost; priced_calls counts those that do.
     def usage_by_model(since: nil)
       where = since ? "WHERE started_at >= ?" : ""
       sync do
@@ -772,7 +766,7 @@ module Mio
     # Signs the user out everywhere (bin/mio-user revoke).
     def delete_auth_tokens(user_id) = sync { @db.execute("DELETE FROM auth_tokens WHERE user_id = ?", [user_id]) }
 
-    # Old messages sent as a tailscale login become this user's (bin/mio-user link).
+    # Old messages sent under a proxy login name become this user's (bin/mio-user link).
     def link_speaker(login, user_id)
       sync do
         @db.execute("UPDATE messages SET user_id = ? WHERE role = 'user' AND speaker = ? AND user_id IS NULL", [user_id, login])

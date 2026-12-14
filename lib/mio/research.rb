@@ -6,14 +6,13 @@ module Mio
   # The outside: the only part that talks to the Web. It sees a research
   # card ({question, queries, urls}) and nothing else: no DB, no history,
   # no persona. One instance per card, thrown away after it; nothing carries
-  # over between cards. The single entry is run(card) -> result, so that it
-  # can later move to a process of its own.
+  # over between cards.
   #
   # web_fetch may open only the card's urls and the URLs that came up in
   # this card's searches.
   #
-  # The result is a research note in Markdown (title, Conclusion, Findings,
-  # Caveats, Sources); it is kept as a file by the ResearchWorker, not here.
+  # The result is a research note in Markdown; the ResearchWorker keeps it
+  # as a file, not this class.
   class Research
     TOOLS = [
       {

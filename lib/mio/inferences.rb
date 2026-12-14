@@ -1,15 +1,9 @@
 module Mio
-  # The record of every call to a model (the inferences table): which job,
-  # which stage, which endpoint, how long, how many tokens, how fast.
+  # The record of every call to a model (the inferences table).
   #
-  # The inference clients (Ollama, OpenAICompatible) measure each call and
-  # return the numbers in the response, as "stats" ({input_tokens,
-  # output_tokens, duration_ms, generation_ms, tokens_per_second, model,
-  # cached_tokens, cost_usd}). cost_usd is what the call cost in USD (nil:
-  # not known, e.g. no prices set); the usage (DB#usage_by_model) adds these
-  # up per endpoint and model. Meter
-  # wraps a client and writes them down, with the job and the stage it
-  # finds in the context that the code around the call set with
+  # The inference clients return each call's numbers in the response as
+  # "stats" (see .stats). Meter wraps a client and writes them down, with
+  # the job and the stage that the code around the call set with
   # Inferences.with (per thread: the inside and the outside have their own).
   # The workers also put the job's session there, for the log (Logs).
   module Inferences

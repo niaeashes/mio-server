@@ -291,11 +291,11 @@ module Mio
       "Joined the previous session (from #{Agent.stamp(prev["started_at"])}). Its conversation is visible from now on."
     end
 
-    # Makes an external research task. The desk cleanses it (rules, then the
-    # inside model) before anything leaves; the reply says what went out,
-    # or why nothing did. urls: only ones a family member wrote in the
-    # message being answered or in the visible window (url_sources); a
-    # heartbeat or reminder answers no message, so it may give none.
+    # Makes an external research task. The desk cleanses it before anything
+    # leaves; the reply says what went out, or why nothing did. urls: only
+    # ones a family member wrote in the message being answered or in the
+    # visible window (url_sources); a heartbeat or reminder answers no
+    # message, so it may give none.
     def create_task(args, context = {})
       return "Error: tasks are not available" unless @task_desk
       kind = args["kind"].to_s.strip

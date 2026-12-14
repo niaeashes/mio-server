@@ -299,13 +299,13 @@ class AuthTest < Minitest::Test
   end
 
   # Sign-in is required: no Auth without an origin, no App without an Auth,
-  # and the Tailscale-User-* headers make no one a speaker.
+  # and identity headers a proxy may add make no one a speaker.
   def test_sign_in_is_required
     [nil, ""].each { |origin| assert_raises(ArgumentError) { Mio::Auth.new(db: @db, origin: origin) } }
     assert_raises(ArgumentError) { Mio::App.new(db: @db, hub: Mio::Hub.new, worker: nil, persona: persona) }
-    tailscale = { "HTTP_TAILSCALE_USER_LOGIN" => "a@b", "HTTP_TAILSCALE_USER_NAME" => "a" }
-    assert_equal 401, @app.call(Rack::MockRequest.env_for("/api/session", tailscale))[0]
-    posted = Rack::MockRequest.env_for("/api/messages", tailscale.merge(method: "POST", input: JSON.generate(content: "x")))
+    proxy = { "HTTP_REMOTE_USER" => "a", "HTTP_X_FORWARDED_USER" => "a@b" }
+    assert_equal 401, @app.call(Rack::MockRequest.env_for("/api/session", proxy))[0]
+    posted = Rack::MockRequest.env_for("/api/messages", proxy.merge(method: "POST", input: JSON.generate(content: "x")))
     assert_equal 401, @app.call(posted)[0]
     assert_equal 0, @db.messages.size
   end

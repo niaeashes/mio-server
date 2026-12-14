@@ -11,15 +11,10 @@ module Mio
   # name the task keeps.
   #
   # Two rules belong to tasks:
-  # - external: cleansed before anything goes out (Privacy::Cleanser: the
-  #   rules, then the inside model, then the rules again on a rewrite).
-  # - a job that reads untrusted input (a task's result, a document from
-  #   outside, mail some day) is given no tool that changes anything
-  #   (edit_*, create_task): see UNTRUSTED_JOBS and Tools#definitions. What
-  #   it writes is an unchecked document.
-  #
-  # Only external research exists so far. Internal tasks fit the table and
-  # the states, but nothing runs them yet.
+  # - external: cleansed before anything goes out (Privacy::Cleanser).
+  # - a job that reads untrusted input is given no tool that changes
+  #   anything: see UNTRUSTED_JOBS and Tools#definitions. What it writes is
+  #   an unchecked document.
   module Tasks
     SCOPES = %w[external internal].freeze
     KINDS = { "research" => "research" }.freeze

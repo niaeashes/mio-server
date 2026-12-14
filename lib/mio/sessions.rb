@@ -9,7 +9,7 @@ module Mio
   #   It starts from nothing (a heartbeat's prompt, a research task) and
   #   ends with the job. Research and report sessions name the session the
   #   task was asked in (parent_id). The inside's ones read the latest chat
-  #   session's history as their preface, as before.
+  #   session's history as their preface.
   # - chat: the family's chat is one endless conversation with no natural
   #   breaks, so it is cut by time: a family message more than gap_minutes
   #   after the chat message before it starts a new chat session, whose

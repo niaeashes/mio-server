@@ -6,28 +6,18 @@ module Mio
   # data and never talks to the Web itself; create_task hands a research
   # task to the outside (Research), whose result comes back as a report job.
   #
-  # Phase "tools": muse-glimmer with thinking on, tools available, loops until
-  #   it answers without calling a tool. The answer becomes the draft.
-  # Phase "rewrite": the same model, thinking off, rewrites the draft in the
-  #   persona's voice and length.
+  # Phase "tools": thinking on, tools available, loops until the model
+  #   answers without calling a tool. The answer becomes the draft.
+  # Phase "rewrite": thinking off, restates the draft in the persona's voice.
   #
   # Both phases send the identical system prompt, tool list and conversation
-  # first so that Ollama's single prompt cache (OLLAMA_NUM_PARALLEL=1) keeps
-  # hitting; the rewrite request only appends the draft and an instruction.
-  # Anything that changes per request (the time, the draft) goes into
-  # messages at the end.
+  # first so that the backend's prompt cache keeps hitting; anything that
+  # changes per request (the time, the draft) goes at the end.
   # The state is checkpointed after every step so a crashed job resumes.
   #
-  # History: only a window of recent turns is sent; older ones are reachable
-  # through read_history / search_history, and a note in the latest message
-  # says how many there are. The window never reaches before the start of
-  # the latest chat session (Sessions); within it, the start is kept in the
-  # DB and moves in jumps (when the window exceeds 2x the token budget it is
-  # cut back to the budget), so the conversation prefix stays
-  # byte-identical, and cached, between jumps and session breaks. A chat job
-  # in a session that may be joined into the one before is told about that
-  # one in the latest message; if it joins (join_previous_session), its
-  # history is rebuilt from the earlier start at once.
+  # History: only a window of recent turns is sent, and the window start
+  # moves in jumps rather than one turn at a time, so the conversation prefix
+  # stays byte-identical (and cached) between jumps.
   class Agent
     # What the model is and how it works, stated as facts. It comes first in
     # the system prompt, before the persona, so the persona's "I'll go look
@@ -142,8 +132,7 @@ module Mio
       [("#{days}d" if days.positive?), ("#{hours}h" if hours.positive?), ("#{mins}m" if mins.positive? || minutes.zero?)].compact.join(" ")
     end
 
-    # Rough token count for the window budget: muse-glimmer spends ~1.5 tokens
-    # per Japanese character, ~1 per 4 ASCII characters.
+    # Rough token count for the window budget (no tokenizer at hand).
     def self.estimate_tokens(text)
       ascii = text.count("\u0000-\u007f")
       (ascii / 4.0 + (text.length - ascii) * 1.5).ceil
@@ -315,8 +304,8 @@ module Mio
 
     PREVIOUS_SESSION_EXCERPT = 60
 
-    # "(A new session starts here. The session before ran until … with N exchanges. The last were "…" -> "…" …)", when
-    # this chat session may be joined into the one before (Sessions).
+    # A note on the session before, when this chat session may be joined into
+    # it (Sessions).
     def previous_session_note(message, session)
       prev = @sessions.joinable_previous(session) or return nil
       current = @db.session(session)
@@ -360,8 +349,7 @@ module Mio
 
     def base_messages = [{ "role" => "system", "content" => system_prompt }]
 
-    # Every call to the model is recorded with the job and its stage (see
-    # Inferences); the cleanser, called through create_task, sets its own.
+    # Every call to the model is recorded with the job and its stage (Inferences).
     def infer(job, stage, **kw) = Inferences.with(job_id: job["id"], stage: stage) { @ollama.chat(**kw) }
 
     def tool_phase(job, state)

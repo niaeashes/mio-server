@@ -61,7 +61,7 @@ module Mio
       def normalize(text) = text.to_s.unicode_normalize(:nfkc).downcase.tr(DASHES, "-").gsub(/(?<=\d)ー(?=\d)/, "-")
     end
 
-    # Rules, then the inside model (agent.llm): it judges whether the card
+    # Rules, then the inside model: it judges whether the card
     # identifies the family or tells of private matters, generalizes what it
     # can, and blocks what it cannot. A rewritten card goes through the rules
     # again. Anything unclear blocks: nothing leaves on doubt.

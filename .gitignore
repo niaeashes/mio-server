@@ -1,3 +1,6 @@
+# Private to the household, never committed: real data (DB, documents,
+# private terms), API keys, local configuration and the character.
+# The samples (.env.example, mio.example.yml) must hold no secrets either.
 /data/
 /.env
 /mio.yml
