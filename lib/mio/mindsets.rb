@@ -1,0 +1,104 @@
+module Mio
+  # What a job may use, and how its tools are narrowed while it runs.
+  #
+  # A Toolset is a group of tools with traits that the code knows for sure
+  # (the built-in ones are written here; nothing is taken from a tool's own
+  # description):
+  #   egress:           :none / :trusted (only destinations the family
+  #                     approved) / :external
+  #   private_input:    touches the family's data
+  #   untrusted_output: returns what came from outside
+  #   effect:           :read / :write (changes something of ours) /
+  #                     :world (acts on the world outside)
+  # create_task has no egress of its own: the task is the one way across,
+  # cleansed by the TaskDesk (Tasks), and the outside sees only its card.
+  #
+  # A Mindset is a prompt and the toolsets a job runs with. Whether it is
+  # inside or outside is not declared; it follows from the traits.
+  # - Static check (Mindset.new): private input, untrusted output and
+  #   external egress together are refused.
+  # - Taint (while a job runs): once untrusted material is in the context
+  #   (untrusted_input, or a tool with untrusted_output was called), only
+  #   :read tools stay, and in a mindset with private input only those
+  #   without egress. A report job is the chat mindset started tainted.
+  module Mindsets
+    EGRESS = %i[none trusted external].freeze
+    EFFECTS = %i[read write world].freeze
+
+    Toolset = Data.define(:name, :tools, :egress, :private_input, :untrusted_output, :effect) do
+      def initialize(name:, tools:, egress:, private_input:, untrusted_output:, effect:)
+        raise ArgumentError, "egress: #{egress}" unless EGRESS.include?(egress)
+        raise ArgumentError, "effect: #{effect}" unless EFFECTS.include?(effect)
+        super(name:, tools: tools.freeze, egress:, private_input:, untrusted_output:, effect:)
+      end
+
+      # Usable after taint, in a mindset with (or without) private input.
+      def usable_tainted?(private_input) = effect == :read && (!private_input || egress == :none)
+    end
+
+    # prompt: the system prompt, or nil when the job builds its own (Agent:
+    # SELF, the persona and RULES).
+    # untrusted_input: what the job starts from is untrusted (it is tainted
+    # from the start).
+    Mindset = Data.define(:name, :prompt, :toolsets, :untrusted_input) do
+      def initialize(name:, toolsets:, prompt: nil, untrusted_input: false)
+        set = toolsets.freeze
+        if set.any?(&:private_input) && (untrusted_input || set.any?(&:untrusted_output)) && set.any? { _1.egress == :external }
+          raise ArgumentError, "mindset #{name}: private input, untrusted output and external egress together"
+        end
+        super(name:, prompt:, toolsets: set, untrusted_input:)
+      end
+
+      def private_input? = toolsets.any?(&:private_input)
+
+      def tainted?(state_tainted = false) = untrusted_input || !!state_tainted
+
+      # The toolset a tool belongs to here, or nil.
+      def toolset(name) = toolsets.find { _1.tools.include?(name) }
+
+      # Tool names usable now, in the order the toolsets list them.
+      def tool_names(tainted: false)
+        sets = tainted?(tainted) ? toolsets.select { _1.usable_tainted?(private_input?) } : toolsets
+        sets.flat_map(&:tools)
+      end
+
+      # The definitions to send, in catalog order (the same bytes as before:
+      # prompt cache).
+      def definitions(tainted: false)
+        names = tool_names(tainted:)
+        Mindsets.catalog.select { names.include?(_1.dig(:function, :name)) }
+      end
+
+      def allowed?(name, tainted: false) = tool_names(tainted:).include?(name)
+
+      # Whether calling this tool taints the job.
+      def taints?(name) = !!toolset(name)&.untrusted_output
+    end
+
+    # Every built-in tool definition, in the order they are sent.
+    def self.catalog = Tools::DEFINITIONS + Research::TOOLS
+
+    # --- inside ---
+    RECORDS = Toolset.new(name: "records", tools: %w[status read_history search_history],
+                          egress: :none, private_input: true, untrusted_output: false, effect: :read)
+    # Moves the job into the session before (Sessions).
+    SESSION = Toolset.new(name: "session", tools: %w[join_previous_session],
+                          egress: :none, private_input: true, untrusted_output: false, effect: :write)
+    SCHEDULES = Toolset.new(name: "schedules", tools: %w[edit_heartbeat edit_reminders],
+                            egress: :none, private_input: true, untrusted_output: false, effect: :write)
+    TASKS = Toolset.new(name: "tasks", tools: %w[create_task],
+                        egress: :none, private_input: true, untrusted_output: false, effect: :write)
+    # --- outside ---
+    WEB = Toolset.new(name: "web", tools: %w[web_search web_fetch],
+                      egress: :external, private_input: false, untrusted_output: true, effect: :read)
+
+    # Chat, heartbeat and reminder jobs: one tool list for all (prompt cache).
+    CHAT = Mindset.new(name: "chat", toolsets: [RECORDS, SESSION, SCHEDULES, TASKS])
+    # A report job reads a research result (Tasks::UNTRUSTED_JOBS).
+    REPORT = Mindset.new(name: "report", toolsets: CHAT.toolsets, untrusted_input: true)
+    # The outside (Research). Its prompt takes chars: (the note's length).
+    RESEARCH = Mindset.new(name: "research", prompt: Research::SYSTEM, toolsets: [WEB])
+
+    def self.for_job(kind) = Tasks.untrusted_job?(kind) ? REPORT : CHAT
+  end
+end

@@ -95,7 +95,10 @@ module Mio
       @clock = clock
     end
 
-    def tools = TOOLS
+    # Its prompt and tools (SYSTEM and TOOLS) as a Mindset.
+    def mindset = Mindsets::RESEARCH
+
+    def tools = mindset.definitions
 
     # card: {question, queries, urls}; anything else in it is dropped.
     # state: a checkpoint from an earlier, interrupted run of the same card.
@@ -110,9 +113,10 @@ module Mio
       loop do
         final = state["steps"] >= @max_tool_steps
         @on_status.call("Researching")
-        messages = [{ "role" => "system", "content" => format(SYSTEM, chars: @report_chars) }, *state["messages"]]
+        messages = [{ "role" => "system", "content" => format(mindset.prompt, chars: @report_chars) }, *state["messages"]]
         messages << { "role" => "user", "content" => FINISH } if final
-        msg = @llm.chat(messages: messages, tools: final ? nil : TOOLS, think: true)["message"] || {}
+        tools = final ? nil : mindset.definitions(tainted: state["tainted"])
+        msg = @llm.chat(messages: messages, tools: tools, think: true)["message"] || {}
         calls = Array(msg["tool_calls"])
         return note(msg["content"].to_s, card, state) if calls.empty? || final
         state["messages"] << { "role" => "assistant", "content" => msg["content"].to_s, "thinking" => msg["thinking"], "tool_calls" => calls }.compact
@@ -120,6 +124,8 @@ module Mio
           fn = call["function"] || {}
           @on_status.call(STATUS.fetch(fn["name"], "Researching"))
           out = call_tool(fn["name"], fn["arguments"], state)
+          # Holds no family data, so web_search / web_fetch stay (Mindsets).
+          state["tainted"] = true if mindset.taints?(fn["name"])
           @logger&.info("research #{fn["name"]} #{fn["arguments"].inspect} -> #{out.length} chars")
           state["messages"] << { "role" => "tool", "tool_name" => fn["name"], "tool_call_id" => call["id"], "content" => out }.compact
         end
