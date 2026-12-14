@@ -29,8 +29,8 @@ module Mio
         },
       },
     }.freeze
-    # Every outside tool: the HTTP toolsets' and ours.
-    TOOLS = [*HTTPToolset::TAVILY.definitions, WEB_FETCH].freeze
+    # The built-in outside tools; an HTTP toolset brings its own.
+    TOOLS = [WEB_FETCH].freeze
 
     STATUS = { "web_search" => "Searching", "web_fetch" => "Reading a page" }.freeze
 

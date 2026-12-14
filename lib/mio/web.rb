@@ -3,7 +3,8 @@ require "open3"
 require "securerandom"
 
 module Mio
-  # The ways out to the Web besides the HTTP toolsets (toolsets/*.yml).
+  # The way out to the Web that is built in, besides the HTTP toolsets the
+  # family approved.
   # Only the outside (Research) holds them.
 
   # Runs fetcher/ (Python + trafilatura) in a throwaway container. No env vars

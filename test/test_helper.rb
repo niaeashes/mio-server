@@ -34,10 +34,18 @@ module TestHelpers
     end
   end
 
+  # The tavily toolset, as its practice defines it (web search is no longer built in).
+  TAVILY = Mio::Practices.find("tavily").toolset
+
+  # The researcher once the tavily practice is followed: web search and page reading.
+  SEARCHING_RESEARCH = Mio::Mindsets::Mindset.new(name: "research", prompt: Mio::Mindsets::RESEARCH.prompt,
+                                                  description: Mio::Mindsets::RESEARCH.description,
+                                                  toolsets: [TAVILY.toolset, Mio::Mindsets::FETCH])
+
   # Stands in for the tavily toolset's client (HTTPToolset::Client).
   class FakeSearch
     def initialize(results) = @results = results
-    def definition = Mio::HTTPToolset::TAVILY
+    def definition = TestHelpers::TAVILY
     def call(_tool, _args) = @results.map { _1.transform_keys(&:to_s) }
   end
 

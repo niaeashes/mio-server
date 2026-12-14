@@ -165,7 +165,9 @@ module Mio
     # keeps the one it was given; otherwise the Router picks, and the task
     # records it.
     def mindset_for(task)
-      candidates = [Mindsets::RESEARCH, *Array(@mindsets&.active_all).select { _1.side == "outside" }]
+      research = @mindsets&.effective("research") || Mindsets::RESEARCH
+      others = Array(@mindsets&.active_all).reject { Mindsets::PRESETS.key?(_1.name) }.select { _1.side == "outside" }
+      candidates = [research, *others]
       if (name = task["mindset"])
         return candidates.find { _1.name == name } || raise("mindset #{name} is not active")
       end

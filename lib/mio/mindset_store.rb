@@ -24,7 +24,9 @@ module Mio
     class Store
       STATES = %w[proposed active].freeze
       NAME = /\A[a-z][a-z0-9-]{1,39}\z/
-      RESERVED = (BUILT_IN.map(&:name) + %w[diagnostician]).freeze
+      # Built-in names a file may not take; a preset's (research, router)
+      # it may, to replace that preset.
+      RESERVED = (BUILT_IN.map(&:name) - PRESETS.keys + %w[diagnostician]).freeze
       MAX_DESCRIPTION_CHARS = 200
       MAX_PROMPT_CHARS = 4000
       MAX_TOOL_STEPS = 20
@@ -83,6 +85,10 @@ module Mio
         return [] unless File.directory?(d)
         Dir.children(d).sort.filter_map { _1.end_with?(".md") && !_1.start_with?(".") && active(_1.delete_suffix(".md")) }
       end
+
+      # The Mindset that runs under this name: the family's active one, else
+      # the preset of that name (also when the family's fails the checks), or nil.
+      def effective(name) = active(name) || PRESETS[name]
 
       # An active Mindset that passes the checks, or nil.
       def active(name)
@@ -152,7 +158,8 @@ module Mio
         raise ArgumentError, "prompt: at most #{MAX_PROMPT_CHARS} characters" if prompt.length > MAX_PROMPT_CHARS
         names = meta["toolsets"]
         definable = @definable.respond_to?(:call) ? @definable.call : @definable
-        raise ArgumentError, "toolsets: a list of names (#{definable.keys.join(", ")})" unless names.is_a?(Array) && !names.empty?
+        # Empty is allowed: a Mindset may need no tools (the router).
+        raise ArgumentError, "toolsets: a list of names (#{definable.keys.join(", ")})" unless names.is_a?(Array)
         bad = names.map(&:to_s) - definable.keys
         raise ArgumentError, "toolsets: #{bad.join(", ")} cannot be used (only #{definable.keys.join(", ")})" unless bad.empty?
         llm = meta["llm"]
@@ -164,6 +171,9 @@ module Mio
         end
         m = Mindset.new(name:, prompt:, toolsets: names.uniq.map { definable.fetch(_1.to_s) }, llm: llm&.to_s,
                         max_tool_steps: steps, timeout_seconds: timeout, description:)
+        if (preset = PRESETS[name]) && m.side != preset.side
+          raise ArgumentError, "it replaces the preset #{name}, which runs #{preset.side}; so must it"
+        end
         if m.private_input? && @llms[llm.to_s] != "private"
           raise ArgumentError, "llm: it touches the family's data, so it needs an endpoint marked data: private in mio.yml " \
                                "(#{@llms.select { _2 == "private" }.keys.join(", ").then { _1.empty? ? "none is" : _1 }})"

@@ -1,12 +1,13 @@
 require_relative "test_helper"
 
 class MindsetsTest < Minitest::Test
+  include TestHelpers
   M = Mio::Mindsets
 
   def names(defs) = defs.map { _1.dig(:function, :name) }
 
   def test_every_built_in_tool_is_in_exactly_one_toolset
-    all = [M::RECORDS, M::SESSION, M::SCHEDULES, M::TASKS, M::MINDSETS, M::CREDENTIALS, M::SEARCH, M::FETCH].flat_map(&:tools)
+    all = [M::RECORDS, M::SESSION, M::SCHEDULES, M::TASKS, M::MINDSETS, M::CREDENTIALS, M::FETCH].flat_map(&:tools)
     assert_equal names(M.catalog).sort, all.sort
     assert_equal all.uniq, all
   end
@@ -17,7 +18,7 @@ class MindsetsTest < Minitest::Test
     assert_equal %w[status read_history search_history], names(M::REPORT.definitions)
     assert_equal Mio::Research::TOOLS, M::RESEARCH.definitions
     assert_equal Mio::Mindsets.read_file(File.join(Mio::Mindsets::DIR, "research.md")).last, M::RESEARCH.prompt
-    assert_equal %w[tavily fetch], M::RESEARCH.toolsets.map(&:name)
+    assert_equal %w[fetch], M::RESEARCH.toolsets.map(&:name) # web search is a practice to follow
     assert_same M::REPORT, M.for_job("report")
     %w[chat heartbeat reminder].each { assert_same M::CHAT, M.for_job(_1) }
   end
@@ -29,7 +30,7 @@ class MindsetsTest < Minitest::Test
   end
 
   def test_private_input_untrusted_output_and_external_egress_together_are_refused
-    e = assert_raises(ArgumentError) { M::Mindset.new(name: "bad", toolsets: [M::RECORDS, M::SEARCH]) }
+    e = assert_raises(ArgumentError) { M::Mindset.new(name: "bad", toolsets: [M::RECORDS, TAVILY.toolset]) }
     assert_includes e.message, "bad"
     # Untrusted input counts as untrusted output.
     fetch = M::Toolset.new(name: "post", tools: %w[x], egress: :external, private_input: false, untrusted_output: false, effect: :world)
@@ -50,7 +51,7 @@ class MindsetsTest < Minitest::Test
     refute m.allowed?("create_task", tainted: true)
     # Without family data, egress stays; anything with an effect does not.
     poster = M::Toolset.new(name: "poster", tools: %w[post], egress: :external, private_input: false, untrusted_output: true, effect: :world)
-    out = M::Mindset.new(name: "out", toolsets: [M::SEARCH, M::FETCH, poster])
+    out = M::Mindset.new(name: "out", toolsets: [TAVILY.toolset, M::FETCH, poster])
     assert_equal %w[web_search web_fetch], out.tool_names(tainted: true)
   end
 

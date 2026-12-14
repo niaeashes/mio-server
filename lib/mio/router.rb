@@ -6,24 +6,28 @@ module Mio
   # wrong pick costs quality, not a boundary. An answer that names no
   # candidate, or a failed call, leaves the first (the default).
   class Router
-    # llm: the endpoint for the side the task runs on, unless
-    # Mindsets::ROUTER names one.
-    def initialize(llm:, logger: nil)
+    # llm: an endpoint, or a callable giving the one for a Mindset (its own,
+    # else the side's). mindsets: a Mindsets::Store, whose router (if the
+    # family replaced the preset) is used.
+    def initialize(llm:, mindsets: nil, logger: nil)
       @llm = llm
+      @mindsets = mindsets
       @logger = logger
     end
 
-    def mindset = Mindsets::ROUTER
+    def mindset = @mindsets&.effective("router") || Mindsets::ROUTER
 
     # candidates: [Mindset], the default first. Returns one of them; with
     # one only, asks nothing.
     def choose(card, candidates)
       return candidates.first if candidates.size <= 1
+      router = mindset
+      llm = @llm.respond_to?(:chat) ? @llm : @llm.call(router)
       names = candidates.map(&:name)
       list = candidates.map { "- #{_1.name}: #{_1.description}" }.join("\n")
-      messages = [{ "role" => "system", "content" => mindset.prompt },
+      messages = [{ "role" => "system", "content" => router.prompt },
                   { "role" => "user", "content" => "#{Research.card_lines(card).join("\n")}\n\n# Candidates\n#{list}" }]
-      res = Inferences.with(stage: "route") { @llm.chat(messages: messages, tools: nil, think: false) }
+      res = Inferences.with(stage: "route") { llm.chat(messages: messages, tools: nil, think: false) }
       text = OpenAICompatible.strip_thinking(res.dig("message", "content").to_s)
       name = text.scan(/[a-z][a-z0-9-]*/).find { names.include?(_1) }
       @logger&.info("route: #{name || "(no candidate named; #{names.first})"} among #{names.join(", ")}")

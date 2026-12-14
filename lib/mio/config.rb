@@ -164,12 +164,9 @@ module Mio
       @credentials["key_file"] = string(@credentials, "key_file", "credentials.key_file").to_s
       raise Error, "credentials.key_file: is required" if @credentials["key_file"].empty?
 
-      @search = section(values, "search", { "api" => "tavily", "api_key_env" => "TAVILY_API_KEY", "max_results" => 5,
-                                          "snippet_chars" => 300 })
-      search_api = string(@search, "api", "search.api")
-      raise Error, "search.api: must be tavily, got #{search_api.inspect}" unless %w[tavily].include?(search_api)
-      @search["api_key_env"] = string(@search, "api_key_env", "search.api_key_env") || ""
-      numbers(@search, "search", { "max_results" => :integer, "snippet_chars" => :integer })
+      # Web search was set up here before it became a toolset the family
+      # adds (the tavily practice); an old file may still have it.
+      @search_given = values.key?("search")
 
       @fetch = section(values, "fetch", { "runtime" => nil, "image" => "mio-fetcher", "max_chars" => 3000, "timeout" => 60 })
       string(@fetch, "image", "fetch.image")
@@ -200,7 +197,7 @@ module Mio
       @time_zone = string(values, "time_zone", "time_zone", default: "Asia/Tokyo")
       @env = env
       warn_legacy_env(logger, env)
-      [@search["api_key_env"], *@llms.values.map(&:api_key_env)].compact.uniq.each do |name|
+      @llms.values.map(&:api_key_env).compact.uniq.each do |name|
         logger&.warn("#{name} is not set (api_key_env); the service will not work") if env[name].to_s.empty?
       end
     end
@@ -228,10 +225,8 @@ module Mio
     def old_reports_dir = project_path("data/reports")
     # Words that must never leave the house (Privacy::Rules).
     def private_terms_path = project_path(@research["private_terms"])
-    def search_api = @search["api"]
-    def search_api_key = @env[@search["api_key_env"]]
-    def search_max_results = @search["max_results"]
-    def search_snippet_chars = @search["snippet_chars"]
+    # The file still has a search section, which is no longer read.
+    def search_given? = @search_given
     def container_runtime = @fetch["runtime"]
     def fetcher_image = @fetch["image"]
     def fetch_max_chars = @fetch["max_chars"]

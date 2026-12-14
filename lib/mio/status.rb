@@ -164,7 +164,7 @@ module Mio
     def toolsets
       return nil unless @toolsets
       list = @toolsets.list
-      return "# Toolsets\n(none added; web search and page reading are built in)" if list.empty?
+      return "# Toolsets\n(none added; only page reading is built in. find_practices shows how to add one, web search too)" if list.empty?
       lines = list.map do |t|
         state = if t["error"] then "cannot be used: #{self.class.cut(t["error"], ERROR_CHARS)}"
                 elsif t["state"] == "proposed" then "waiting for a family member's approval"
@@ -185,6 +185,7 @@ module Mio
         "- #{c["name"]} (#{c["purpose"]}; used by #{c["toolset"]}, sent only to #{c["origin"]}): " \
           "#{CREDENTIAL_WORDS.fetch(c["status"], c["status"])}"
       end
+      return "# Credentials\n(no active toolset needs one)" if lines.empty?
       "# Credentials (ask for one with request_credential)\n#{lines.join("\n")}"
     end
   end

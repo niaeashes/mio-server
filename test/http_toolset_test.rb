@@ -28,63 +28,70 @@ class HTTPToolsetTest < Minitest::Test
     Net::HTTP.define_singleton_method(:start, original)
   end
 
-  def tavily(**kw) = H::Client.new(H::TAVILY, settings: { max_results: 3, snippet_chars: 10 }, **kw)
+  # A client of the tavily toolset with its credential set.
+  def tavily
+    @store ||= Mio::Credentials::Store.new(db: Mio::DB.new(":memory:"), cipher: Mio::Credentials::Cipher.new("k" * 32), slots: [TAVILY.slot])
+    @store.request("tavily")
+    @store.set("tavily", KEY, by: "Emma")
+    H::Client.new(TAVILY, credentials: @store)
+  end
 
-  RESULTS = JSON.generate(results: [{ title: " Weather\n today ", url: "https://w.example/", content: "Sunny   all day long, they say", score: 0.9 },
+  RESULTS = JSON.generate(results: [{ title: " Weather\n today ", url: "https://w.example/", content: "Sunny   all day. #{"Clear " * 60}", score: 0.9 },
                                     "not an item"])
 
-  # Moving web_search into a file changed nothing the model sees (prompt cache).
-  def test_the_tavily_file_gives_the_same_tool_as_before
+  # The tavily practice defines the same tool that was built in (prompt cache).
+  def test_the_tavily_practice_gives_the_same_tool_as_before
     before = { type: "function", function: { name: "web_search", description: "Searches the Web and returns a list of titles, URLs and summaries.",
                                              parameters: { type: "object", properties: { query: { type: "string", description: "Search terms" } },
                                                            required: ["query"] } } }
-    assert_equal JSON.generate([before]), JSON.generate(H::TAVILY.definitions)
-    assert_equal "web_search", Mio::Research::TOOLS.first.dig(:function, :name)
-    t = H::TAVILY.toolset
+    assert_equal JSON.generate([before]), JSON.generate(TAVILY.definitions)
+    t = TAVILY.toolset
     assert_equal ["tavily", %w[web_search], :external, false, true, :read, ["tavily"]],
                  [t.name, t.tools, t.egress, t.private_input, t.untrusted_output, t.effect, t.credentials]
-    slot = H::TAVILY.slot
+    # The same slot as before, so a key entered then still opens.
+    slot = TAVILY.slot
     assert_equal ["tavily", "tavily", "https://api.tavily.com", "Authorization", "Bearer"],
                  [slot.name, slot.toolset, slot.origin, slot.header, slot.scheme]
   end
 
   def test_a_call_becomes_the_request_the_file_gives
     hosts, sent = with_http(RESULTS) do
-      got = tavily(fallback_key: KEY).call("web_search", { "query" => "tokyo weather", "extra" => "dropped" })
-      assert_equal [{ "title" => "Weather today", "url" => "https://w.example/", "content" => "Sunny all \n…(rest omitted)" }], got
+      got = tavily.call("web_search", { "query" => "tokyo weather", "extra" => "dropped" })
+      assert_equal 1, got.size
+      assert_equal ["Weather today", "https://w.example/"], got.first.values_at("title", "url")
+      assert got.first["content"].start_with?("Sunny all day. Clear Clear")
+      assert got.first["content"].end_with?("\n…(rest omitted)")
+      assert_equal 300 + "\n…(rest omitted)".length, got.first["content"].length
     end
     assert_equal [["api.tavily.com", 443]], hosts
     req = sent.first
     assert_equal ["POST", "/search", "Bearer #{KEY}", "application/json"], [req.method, req.path, req["Authorization"], req["Content-Type"]]
-    assert_equal({ "query" => "tokyo weather", "max_results" => 3, "search_depth" => "basic" }, JSON.parse(req.body))
+    assert_equal({ "query" => "tokyo weather", "max_results" => 5, "search_depth" => "basic" }, JSON.parse(req.body))
   end
 
-  def test_the_credential_wins_over_the_old_key_and_one_is_needed
-    store = Mio::Credentials::Store.new(db: Mio::DB.new(":memory:"), cipher: Mio::Credentials::Cipher.new("k" * 32), slots: Mio::Mindsets::SLOTS)
+  def test_a_toolset_that_needs_a_credential_sends_nothing_without_it
+    store = Mio::Credentials::Store.new(db: Mio::DB.new(":memory:"), cipher: Mio::Credentials::Cipher.new("k" * 32), slots: [TAVILY.slot])
     hosts, = with_http do
-      e = assert_raises(H::Error) { tavily(credentials: store).call("web_search", { "query" => "q" }) }
+      e = assert_raises(H::Error) { H::Client.new(TAVILY, credentials: store).call("web_search", { "query" => "q" }) }
       assert_includes e.message, "ask for it in the chat"
+      assert_raises(H::Error) { H::Client.new(TAVILY).call("web_search", { "query" => "q" }) }
     end
     assert_empty hosts
-    store.request("tavily")
-    store.set("tavily", KEY, by: "Emma")
-    _, sent = with_http(RESULTS) { tavily(credentials: store, fallback_key: "old-key").call("web_search", { "query" => "q" }) }
-    assert_equal "Bearer #{KEY}", sent.first["Authorization"]
   end
 
   def test_arguments_are_checked_against_the_parameters
     with_http(RESULTS) do
-      assert_raises(H::Error) { tavily(fallback_key: KEY).call("web_search", {}) }
-      assert_raises(H::Error) { tavily(fallback_key: KEY).call("web_search", { "query" => " " }) }
-      assert_raises(H::Error) { tavily(fallback_key: KEY).call("web_search", { "query" => 3 }) }
-      assert_raises(H::Error) { tavily(fallback_key: KEY).call("web_fetch", { "url" => "x" }) }
+      assert_raises(H::Error) { tavily.call("web_search", {}) }
+      assert_raises(H::Error) { tavily.call("web_search", { "query" => " " }) }
+      assert_raises(H::Error) { tavily.call("web_search", { "query" => 3 }) }
+      assert_raises(H::Error) { tavily.call("web_fetch", { "url" => "x" }) }
     end
   end
 
   def test_what_comes_back_must_be_what_the_file_expects
     { ["{}", "200"] => "not a list", ["oops", "200"] => "not JSON", ["{}", "429"] => "HTTP 429" }.each do |(body, code), why|
       with_http(body, code: code) do
-        e = assert_raises(H::Error) { tavily(fallback_key: KEY).call("web_search", { "query" => "q" }) }
+        e = assert_raises(H::Error) { tavily.call("web_search", { "query" => "q" }) }
         assert_includes e.message, why
       end
     end
@@ -126,6 +133,9 @@ class HTTPToolsetTest < Minitest::Test
       assert_raises(H::Error, k) { H.new(definition("tools" => [t])) }
     end
     assert_raises(H::Error) { H.new(definition("tools" => [tool, tool])) } # the same name twice
+    # Only the model's arguments are put in; a field's limit is a number in the file.
+    settings = tool.merge("response" => { "fields" => { "summary" => { "from" => "s", "max_chars" => "{{settings.chars}}" } } })
+    assert_raises(H::Error) { H.new(definition("tools" => [settings])) }
   end
 
   # What a job may open next comes from fields the file marks as url, not
