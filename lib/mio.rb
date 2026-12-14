@@ -6,6 +6,7 @@ require_relative "mio/persona"
 require_relative "mio/ollama"
 require_relative "mio/openai_compatible"
 require_relative "mio/credentials"
+require_relative "mio/http_toolset"
 require_relative "mio/web"
 require_relative "mio/tools"
 require_relative "mio/inferences"
@@ -64,14 +65,14 @@ module Mio
 
     # --- outside ---
     logger.info("search: api=#{config.search_api}")
-    search = case config.search_api
-             when "tavily"
-               TavilySearch.new(api_key: config.search_api_key, max_results: config.search_max_results,
-                                snippet_chars: config.search_snippet_chars, credentials: credentials)
-             end
+    # search.api names the toolset (toolsets/<api>.yml); max_results and
+    # snippet_chars are its settings.
+    search = WebSearch.new(HTTPToolset::Client.new(WebSearch::TOOLSET, credentials: credentials, fallback_key: config.search_api_key,
+                                                   settings: { max_results: config.search_max_results,
+                                                               snippet_chars: config.search_snippet_chars }))
     fetcher = Fetcher.new(runtime: config.container_runtime, image: config.fetcher_image,
                           max_chars: config.fetch_max_chars, timeout: config.fetch_timeout, logger: logger)
-    if config.search_api_key.to_s.empty? && !credentials.usable?(TavilySearch::CREDENTIAL.name)
+    if config.search_api_key.to_s.empty? && !credentials.usable?(WebSearch::TOOLSET.slot.name)
       logger.warn("the tavily credential is not set (ask Mio for it in the chat); web_search will fail")
     end
 

@@ -186,20 +186,29 @@ module Mio
       def aad(row) = "#{row["name"]}\n#{row["spec"]}"
     end
 
-    # The one place a credential is put on the wire: JSON over https to the
-    # slot's origin, redirects not followed.
+    # The one place a credential is put on the wire: a request over https to
+    # the slot's origin, redirects not followed.
     class HTTP
       def initialize(store, toolset:)
         @store = store
         @toolset = toolset
       end
 
-      # => [status code, body]
-      def post_json(url, body, credential:, tool:, timeout: 60)
-        uri = URI(url)
+      # => [status code, body]. json: the body, sent as JSON (nil: none).
+      def request(method, url, credential:, tool:, json: nil, timeout: 60)
         name, value = @store.header_for(credential, url: url, toolset: @toolset, tool: tool)
-        req = Net::HTTP::Post.new(uri, "Content-Type" => "application/json", name => value)
-        req.body = JSON.generate(body)
+        self.class.plain(method, url, json: json, headers: { name => value }, timeout: timeout)
+      end
+
+      # Without a credential (or with a key given the old way).
+      def self.plain(method, url, json: nil, headers: {}, timeout: 60)
+        uri = URI(url)
+        raise Error, "only https: #{url}" unless uri.scheme == "https"
+        req = Net::HTTP.const_get(method.to_s.capitalize).new(uri, { "Accept" => "application/json" }.merge(headers))
+        if json
+          req["Content-Type"] = "application/json"
+          req.body = JSON.generate(json)
+        end
         res = Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: 15, read_timeout: timeout) { _1.request(req) }
         [res.code.to_i, res.body.to_s]
       end

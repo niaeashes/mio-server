@@ -65,7 +65,7 @@ class MindsetStoreTest < Minitest::Test
     propose
     @store.approve("price-compare", by: "Ken")
     path = File.join(@dir, "mindsets", "active", "price-compare.md")
-    File.write(path, File.read(path).sub("- web", "- records"))
+    File.write(path, File.read(path).sub("- tavily", "- records"))
     assert_nil @store.active("price-compare")
     assert_includes @store.list.first["error"], "records cannot be used"
     assert_raises(ArgumentError) { @store.approve("price-compare", by: "Ken") } # nothing proposed
@@ -85,12 +85,12 @@ class MindsetStoreTest < Minitest::Test
     mail = Mio::Mindsets::Toolset.new(name: "mail", tools: %w[read_mail], egress: :none, private_input: true,
                                       untrusted_output: true, effect: :read)
     store = Mio::Mindsets::Store.new(File.join(@dir, "m2"), llms: { "local" => "private", "cloud" => "public" },
-                                     definable: { "mail" => mail, "web" => Mio::Mindsets::WEB })
+                                     definable: { "mail" => mail, "tavily" => Mio::Mindsets::SEARCH })
     args = { name: "mail-digest", description: "Sums up the day's mail", prompt: "Sum up today's mail.", toolsets: %w[mail] }
     assert_includes assert_raises(ArgumentError) { store.propose(**args, llm: "cloud") }.message, "data: private in mio.yml (local)"
     assert_raises(ArgumentError) { store.propose(**args) } # none named
     assert_equal "inside", store.propose(**args, llm: "local").side
-    e = assert_raises(ArgumentError) { store.propose(**args, toolsets: %w[mail web], llm: "local") }
+    e = assert_raises(ArgumentError) { store.propose(**args, toolsets: %w[mail tavily], llm: "local") }
     assert_includes e.message, "private input, untrusted output and external egress"
   end
 
@@ -207,7 +207,7 @@ class MindsetStoreTest < Minitest::Test
   def test_the_app_says_why_a_proposal_cannot_be_approved
     propose
     path = File.join(@dir, "mindsets", "proposed", "price-compare.md")
-    File.write(path, File.read(path).sub("- web", "- records"))
+    File.write(path, File.read(path).sub("- tavily", "- records"))
     app = signed_in_app(db: @db, hub: Mio::Hub.new, worker: nil, persona: persona, mindsets: @store)
     status, _, body = app.call(Rack::MockRequest.env_for("/api/mindsets/proposed/price-compare/approve", method: "POST"))
     assert_equal 422, status

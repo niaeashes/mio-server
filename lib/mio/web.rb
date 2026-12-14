@@ -1,50 +1,22 @@
-require "net/http"
 require "json"
 require "open3"
 require "securerandom"
-require_relative "credentials"
+require_relative "http_toolset"
 
 module Mio
   # The two ways out to the Web. Only the outside (Research) holds them.
 
-  # Tavily search. The API key lives only in this process: the credential
-  # "tavily" when the family has set it (Credentials), else the old
-  # environment variable (search.api_key_env).
-  class TavilySearch
-    ENDPOINT = URI("https://api.tavily.com/search")
-    CREDENTIAL = Credentials::Slot.new(name: "tavily", toolset: "web", purpose: "Web search (Tavily API key)",
-                                       origin: "https://api.tavily.com")
+  # Web search as Research uses it: search(query) => [{title:, url:, content:}],
+  # done by a tool of an HTTP toolset (toolsets/tavily.yml).
+  class WebSearch
+    TOOLSET = HTTPToolset.load(File.join(HTTPToolset::DIR, "tavily.yml"))
+    TOOL = "web_search"
 
-    # credentials: a Credentials::Store.
-    def initialize(api_key:, max_results:, snippet_chars:, credentials: nil)
-      @api_key = api_key
-      @credentials = credentials
-      @max_results = max_results
-      @snippet_chars = snippet_chars
-    end
+    # client: an HTTPToolset::Client of TOOLSET.
+    def initialize(client) = @client = client
 
     def search(query)
-      body = { query: query, max_results: @max_results, search_depth: "basic" }
-      code, text = if @credentials&.usable?(CREDENTIAL.name)
-                     Credentials::HTTP.new(@credentials, toolset: CREDENTIAL.toolset)
-                                      .post_json(ENDPOINT.to_s, body, credential: CREDENTIAL.name, tool: "web_search")
-                   else
-                     with_env_key(body)
-                   end
-      raise "tavily #{code}" unless (200..299).cover?(code)
-      JSON.parse(text).fetch("results", []).map do |r|
-        { title: r["title"].to_s, url: r["url"].to_s, content: Fetcher.truncate(r["content"].to_s.gsub(/\s+/, " "), @snippet_chars) }
-      end
-    end
-
-    private
-
-    def with_env_key(body)
-      raise "the tavily credential is not set (ask for it in the chat)" if @api_key.to_s.empty?
-      req = Net::HTTP::Post.new(ENDPOINT, "Content-Type" => "application/json", "Authorization" => "Bearer #{@api_key}")
-      req.body = JSON.generate(body)
-      res = Net::HTTP.start(ENDPOINT.host, ENDPOINT.port, use_ssl: true, open_timeout: 15, read_timeout: 60) { _1.request(req) }
-      [res.code.to_i, res.body.to_s]
+      @client.call(TOOL, { "query" => query }).map { |r| { title: r["title"].to_s, url: r["url"].to_s, content: r["content"].to_s } }
     end
   end
 
