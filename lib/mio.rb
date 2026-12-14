@@ -65,14 +65,15 @@ module Mio
 
     # --- outside ---
     logger.info("search: api=#{config.search_api}")
-    # search.api names the toolset (toolsets/<api>.yml); max_results and
-    # snippet_chars are its settings.
-    search = WebSearch.new(HTTPToolset::Client.new(WebSearch::TOOLSET, credentials: credentials, fallback_key: config.search_api_key,
-                                                   settings: { max_results: config.search_max_results,
-                                                               snippet_chars: config.search_snippet_chars }))
+    # The HTTP toolsets, by name. search.* are tavily's settings.
+    http = {
+      "tavily" => HTTPToolset::Client.new(HTTPToolset::TAVILY, credentials: credentials, fallback_key: config.search_api_key,
+                                         settings: { max_results: config.search_max_results,
+                                                     snippet_chars: config.search_snippet_chars }),
+    }
     fetcher = Fetcher.new(runtime: config.container_runtime, image: config.fetcher_image,
                           max_chars: config.fetch_max_chars, timeout: config.fetch_timeout, logger: logger)
-    if config.search_api_key.to_s.empty? && !credentials.usable?(WebSearch::TOOLSET.slot.name)
+    if config.search_api_key.to_s.empty? && !credentials.usable?(HTTPToolset::TAVILY.slot.name)
       logger.warn("the tavily credential is not set (ask Mio for it in the chat); web_search will fail")
     end
 
@@ -101,7 +102,7 @@ module Mio
 
     # A fresh Research per task: nothing carries over.
     research_factory = lambda do |mindset|
-      Research.new(llm: outside_llms[mindset.llm || config.research_llm], search: search, fetcher: fetcher,
+      Research.new(llm: outside_llms[mindset.llm || config.research_llm], http: http, fetcher: fetcher,
                    max_tool_steps: config.research_max_tool_steps, report_chars: config.research_report_chars, logger: logger,
                    mindset: mindset)
     end

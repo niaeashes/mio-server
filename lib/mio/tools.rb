@@ -151,7 +151,7 @@ module Mio
             type: "object",
             properties: {
               # The same names as Mindsets::SLOTS (loaded after this file).
-              name: { type: "string", enum: [WebSearch::TOOLSET.slot.name], description: "Which credential (status lists them)" },
+              name: { type: "string", enum: [HTTPToolset::TAVILY.slot.name], description: "Which credential (status lists them)" },
             },
             required: %w[name],
           },

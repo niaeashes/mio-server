@@ -34,7 +34,13 @@ module Mio
     MAX_RESPONSE_BYTES = 2_000_000
     CUT = "\n…(rest omitted)"
 
-    Tool = Data.define(:name, :description, :parameters, :method, :path, :json, :query, :items, :fields)
+    # What a field of the reply is, beyond its value: url (a page the job
+    # may open next) or title (that page's title).
+    KINDS = %w[url title].freeze
+
+    Tool = Data.define(:name, :description, :parameters, :method, :path, :json, :query, :items, :fields) do
+      def fields_of(kind) = fields.select { |_, spec| spec.is_a?(Hash) && spec["kind"] == kind }.keys
+    end
 
     attr_reader :name, :description, :origin, :slot, :private_input, :effect, :tools
 
@@ -78,8 +84,10 @@ module Mio
     # fallback_key: a key from the environment, used only while the
     # credential is not set (the way keys were given before credentials).
     class Client
+      attr_reader :definition
+
       def initialize(definition, credentials: nil, settings: {}, fallback_key: nil, timeout: 60)
-        @d = definition
+        @d = @definition = definition
         @credentials = credentials
         @settings = settings.transform_keys(&:to_s)
         @fallback_key = fallback_key.to_s.empty? ? nil : fallback_key
@@ -185,8 +193,17 @@ module Mio
       raise Error, "#{at}.request.path: starts with / and has no query" unless path.start_with?("/") && !path.match?(/[?#\s]|\/\//)
       res = t["response"]
       raise Error, "#{at}.response.fields: a mapping" unless res.is_a?(Hash) && res["fields"].is_a?(Hash)
+      res["fields"].each do |f, spec|
+        next if spec.is_a?(String)
+        unless spec.is_a?(Hash) && spec["from"].is_a?(String) && (spec["kind"].nil? || KINDS.include?(spec["kind"]))
+          raise Error, "#{at}.response.fields.#{f}: a key, or {from, max_chars, kind: #{KINDS.join(" / ")}}"
+        end
+      end
       Tool.new(name:, description: t["description"].to_s, parameters: params, method:, path:, json: req["json"],
                query: req["query"], items: res["items"], fields: res["fields"])
     end
   end
+
+  # Shipped with the server.
+  HTTPToolset::TAVILY = HTTPToolset.load(File.join(HTTPToolset::DIR, "tavily.yml"))
 end

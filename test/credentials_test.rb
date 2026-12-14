@@ -143,13 +143,12 @@ class CredentialsTest < Minitest::Test
 
   def test_tavily_uses_the_credential_when_set
     store = C::Store.new(db: @db, cipher: C::Cipher.new("k" * 32), slots: Mio::Mindsets::SLOTS)
-    client = Mio::HTTPToolset::Client.new(Mio::WebSearch::TOOLSET, credentials: store, settings: { max_results: 3, snippet_chars: 100 })
-    search = Mio::WebSearch.new(client)
-    assert_raises(Mio::HTTPToolset::Error) { search.search("q") } # neither the credential nor the old variable
+    client = Mio::HTTPToolset::Client.new(Mio::HTTPToolset::TAVILY, credentials: store, settings: { max_results: 3, snippet_chars: 100 })
+    assert_raises(Mio::HTTPToolset::Error) { client.call("web_search", { "query" => "q" }) } # neither the credential nor the old variable
     store.request("tavily")
     store.set("tavily", KEY, by: "Emma")
     _, sent = with_http(JSON.generate(results: [{ title: "T", url: "https://a.example/", content: "c" }])) do
-      assert_equal "T", search.search("q").first[:title]
+      assert_equal "T", client.call("web_search", { "query" => "q" }).first["title"]
     end
     assert_equal "Bearer #{KEY}", sent.first["Authorization"]
   end

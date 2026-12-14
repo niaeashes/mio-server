@@ -1,24 +1,10 @@
 require "json"
 require "open3"
 require "securerandom"
-require_relative "http_toolset"
 
 module Mio
-  # The two ways out to the Web. Only the outside (Research) holds them.
-
-  # Web search as Research uses it: search(query) => [{title:, url:, content:}],
-  # done by a tool of an HTTP toolset (toolsets/tavily.yml).
-  class WebSearch
-    TOOLSET = HTTPToolset.load(File.join(HTTPToolset::DIR, "tavily.yml"))
-    TOOL = "web_search"
-
-    # client: an HTTPToolset::Client of TOOLSET.
-    def initialize(client) = @client = client
-
-    def search(query)
-      @client.call(TOOL, { "query" => query }).map { |r| { title: r["title"].to_s, url: r["url"].to_s, content: r["content"].to_s } }
-    end
-  end
+  # The ways out to the Web besides the HTTP toolsets (toolsets/*.yml).
+  # Only the outside (Research) holds them.
 
   # Runs fetcher/ (Python + trafilatura) in a throwaway container. No env vars
   # or volumes are passed in, so the container never sees the Tavily key.

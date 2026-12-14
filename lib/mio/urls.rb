@@ -1,8 +1,8 @@
 require "uri"
 
 module Mio
-  # web_fetch may only open URLs that appeared in search results or that a
-  # family member pasted. This keeps an injected prompt from smuggling data
+  # web_fetch may only open URLs that a tool returned (a field of kind url)
+  # or that a family member pasted. This keeps an injected prompt from smuggling data
   # out through a URL the model made up.
   module URLs
     PATTERN = %r{https?://[^\s<>"'「」『』（）()、。]+}
