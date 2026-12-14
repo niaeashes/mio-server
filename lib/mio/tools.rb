@@ -125,11 +125,6 @@ module Mio
       "join_previous_session" => "Recalling earlier conversation",
     }.freeze
 
-    # A job that reads untrusted input (Tasks::UNTRUSTED_JOBS, e.g. a report
-    # of Web results) gets only these: it may look, but may not change
-    # anything nor start another task (no chains of tasks).
-    READ_ONLY_TOOLS = %w[read_history search_history status].freeze
-
     # Names from before; replies in the history still show them.
     OLD_NAMES = { "request_research" => "create_task" }.freeze
 
@@ -163,13 +158,12 @@ module Mio
       @history_max_chars = history_max_chars
     end
 
-    # The tools a job of this kind may use.
-    def definitions(kind = "chat")
-      return DEFINITIONS unless Tasks.untrusted_job?(kind)
-      DEFINITIONS.select { READ_ONLY_TOOLS.include?(_1.dig(:function, :name)) }
-    end
+    # The tools a job of this kind may use (its Mindset, narrowed by taint).
+    # A report job is tainted from the start: it may look, but may not
+    # change anything nor start another task (no chains of tasks).
+    def definitions(kind = "chat", tainted: false) = Mindsets.for_job(kind).definitions(tainted:)
 
-    def allowed?(name, kind) = definitions(kind).any? { _1.dig(:function, :name) == name }
+    def allowed?(name, kind, tainted: false) = Mindsets.for_job(kind).allowed?(name, tainted:)
 
     # context[:before]: id of the oldest turn the model can already see. The
     # history tools only return what lies before it.
@@ -177,14 +171,15 @@ module Mio
     # edit_reminders and create_task note it); context[:heartbeat] /
     # context[:reminder]: true in a heartbeat / reminder job, where neither
     # list can be changed. context[:kind] / [:job_id] / [:message_id]: the
-    # job; a tool outside definitions(kind) is refused. context[:session]:
+    # job; a tool outside definitions(kind) is refused. context[:tainted]:
+    # untrusted material came into the job (Mindsets). context[:session]:
     # the session the job runs in (join_previous_session).
     def call(name, args, context = {})
       name = OLD_NAMES.fetch(name, name)
       args = JSON.parse(args) if args.is_a?(String)
       args ||= {}
       return "Error: unknown tool #{name}" unless allowed?(name, "chat")
-      return "Error: #{name} cannot be used now" unless allowed?(name, context[:kind] || "chat")
+      return "Error: #{name} cannot be used now" unless allowed?(name, context[:kind] || "chat", tainted: context[:tainted])
       case name
       when "read_history" then read_history(args["before_id"], args["n"], before: context[:before])
       when "search_history" then search_history(args["query"].to_s, before: context[:before])
@@ -281,8 +276,8 @@ module Mio
 
     # Chat jobs only: other jobs are sessions of their own (Sessions). The
     # definition is offered to them too, refused here, so that every job
-    # but a report sends the same tool list (prompt cache); a report gets
-    # read-only tools only.
+    # but a report sends the same tool list (prompt cache); a report is
+    # tainted, which leaves read-only tools only.
     def join_previous_session(context = {})
       return "Error: sessions are not available" unless @sessions
       return "Error: only available when replying in chat" unless (context[:kind] || "chat") == "chat"

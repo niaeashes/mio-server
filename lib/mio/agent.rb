@@ -355,7 +355,7 @@ module Mio
     def tool_phase(job, state)
       while state["phase"] == "tools"
         status("Thinking")
-        res = infer(job, "tools", messages: base_messages + state["messages"], tools: @tools.definitions(job["kind"]), think: true)
+        res = infer(job, "tools", messages: base_messages + state["messages"], tools: tool_definitions(job, state), think: true)
         msg = res["message"] || {}
         calls = Array(msg["tool_calls"])
         if calls.empty? || state["steps"] >= @config.max_tool_steps
@@ -373,8 +373,10 @@ module Mio
             session = state["session"] || job["session"]
             context = { before: state["history_start_id"], speaker: state["speaker"], heartbeat: state["heartbeat"],
                         reminder: state["reminder"], kind: job["kind"] || "chat", job_id: job["id"], message_id: job["message_id"],
-                        session: session }
+                        session: session, tainted: state["tainted"] }
             result = Inferences.with(job_id: job["id"]) { @tools.call(fn["name"], fn["arguments"], context) }
+            # Untrusted material is in the context from now on (Mindsets).
+            state["tainted"] = true if Mindsets.for_job(job["kind"]).taints?(Tools::OLD_NAMES.fetch(fn["name"], fn["name"]))
             joined = joined_session(job, session) if fn["name"] == "join_previous_session"
             @logger&.info("tool #{fn["name"]} #{fn["arguments"].inspect} -> #{result.length} chars")
             record_action(job, state, call, fn, result) if ACTION_TOOLS.include?(Tools::OLD_NAMES.fetch(fn["name"], fn["name"]))
@@ -415,7 +417,7 @@ module Mio
       MD
       messages = base_messages + state["messages"] +
                  [{ "role" => "assistant", "content" => state["draft"] }, { "role" => "user", "content" => prompt }]
-      res = infer(job, "rewrite", messages: messages, tools: @tools.definitions(job["kind"]), think: false)
+      res = infer(job, "rewrite", messages: messages, tools: tool_definitions(job, state), think: false)
       reply = res.dig("message", "content").to_s.strip
       reply = state["draft"] if reply.empty? # e.g. it tried to call a tool anyway
       @logger&.info("reply: #{reply}")
@@ -423,6 +425,9 @@ module Mio
       @db.save_job_state(job["id"], state)
       reply
     end
+
+    # The job's Mindset, narrowed once it is tainted.
+    def tool_definitions(job, state) = @tools.definitions(job["kind"], tainted: state["tainted"])
 
     def status(text) = @on_status.call(text)
 
