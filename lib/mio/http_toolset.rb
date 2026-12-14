@@ -77,7 +77,8 @@ module Mio
     # As a Mindsets::Toolset.
     def toolset
       Mindsets::Toolset.new(name: @name, tools: @tools.keys, egress: :external, private_input: @private_input,
-                            untrusted_output: true, effect: @effect.to_sym, credentials: @slot ? [@slot.name] : [])
+                            untrusted_output: true, effect: @effect.to_sym, credentials: @slot ? [@slot.name] : [],
+                            definitions: definitions)
     end
 
     # Calls one tool. settings: values for "{{settings.*}}" (mio.yml).
@@ -151,8 +152,11 @@ module Mio
         end
       end
 
+      # items: a list of objects, or an object of lists of one length (one
+      # row per index, as weather APIs give days).
       def extract(t, data)
         list = t.items ? dig(data, t.items) : [data]
+        list = rows(list) if list.is_a?(Hash)
         raise Error, "#{@d.name} #{t.name}: #{t.items} is not a list" unless list.is_a?(Array)
         list.select { _1.is_a?(Hash) }.map do |item|
           t.fields.to_h do |field, spec|
@@ -166,6 +170,12 @@ module Mio
       end
 
       def dig(data, path) = path.to_s.split(".").reduce(data) { |d, k| d.is_a?(Hash) ? d[k] : nil }
+
+      def rows(columns)
+        lengths = columns.values.map { _1.is_a?(Array) ? _1.length : -1 }.uniq
+        return nil unless lengths.size == 1 && lengths.first >= 0
+        Array.new(lengths.first) { |i| columns.transform_values { _1[i] } }
+      end
     end
 
     private

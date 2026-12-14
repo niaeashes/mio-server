@@ -130,11 +130,30 @@ module Mio
               name: { type: "string", description: "Lowercase letters, digits and -, e.g. \"price-compare\"" },
               description: { type: "string", description: "What it is for, in one sentence (shown to the family when they approve it)" },
               prompt: { type: "string", description: "The instructions: what to look into for a task, and what to write in the result" },
+              toolsets: { type: "array", items: { type: "string" }, description: "The toolsets it uses (status lists the active ones; default: tavily and fetch)" },
               llm: { type: "string", description: "The name of the model to use (one of the server's settings; optional)" },
               max_tool_steps: { type: "integer", description: "At most this many rounds of tool use per task (optional)" },
               timeout_minutes: { type: "integer", description: "Stop using tools after this many minutes (optional)" },
             },
             required: %w[name description prompt],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "propose_toolset",
+          description: "Proposes a toolset: an HTTP API (JSON) described as tools, so that a mindset can use it. " \
+                       "It cannot be used until a family member approves it in the app. Use only when the user asks for it. " \
+                       "The definition is YAML: name, description, origin (https://host), credential (header, scheme, purpose; only if the API needs a key), " \
+                       "traits (private_input: whether it touches the family's data; effect: read / write / world), and tools, each with name, description, " \
+                       "parameters (a JSON schema object), request (method, path, query or json, where \"{{args.<name>}}\" is an argument) and " \
+                       "response (items: the path to the list, or to an object of same-length lists; fields: name => path, or {from, max_chars, kind: url / title}). " \
+                       "Proposing the same name again replaces the proposal.",
+          parameters: {
+            type: "object",
+            properties: { definition: { type: "string", description: "The definition, as YAML" } },
+            required: %w[definition],
           },
         },
       },
@@ -149,8 +168,7 @@ module Mio
           parameters: {
             type: "object",
             properties: {
-              # The same names as Mindsets::SLOTS (loaded after this file).
-              name: { type: "string", enum: [HTTPToolset::TAVILY.slot.name], description: "Which credential (status lists them)" },
+              name: { type: "string", description: "Which credential (status lists them)" },
             },
             required: %w[name],
           },
@@ -163,7 +181,7 @@ module Mio
       "edit_heartbeat" => "Updating the heartbeat", "edit_reminders" => "Updating reminders",
       "create_task" => "Requesting research", "status" => "Checking the records",
       "join_previous_session" => "Recalling earlier conversation", "propose_mindset" => "Writing a proposal",
-      "request_credential" => "Asking for a key",
+      "request_credential" => "Asking for a key", "propose_toolset" => "Writing a proposal",
     }.freeze
 
     # Names from before; replies in the history still show them.
@@ -190,9 +208,11 @@ module Mio
     # mindsets: a Mindsets::Store, for propose_mindset, create_task and status.
     # credentials: a Credentials::Store, for request_credential and status;
     # hub: where the form in the chat is published.
+    # toolsets: an HTTPToolset::Store, for propose_toolset and status.
     def initialize(db:, assistant_name: nil, history_max_chars: 3000, heartbeat_items: nil, reminders: nil, task_desk: nil,
-                   documents: nil, sessions: nil, mindsets: nil, credentials: nil, hub: nil)
+                   documents: nil, sessions: nil, mindsets: nil, credentials: nil, hub: nil, toolsets: nil)
       @db = db
+      @toolsets = toolsets
       @mindsets = mindsets
       @credentials = credentials
       @hub = hub
@@ -236,6 +256,7 @@ module Mio
       when "status" then status
       when "join_previous_session" then join_previous_session(context)
       when "propose_mindset" then propose_mindset(args, context)
+      when "propose_toolset" then propose_toolset(args["definition"], context)
       when "request_credential" then request_credential(args["name"].to_s.strip, context)
       end
     rescue JSON::ParserError
@@ -244,7 +265,7 @@ module Mio
 
     def status
       Status.new(db: @db, documents: @documents, reminders: @reminders, heartbeat_items: @heartbeat_items, mindsets: @mindsets,
-                 credentials: @credentials).text
+                 credentials: @credentials, toolsets: @toolsets).text
     end
 
     def read_history(before_id, n, before: nil)
@@ -382,12 +403,30 @@ module Mio
       minutes = args["timeout_minutes"].to_s[/\A\s*\d+\s*\z/]&.to_i
       steps = args["max_tool_steps"].to_s[/\A\s*\d+\s*\z/]&.to_i
       llm = args["llm"].to_s.strip
+      toolsets = list_arg(args["toolsets"]).map(&:strip).reject(&:empty?)
       m = @mindsets.propose(name: args["name"].to_s.strip, description: args["description"], prompt: args["prompt"],
-                            llm: llm.empty? ? nil : llm, max_tool_steps: steps, timeout_seconds: minutes && minutes * 60,
+                            toolsets: toolsets.empty? ? nil : toolsets, llm: llm.empty? ? nil : llm, max_tool_steps: steps, timeout_seconds: minutes && minutes * 60,
                             proposed_by: context[:speaker].to_s.empty? ? nil : context[:speaker])
       "Proposed mindset #{m.name} (#{m.side}; tools: #{m.tool_names.join(", ")}). " \
         "It cannot be used until a family member approves it in the app. Tell the user so."
     rescue ArgumentError => e
+      "Error: #{e.message}"
+    end
+
+    # Only from a family message, like propose_mindset. Writes a proposal;
+    # it does nothing until a family member approves it (HTTPToolset::Store).
+    def propose_toolset(definition, context = {})
+      return "Error: toolsets are not available" unless @toolsets
+      if context[:heartbeat] || context[:reminder] || (context[:kind] || "chat") != "chat"
+        return "Error: a toolset can be proposed only when replying to the user"
+      end
+      d = @toolsets.propose(definition.to_s, proposed_by: context[:speaker].to_s.empty? ? nil : context[:speaker])
+      t = d.toolset
+      "Proposed toolset #{d.name} (#{d.origin}; tools: #{d.tools.keys.join(", ")}; " \
+        "#{t.private_input ? "touches the family's data" : "no family data"}; effect: #{t.effect}" \
+        "#{"; needs the credential #{d.slot.name}" if d.slot}). " \
+        "It cannot be used until a family member approves it in the app; then a mindset can name it. Tell the user so."
+    rescue HTTPToolset::Error => e
       "Error: #{e.message}"
     end
 

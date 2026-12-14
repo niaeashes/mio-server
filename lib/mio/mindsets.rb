@@ -28,11 +28,14 @@ module Mio
     EGRESS = %i[none trusted external].freeze
     EFFECTS = %i[read write world].freeze
 
-    Toolset = Data.define(:name, :tools, :egress, :private_input, :untrusted_output, :effect, :credentials) do
-      def initialize(name:, tools:, egress:, private_input:, untrusted_output:, effect:, credentials: [])
+    # definitions: what the model sees of its tools, for a toolset whose
+    # tools are not built in (an HTTP toolset); built-in ones are in catalog.
+    Toolset = Data.define(:name, :tools, :egress, :private_input, :untrusted_output, :effect, :credentials, :definitions) do
+      def initialize(name:, tools:, egress:, private_input:, untrusted_output:, effect:, credentials: [], definitions: [])
         raise ArgumentError, "egress: #{egress}" unless EGRESS.include?(egress)
         raise ArgumentError, "effect: #{effect}" unless EFFECTS.include?(effect)
-        super(name:, tools: tools.freeze, egress:, private_input:, untrusted_output:, effect:, credentials: credentials.freeze)
+        super(name:, tools: tools.freeze, egress:, private_input:, untrusted_output:, effect:, credentials: credentials.freeze,
+              definitions: definitions.freeze)
       end
 
       # Usable after taint, in a mindset with (or without) private input.
@@ -79,11 +82,12 @@ module Mio
         sets.flat_map(&:tools)
       end
 
-      # The definitions to send, in catalog order (the same bytes as before:
-      # prompt cache).
+      # The definitions to send: built-in ones in catalog order (the same
+      # bytes as before: prompt cache), then the toolsets' own.
       def definitions(tainted: false)
         names = tool_names(tainted:)
-        Mindsets.catalog.select { names.include?(_1.dig(:function, :name)) }
+        (Mindsets.catalog + toolsets.flat_map(&:definitions)).uniq { _1.dig(:function, :name) }
+                                                             .select { names.include?(_1.dig(:function, :name)) }
       end
 
       def allowed?(name, tainted: false) = tool_names(tainted:).include?(name)
@@ -105,8 +109,9 @@ module Mio
                             egress: :none, private_input: true, untrusted_output: false, effect: :write)
     TASKS = Toolset.new(name: "tasks", tools: %w[create_task],
                         egress: :none, private_input: true, untrusted_output: false, effect: :write)
-    # Writes a proposal only; a family member makes it active (Store).
-    MINDSETS = Toolset.new(name: "mindsets", tools: %w[propose_mindset],
+    # Writes a proposal only; a family member makes it active (Store,
+    # HTTPToolset::Store).
+    MINDSETS = Toolset.new(name: "mindsets", tools: %w[propose_mindset propose_toolset],
                            egress: :none, private_input: false, untrusted_output: false, effect: :write)
     # Puts a form in the chat; the family enters the value in the app.
     CREDENTIALS = Toolset.new(name: "credentials", tools: %w[request_credential],
@@ -151,6 +156,8 @@ module Mio
     ROUTER = shipped("router")
 
     BUILT_IN = [CHAT, REPORT, RESEARCH, ROUTER].freeze
+    # Every built-in toolset (a family's may not take their names).
+    TOOLSETS = [RECORDS, SESSION, SCHEDULES, TASKS, MINDSETS, CREDENTIALS, SEARCH, FETCH].freeze
     # Every credential a built-in toolset may use.
     SLOTS = [HTTPToolset::TAVILY.slot].freeze
 

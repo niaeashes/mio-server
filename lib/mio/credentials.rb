@@ -109,18 +109,20 @@ module Mio
       def initialize(db:, cipher:, slots:, logger: nil, clock: -> { Time.now })
         @db = db
         @cipher = cipher
-        @slots = slots.to_h { [_1.name, _1] }
+        @slots = slots
         @logger = logger
         @clock = clock
       end
 
-      def slot(name) = @slots[name]
-      def slots = @slots.values
+      # slots: [Slot], or a callable giving them (toolsets approved later).
+      def slot_map = (@slots.respond_to?(:call) ? @slots.call : @slots).to_h { [_1.name, _1] }
+      def slot(name) = slot_map[name]
+      def slots = slot_map.values
 
       # Asks the family for a declared slot. Returns the row; nil for an
       # unknown name. A set one stays as it is (ask again after revoking).
       def request(name, requested_by: nil)
-        s = @slots[name] or return nil
+        s = slot(name) or return nil
         row = @db.credential(name)
         return row if row && %w[requested set].include?(row["status"]) && row_spec(row) == s.spec
         @db.request_credential(name: name, spec: s.spec, purpose: s.purpose, requested_by: requested_by)
@@ -128,7 +130,7 @@ module Mio
 
       # The family's value (the app). expires_at: ISO8601 or nil.
       def set(name, value, by:, expires_at: nil)
-        s = @slots[name] or raise Error, "no credential named #{name}"
+        s = slot(name) or raise Error, "no credential named #{name}"
         row = @db.credential(name)
         raise Error, "#{name} has not been asked for" unless row && %w[requested set].include?(row["status"])
         raise Error, "#{name} was asked for another use; ask again" unless row_spec(row) == s.spec
@@ -148,7 +150,7 @@ module Mio
       # What may be shown: no value, ever.
       def list
         rows = @db.credentials.to_h { [_1["name"], _1] }
-        @slots.values.map do |s|
+        slots.map do |s|
           r = rows[s.name] || {}
           { "name" => s.name, "toolset" => s.toolset, "purpose" => s.purpose, "origin" => s.origin, "header" => s.header,
             "scheme" => s.scheme, "status" => status(r), "requested_by" => r["requested_by"], "requested_at" => r["requested_at"],
@@ -168,7 +170,7 @@ module Mio
       # [header, value] for a request to url by toolset's tool; raises when
       # it may not be used there. Records the use. For HTTP only.
       def header_for(name, url:, toolset:, tool:)
-        s = @slots[name] or raise Error, "no credential named #{name}"
+        s = slot(name) or raise Error, "no credential named #{name}"
         raise Error, "#{name} belongs to #{s.toolset}, not #{toolset}" unless s.toolset == toolset
         raise Error, "#{name} may only go to #{s.origin}" unless Credentials.origin(url) == s.origin
         row = @db.credential(name)

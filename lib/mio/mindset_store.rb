@@ -36,7 +36,7 @@ module Mio
       # llms: {name => "private" / "public"}, mio.yml's llms and their data
       # (a Mindset may name only those). rules: Privacy::Rules, for the
       # private terms (nil: not checked). definable: {name => Toolset} it
-      # may be made of.
+      # may be made of, or a callable giving it (toolsets approved later).
       def initialize(dir, llms:, rules: nil, clock: -> { Time.now }, definable: DEFINABLE)
         @dir = dir
         @llms = llms
@@ -50,7 +50,7 @@ module Mio
       # Writes a proposal (replacing an earlier proposal of the same name)
       # and returns its Mindset; raises ArgumentError when it would not pass.
       def propose(name:, description:, prompt:, toolsets: nil, llm: nil, max_tool_steps: nil, timeout_seconds: nil, proposed_by: nil)
-        meta = { "description" => description.to_s.gsub(/\s+/, " ").strip, "toolsets" => toolsets || @definable.keys,
+        meta = { "description" => description.to_s.gsub(/\s+/, " ").strip, "toolsets" => toolsets || Mindsets::DEFINABLE.keys,
                  "llm" => llm, "max_tool_steps" => max_tool_steps, "timeout_seconds" => timeout_seconds,
                  "proposed_by" => proposed_by, "proposed_at" => @clock.call.iso8601 }.compact
         prompt = prompt.to_s.strip
@@ -151,9 +151,10 @@ module Mio
         raise ArgumentError, "prompt is empty" if prompt.empty?
         raise ArgumentError, "prompt: at most #{MAX_PROMPT_CHARS} characters" if prompt.length > MAX_PROMPT_CHARS
         names = meta["toolsets"]
-        raise ArgumentError, "toolsets: a list of names (#{@definable.keys.join(", ")})" unless names.is_a?(Array) && !names.empty?
-        bad = names.map(&:to_s) - @definable.keys
-        raise ArgumentError, "toolsets: #{bad.join(", ")} cannot be used (for now only #{@definable.keys.join(", ")})" unless bad.empty?
+        definable = @definable.respond_to?(:call) ? @definable.call : @definable
+        raise ArgumentError, "toolsets: a list of names (#{definable.keys.join(", ")})" unless names.is_a?(Array) && !names.empty?
+        bad = names.map(&:to_s) - definable.keys
+        raise ArgumentError, "toolsets: #{bad.join(", ")} cannot be used (only #{definable.keys.join(", ")})" unless bad.empty?
         llm = meta["llm"]
         raise ArgumentError, "llm: #{llm} is not in mio.yml's llms" unless llm.nil? || @llms.key?(llm.to_s)
         steps = limit(meta, "max_tool_steps", MAX_TOOL_STEPS)
@@ -161,7 +162,7 @@ module Mio
         if @rules && (reason = @rules.check({ "question" => prompt, "queries" => [description] }))
           raise ArgumentError, "it contains something that must not go outside (#{reason})"
         end
-        m = Mindset.new(name:, prompt:, toolsets: names.uniq.map { @definable.fetch(_1.to_s) }, llm: llm&.to_s,
+        m = Mindset.new(name:, prompt:, toolsets: names.uniq.map { definable.fetch(_1.to_s) }, llm: llm&.to_s,
                         max_tool_steps: steps, timeout_seconds: timeout, description:)
         if m.private_input? && @llms[llm.to_s] != "private"
           raise ArgumentError, "llm: it touches the family's data, so it needs an endpoint marked data: private in mio.yml " \
