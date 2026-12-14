@@ -1,0 +1,51 @@
+#!/usr/bin/env ruby
+# The family's users (passkey sign-in, see lib/mio/auth.rb), from this Mac.
+# Uses the DB of mio.yml; safe to run while the server runs.
+#   bin/mio-user invite              an invite code for one new user (24 hours); the first user needs this
+#   bin/mio-user invite USER_ID      an invite code that adds a passkey to the user (another Apple account,
+#                                    or after auth.origin changed); whoever uses it signs in as them
+#   bin/mio-user list                the users and the devices each is signed in on
+#   bin/mio-user link LOGIN USER_ID  messages sent before as a Tailscale login become the user's
+#   bin/mio-user revoke USER_ID      signs the user out on every device
+require_relative "../lib/mio"
+
+config = begin
+  Mio::Config.load(logger: nil)
+rescue Mio::Config::Error => e
+  abort e.message
+end
+db = Mio::DB.new(config.db_path)
+auth = Mio::Auth.new(db: db, origin: config.auth_origin)
+user = lambda do |id|
+  db.user(Integer(id, exception: false) || abort("USER_ID must be a number")) || abort("no user #{id}")
+end
+
+case ARGV
+in ["invite", *rest] if rest.size <= 1
+  u = rest.empty? ? nil : user.(rest[0])
+  invite = auth.invite(for_user: u&.fetch("id"))
+  puts invite["code"]
+  if u
+    puts "until #{invite["expires_at"]}; adds a passkey to #{u["name"]} (no name needed on the page)"
+  else
+    puts "until #{invite["expires_at"]}; open the app, sign in and enter it with a name"
+  end
+in ["list"]
+  users = db.users
+  puts "no users yet" if users.empty?
+  users.each do |u|
+    puts "#{u["id"]}\t#{u["name"]}\t#{u["created_at"]}"
+    auth.devices(u["id"], current_token: nil).each do |d|
+      puts "\t- #{d["device"] || "(no name)"}\tsigned in #{d["created_at"]}, last used #{d["last_used_at"]}"
+    end
+  end
+in ["link", login, id]
+  u = user.(id)
+  puts "#{db.link_speaker(login, u["id"])} messages of #{login} are now #{u["name"]}'s"
+in ["revoke", id]
+  u = user.(id)
+  db.delete_auth_tokens(u["id"])
+  puts "#{u["name"]} is signed out everywhere"
+else
+  abort File.read(__FILE__).lines.drop(1).take_while { _1.start_with?("#") }.map { _1.sub(/^# ?/, "") }.join
+end

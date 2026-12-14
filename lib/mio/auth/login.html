@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Sign in to Mio</title>
+<link rel="stylesheet" href="/auth/login.css">
+<script src="/auth/login.js" defer></script>
+</head>
+<body>
+<main>
+  <h1>Sign in to Mio</h1>
+  <p id="error" class="error" role="alert" hidden></p>
+  <p id="no-app" class="error" hidden>Open this page from the Mio app.</p>
+
+  <section id="signin">
+    <button id="signin-button" type="button">Sign in with a passkey</button>
+  </section>
+
+  <section id="register">
+    <h2>Register with an invite code</h2>
+    <p class="note">Enter the invite code you got from your family and the name you want Mio to call you, and create a passkey. If the invite code is for adding a passkey for someone already registered, no name is needed.</p>
+    <form id="register-form">
+      <label>Invite code
+        <input id="invite" name="invite" autocomplete="off" autocapitalize="characters" spellcheck="false" required>
+      </label>
+      <label>Name
+        <input id="name" name="name" maxlength="20" autocomplete="nickname">
+      </label>
+      <button type="submit">Create a passkey and register</button>
+    </form>
+  </section>
+</main>
+</body>
+</html>

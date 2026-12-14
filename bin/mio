@@ -1,0 +1,6 @@
+#!/bin/sh
+# Start the server. .env supplies API keys; other settings come from mio.yml.
+set -e
+cd "$(dirname "$0")/.."
+if [ -f .env ]; then set -a; . ./.env; set +a; fi
+exec bundle exec puma -C config/puma.rb config.ru

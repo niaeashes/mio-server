@@ -1,0 +1,6 @@
+/data/
+/.env
+/mio.yml
+/.bundle/
+/vendor/
+/persona.md

@@ -1,0 +1,355 @@
+require "json"
+require_relative "urls"
+
+module Mio
+  # The tools offered to the inside model (the one that holds the family's
+  # data). Nothing here talks to the Web: web_search / web_fetch belong to
+  # Research, the outside, and the inside asks for them with create_task.
+  # Each returns plain text for a "tool" message.
+  class Tools
+    DEFINITIONS = [
+      {
+        type: "function",
+        function: {
+          name: "create_task",
+          description: "Registers a task (something to be done). For now only kind: research (research on the Web). " \
+                       "The result does not come back here; it arrives separately later. " \
+                       "The task's content is sent outside, so write it in sentences that make sense without the conversation, " \
+                       "and leave out anything that could identify the user (names, addresses, school names, workplaces, contact details, etc.) and the user's private circumstances. " \
+                       "Do not use it for what you can answer from your own knowledge.",
+          parameters: {
+            type: "object",
+            properties: {
+              kind: { type: "string", enum: ["research"], description: "The kind of task: research (research on the Web). Defaults to research" },
+              question: { type: "string", description: "What to find out. One sentence that makes sense without the conversation. Use absolute dates. Examples: \"Weather forecast for Tokyo on December 14, 2026\", \"Typical length of elementary school winter break\"" },
+              queries: { type: "array", items: { type: "string" }, description: "Candidate search terms (up to 3)" },
+              urls: { type: "array", items: { type: "string" }, description: "URLs the user pasted in the message being answered or in the visible conversation that need reading (optional)" },
+            },
+            required: ["question"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "status",
+          description: "Shows the current state in one go (read only): the job history (last 10, with time taken and speed), tasks (in progress, and those finished in the last 24 hours), " \
+                       "recent documents (name and location only; no content), reminders (numbered), and the heartbeat checklist (numbered). " \
+                       "Use it before saying whether research or a request is in progress, finished or registered, and before removing a reminder or checklist item by number.",
+          parameters: { type: "object", properties: {} },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "read_history",
+          description: "Reads n exchanges with the user from before the visible conversation, newest first. Without before_id, it reads from just before the visible conversation. " \
+                       "To read further back, pass the smallest ID returned as before_id.",
+          parameters: {
+            type: "object",
+            properties: {
+              before_id: { type: "integer", description: "Read exchanges before this ID (optional)" },
+              n: { type: "integer", description: "How many exchanges to read (default 10, max 20)" },
+            },
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "search_history",
+          description: "Searches exchanges with the user from before the visible conversation by words. Returns messages containing any of the space-separated words. " \
+                       "What comes around a hit can be read with read_history(before_id=the hit's ID + 1).",
+          parameters: {
+            type: "object",
+            properties: { query: { type: "string", description: "Words to search for, separated by spaces if more than one" } },
+            required: ["query"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "join_previous_session",
+          description: "Joins the current session to the session just before it, which was split off after a gap in time. Once joined, the conversation of that session becomes visible. " \
+                       "Use it only when the latest message starts with a note about the previous session and the current topic continues it (when \"that thing earlier\", \"it\" and the like refer to that session). " \
+                       "Only the session just before can be joined, and only once. For anything earlier, read with read_history / search_history.",
+          parameters: { type: "object", properties: {} },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "edit_heartbeat",
+          description: "Adds or removes items in the heartbeat checklist (reviewed every few hours; if there is something to tell, the user is contacted). " \
+                       "See the list and numbers with status. Use only when the user asks.",
+          parameters: {
+            type: "object",
+            properties: {
+              add: { type: "string", description: "The item to add. One sentence: what to watch, and when to report. Example: \"If rain looks likely in Tokyo, say so in the morning\"" },
+              remove: { type: "integer", description: "The number of the item to remove (as shown by status)" },
+            },
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "edit_reminders",
+          description: "Registers or removes a reminder (the user is always contacted at the set time). See the list and numbers with status. " \
+                       "Use only when the user asks for something at a set time.",
+          parameters: {
+            type: "object",
+            properties: {
+              add: {
+                type: "object",
+                description: "The reminder to register",
+                properties: {
+                  at: { type: "string", description: "When to run it. An absolute ISO8601 time (e.g. 2026-12-13T07:00:00+09:00). Work out \"tomorrow morning\" and the like from when the message was received" },
+                  text: { type: "string", description: "What to do at that time. Write the action, not the message. Examples: \"Look up the weather and report it\", \"Say it is time to take out the trash\"" },
+                  repeat: { type: "string", enum: %w[daily weekdays weekly], description: "Repeat (every day / weekdays / every week). Leave out for a one-off" },
+                },
+                required: %w[at text],
+              },
+              remove: { type: "integer", description: "The number of the reminder to remove (as shown by status)" },
+            },
+          },
+        },
+      },
+    ].freeze
+
+    STATUS = {
+      "read_history" => "Rereading earlier conversation", "search_history" => "Searching earlier conversation",
+      "edit_heartbeat" => "Updating the heartbeat", "edit_reminders" => "Updating reminders",
+      "create_task" => "Requesting research", "status" => "Checking the records",
+      "join_previous_session" => "Recalling earlier conversation",
+    }.freeze
+
+    # A job that reads untrusted input (Tasks::UNTRUSTED_JOBS, e.g. a report
+    # of Web results) gets only these: it may look, but may not change
+    # anything nor start another task (no chains of tasks).
+    READ_ONLY_TOOLS = %w[read_history search_history status].freeze
+
+    # Names from before; replies in the history still show them.
+    OLD_NAMES = { "request_research" => "create_task" }.freeze
+
+    MAX_QUERIES = 3
+    MAX_QUESTION_CHARS = 200
+    MAX_TASKS_PER_JOB = 3
+
+    HISTORY_DEFAULT_TURNS = 10
+    HISTORY_MAX_TURNS = 20
+    SEARCH_MAX_HITS = 10
+    SEARCH_HIT_CHARS = 300
+    MAX_SEARCH_TERMS = 5
+    NO_LIMIT = 2**62 # "before" when there is no visible window (tests, direct calls)
+
+    # history_max_chars caps what read_history / search_history return:
+    # uncached prefill is slow.
+    # heartbeat_items: a Heartbeat::Items, for edit_heartbeat.
+    # reminders: a Reminders, for edit_reminders.
+    # task_desk: a TaskDesk, for create_task.
+    # documents: a Documents, for status.
+    # sessions: a Sessions, for join_previous_session.
+    def initialize(db:, assistant_name: nil, history_max_chars: 3000, heartbeat_items: nil, reminders: nil, task_desk: nil,
+                   documents: nil, sessions: nil)
+      @db = db
+      @sessions = sessions
+      @heartbeat_items = heartbeat_items
+      @reminders = reminders
+      @task_desk = task_desk
+      @documents = documents
+      @assistant_name = assistant_name
+      @history_max_chars = history_max_chars
+    end
+
+    # The tools a job of this kind may use.
+    def definitions(kind = "chat")
+      return DEFINITIONS unless Tasks.untrusted_job?(kind)
+      DEFINITIONS.select { READ_ONLY_TOOLS.include?(_1.dig(:function, :name)) }
+    end
+
+    def allowed?(name, kind) = definitions(kind).any? { _1.dig(:function, :name) == name }
+
+    # context[:before]: id of the oldest turn the model can already see. The
+    # history tools only return what lies before it.
+    # context[:speaker]: who sent the message being answered (edit_heartbeat,
+    # edit_reminders and create_task note it); context[:heartbeat] /
+    # context[:reminder]: true in a heartbeat / reminder job, where neither
+    # list can be changed. context[:kind] / [:job_id] / [:message_id]: the
+    # job; a tool outside definitions(kind) is refused. context[:session]:
+    # the session the job runs in (join_previous_session).
+    def call(name, args, context = {})
+      name = OLD_NAMES.fetch(name, name)
+      args = JSON.parse(args) if args.is_a?(String)
+      args ||= {}
+      return "Error: unknown tool #{name}" unless allowed?(name, "chat")
+      return "Error: #{name} cannot be used now" unless allowed?(name, context[:kind] || "chat")
+      case name
+      when "read_history" then read_history(args["before_id"], args["n"], before: context[:before])
+      when "search_history" then search_history(args["query"].to_s, before: context[:before])
+      when "edit_heartbeat" then edit_heartbeat(args["add"], args["remove"], context)
+      when "edit_reminders" then edit_reminders(args["add"], args["remove"], context)
+      when "create_task" then create_task(args, context)
+      when "status" then status
+      when "join_previous_session" then join_previous_session(context)
+      end
+    rescue JSON::ParserError
+      "Error: the arguments cannot be read as JSON"
+    end
+
+    def status
+      Status.new(db: @db, documents: @documents, reminders: @reminders, heartbeat_items: @heartbeat_items).text
+    end
+
+    def read_history(before_id, n, before: nil)
+      cap = before || NO_LIMIT
+      id = [before_id.to_s[/\d+/]&.to_i || cap, cap].min
+      n = (n.to_s[/\d+/]&.to_i || HISTORY_DEFAULT_TURNS).clamp(1, HISTORY_MAX_TURNS)
+      turns = @db.history_turns(before: id, limit: n)
+      return "There is no conversation before this." if turns.empty?
+      first = turns.first.first["id"]
+      rest = @db.turns_summary(before: first)[:count]
+      head = "(#{turns.size} exchanges before ##{id}"
+      head += rest.positive? ? "; #{rest} more before these)" : "; nothing before these)"
+      truncate([head, *turns.flatten.map { format_message(_1) }].join("\n"), @history_max_chars)
+    end
+
+    def search_history(query, before: nil)
+      terms = query.split(/[\s　、,]+/).reject(&:empty?).uniq.first(MAX_SEARCH_TERMS)
+      return "Error: query is empty" if terms.empty?
+      hits = @db.search_messages(terms, before: before || NO_LIMIT, limit: SEARCH_MAX_HITS)
+      return "No earlier conversation containing \"#{query}\" was found." if hits.empty?
+      lines = hits.map { format_message(_1, max: SEARCH_HIT_CHARS) }
+      truncate(["Found #{hits.size} for \"#{query}\" (best match first, then newest first)", *lines].join("\n"), @history_max_chars)
+    end
+
+    # "#12 2026-12-01(Tue) 14:03 Emma: ..." — speaker, time and ID on every message.
+    def format_message(m, max: nil)
+      who = m["role"] == "assistant" ? (@assistant_name || "Assistant") : (m["speaker_name"] || m["speaker"] || "User")
+      text = m["content"].to_s
+      text = truncate(text, max) if max
+      "##{m["id"]} #{Agent.stamp(m["created_at"])} #{who}: #{text}"
+    end
+
+    # Only from a family message: a heartbeat must not rewrite its own
+    # checklist. Each added item notes who asked, so the heartbeat knows whom
+    # it concerns.
+    def edit_heartbeat(add, remove, context = {})
+      return "Error: the heartbeat is not available" unless @heartbeat_items
+      add = add.to_s.strip
+      remove = remove.to_s[/\d+/]&.to_i
+      return NOTHING_TO_EDIT if add.empty? && !remove
+      return "Error: the checklist cannot be changed during a heartbeat or reminder" if context[:heartbeat] || context[:reminder]
+      done = []
+      done << "Removed: #{@heartbeat_items.remove(remove)}" if remove
+      unless add.empty?
+        add = "#{add} (requested by #{context[:speaker]})" if context[:speaker] && !context[:speaker].empty?
+        done << "Added: #{@heartbeat_items.add(add)}"
+      end
+      done << RENUMBERED if remove
+      done.join("\n")
+    rescue ArgumentError => e
+      "Error: #{e.message}"
+    end
+
+    NOTHING_TO_EDIT = "Error: give add or remove (see the list and numbers with status)"
+    RENUMBERED = "(The numbers have changed. To remove more, check the numbers again with status.)"
+
+    # Only from a family message, like edit_heartbeat. add: {at, text, repeat}
+    # (a JSON string is accepted too).
+    def edit_reminders(add, remove, context = {})
+      return "Error: reminders are not available" unless @reminders
+      add = JSON.parse(add) if add.is_a?(String) && add.strip.start_with?("{")
+      add = nil if add.is_a?(String) && add.strip.empty?
+      return "Error: pass add as {at, text, repeat}" unless add.nil? || add.is_a?(Hash)
+      remove = remove.to_s[/\d+/]&.to_i
+      return NOTHING_TO_EDIT if !add && !remove
+      return "Error: reminders cannot be changed during a heartbeat or reminder" if context[:heartbeat] || context[:reminder]
+      done = []
+      done << "Removed: #{Reminders.describe(@reminders.remove(remove))}" if remove
+      if add
+        speaker = context[:speaker].to_s.empty? ? nil : context[:speaker]
+        r = @reminders.add(at: add["at"], text: add["text"], repeat: add["repeat"], requested_by: speaker)
+        done << "Registered: #{Reminders.describe(r)}"
+      end
+      done << RENUMBERED if remove
+      done.join("\n")
+    rescue ArgumentError => e
+      "Error: #{e.message}"
+    end
+
+    # Chat jobs only: other jobs are sessions of their own (Sessions). The
+    # definition is offered to them too, refused here, so that every job
+    # but a report sends the same tool list (prompt cache); a report gets
+    # read-only tools only.
+    def join_previous_session(context = {})
+      return "Error: sessions are not available" unless @sessions
+      return "Error: only available when replying in chat" unless (context[:kind] || "chat") == "chat"
+      prev = @sessions.join_previous(context[:session])
+      return "Error: there is no previous session to join (only the session just before can be joined, and only once). Read earlier conversation with read_history / search_history" unless prev
+      "Joined the previous session (from #{Agent.stamp(prev["started_at"])}). Its conversation is visible from now on."
+    end
+
+    # Makes an external research task. The desk cleanses it (rules, then the
+    # inside model) before anything leaves; the reply says what went out,
+    # or why nothing did. urls: only ones a family member wrote in the
+    # message being answered or in the visible window (url_sources); a
+    # heartbeat or reminder answers no message, so it may give none.
+    def create_task(args, context = {})
+      return "Error: tasks are not available" unless @task_desk
+      kind = args["kind"].to_s.strip
+      return "Error: kind can only be research" unless kind.empty? || kind == "research"
+      question = args["question"].to_s.gsub(/\s+/, " ").strip
+      return "Error: question is empty" if question.empty?
+      return "Error: question can be at most #{MAX_QUESTION_CHARS} characters" if question.length > MAX_QUESTION_CHARS
+      queries = list_arg(args["queries"]).map { _1.gsub(/\s+/, " ").strip }.reject(&:empty?).uniq
+      return "Error: queries can have at most #{MAX_QUERIES} entries" if queries.size > MAX_QUERIES
+      urls = list_arg(args["urls"]).map(&:strip).reject(&:empty?)
+      sources = url_sources(urls, context)
+      return sources if sources.is_a?(String)
+      if context[:job_id] && @db.tasks_for_job(context[:job_id]) >= MAX_TASKS_PER_JOB
+        return "Error: at most #{MAX_TASKS_PER_JOB} tasks can be created in one reply"
+      end
+
+      origin = context[:kind] || "chat"
+      task = @task_desk.research(
+        { "question" => question, "queries" => queries, "urls" => sources.keys },
+        origin: origin, origin_job_id: context[:job_id], requested_by: context[:speaker].to_s.empty? ? nil : context[:speaker],
+        reply_to: origin == "chat" ? context[:message_id] : nil, url_sources: sources,
+      )
+      if task["status"] == "blocked"
+        "This cannot be researched because it contains something that must not go outside (#{task["blocked_reason"]}). " \
+          "Tell the user it could not be researched because it contained something that must not go outside."
+      else
+        "Created research task ##{task["id"]}. What went outside:\n#{Tasks.describe(task["content"])}\n" \
+          "The result does not come back here; it will be reported separately later. Tell the user briefly that you will look into it."
+      end
+    end
+
+    private
+
+    # {normalized url => id of the family message it was pasted in}, or an
+    # error. Looked for only in the message being answered and the visible
+    # window (context[:before] up to it).
+    def url_sources(urls, context)
+      return {} if urls.empty?
+      answering = context[:message_id].to_i
+      if answering <= 0 || context[:heartbeat] || context[:reminder] || !(context[:kind].nil? || context[:kind] == "chat")
+        return "Error: urls cannot be given in a heartbeat or reminder (there is no user message being answered)"
+      end
+      sources = urls.to_h { [URLs.normalize(_1) || _1, @db.url_source(_1, message_id: answering, from: context[:before] || answering)] }
+      bad = sources.select { |_, id| id.nil? }.keys
+      return sources if bad.empty?
+      "Error: urls may only hold URLs the user pasted in the message being answered or in the visible conversation (#{bad.join(" ")})"
+    end
+
+    def truncate(text, max) = text.length > max ? "#{text[0, max]}\n…(rest omitted)" : text
+
+    # An array argument, also accepted as a JSON string or a single string.
+    def list_arg(value)
+      value = (JSON.parse(value) rescue value) if value.is_a?(String) && value.strip.start_with?("[")
+      Array(value).map(&:to_s)
+    end
+  end
+end

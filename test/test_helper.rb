@@ -1,0 +1,85 @@
+ENV["TZ"] = "Asia/Tokyo"
+require "minitest/autorun"
+require "tmpdir"
+require_relative "../lib/mio"
+
+module TestHelpers
+  def persona
+    Mio::Persona.new(<<~MD)
+      ---
+      name: Testy
+      acks: [Got it]
+      error_message: Sorry!
+      ---
+      You are Testy.
+    MD
+  end
+
+  # Ollama stand-in: returns queued responses and records requests.
+  class FakeOllama
+    attr_reader :requests
+
+    def initialize(*responses)
+      @responses = responses
+      @requests = []
+    end
+
+    def chat(messages:, tools: nil, think: false)
+      @requests << { messages: messages.map { _1.transform_keys(&:to_s) }, tools: tools, think: think }
+      @responses.shift or raise "no more fake responses"
+    end
+  end
+
+  class FakeSearch
+    def initialize(results) = @results = results
+    def search(_query) = @results
+  end
+
+  class FakeFetcher
+    attr_reader :urls
+
+    def initialize = @urls = []
+
+    def fetch(url)
+      @urls << url
+      { title: "Page", text: "This is the body." }
+    end
+  end
+
+  ORIGIN = "https://mio.example.ts.net"
+
+  # Settings for Config.new, with the required auth.origin filled in
+  # (unless the test gives its own auth).
+  def config_values(values = {}) = { "auth" => { "origin" => ORIGIN } }.merge(values.transform_keys(&:to_s))
+
+  # The defaults, with auth.origin.
+  def default_config = Mio::Config.new(config_values)
+
+  # A family member signed in without the passkey ceremony (auth_test
+  # covers that): [user, bearer token].
+  def sign_in_user(db, name = "Emma")
+    code_hash = SecureRandom.hex(32)
+    db.add_invite(code_hash: code_hash, expires_at: (Time.now + 3600).iso8601(3))
+    invite = db.usable_invite(code_hash, at: Time.now.iso8601(3))
+    user = db.register_user(invite_id: invite["id"], name: name, webauthn_id: SecureRandom.hex(8),
+                            credential_id: SecureRandom.hex(8), public_key: "test", sign_count: 0)
+    token = SecureRandom.urlsafe_base64(32)
+    db.add_auth_token(user_id: user["id"], token_hash: OpenSSL::Digest::SHA256.hexdigest(token))
+    [user, token]
+  end
+
+  # Calls the app with a bearer token, as the app does.
+  SignedIn = Struct.new(:app, :token) do
+    def call(env) = app.call(env.merge("HTTP_AUTHORIZATION" => "Bearer #{token}"))
+  end
+
+  # An App as the server builds it (sign-in is required), called as a
+  # signed-in family member named `name`.
+  def signed_in_app(db:, name: "Emma", **kw)
+    _, token = sign_in_user(db, name)
+    SignedIn.new(Mio::App.new(db: db, auth: Mio::Auth.new(db: db, origin: ORIGIN), **kw), token)
+  end
+
+  def tool_call(name, args) = { "message" => { "content" => "", "tool_calls" => [{ "function" => { "name" => name, "arguments" => args } }] } }
+  def answer(text) = { "message" => { "content" => text } }
+end

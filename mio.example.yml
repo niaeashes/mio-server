@@ -1,0 +1,69 @@
+# Copy to mio.yml. This file is read once at startup.
+# API keys belong in .env; api_key_env names the variable, not the key itself.
+# Relative paths are relative to the project root.
+llms:
+  local:
+    api: ollama
+    url: http://100.x.y.z:11434  # Mac mini's Tailscale IP
+    model: muse-glimmer:30b-mlx
+    num_ctx: 16384
+    keep_alive: 24h
+    timeout: 900
+  together:
+    api: openai                  # OpenAI-compatible /chat/completions
+    url: https://api.together.xyz/v1
+    model: meta-models/Muse-Glimmer-30B
+    api_key_env: TOGETHER_API_KEY
+    timeout: 180
+    reasoning_effort: medium     # tool phase; empty means do not send
+    rewrite_reasoning_effort:   # rewrite phase
+    prices: { input: 0.35, cached_input: 0.04, output: 1.50 } # USD / 1M tokens
+    usage: https://example.com/billing # the service's own usage page (put yours here); a link in the app's Status, http(s) only
+
+agent:                           # the family-facing agent
+  llm: local
+  max_tool_steps: 6
+  history_tokens: 4000
+  reply_chars: 80
+  session_gap_minutes: 60        # a family message this long after the last chat message starts a new chat session
+
+research:                        # the outside: the only part that talks to the Web
+  llm: local                     # a name in llms; the same as agent.llm or another one
+  max_tool_steps: 10
+  report_chars: 3000             # upper bound of a research result
+  private_terms: data/private_terms.txt  # words that must never leave the house; edited by hand
+
+documents:
+  dir: data/documents            # Markdown files in unchecked/ checked/ quarantine/; the files are the original
+
+search:
+  api: tavily                    # search service; only tavily for now
+  api_key_env: TAVILY_API_KEY
+  max_results: 5
+  snippet_chars: 300
+
+fetch:
+  runtime:                      # docker / podman; empty means autodetect
+  image: mio-fetcher
+  max_chars: 3000
+  timeout: 60
+
+heartbeat:
+  interval: 7200                # seconds; 0 disables heartbeat (reminders still run)
+  quiet: "22:00-07:00"
+  idle_minutes: 30
+  path: data/heartbeat.md
+
+logs:
+  keep_days: 14                 # log lines kept in the DB (shown in the app's Logs) are deleted after this
+
+# Passkey sign-in. Required: the server does not start until origin is set.
+# Set it to the server URL the app uses (the tailscale serve address); passkeys are tied
+# to its host, so changing it means registering again. http is allowed for localhost only
+# (http://localhost:4567 to try it on this Mac).
+auth:
+  origin: https://<machine>.<tailnet>.ts.net  # replace with yours
+
+db: data/mio.sqlite3
+persona: persona.md   # optional and private (.gitignore); without it no character is used
+time_zone: Asia/Tokyo
