@@ -513,7 +513,7 @@ class ResearchTest < Minitest::Test
   end
 
   def test_research_settings
-    llms = { "local" => { "api" => "ollama", "url" => "http://mini:11434" },
+    llms = { "local" => { "api" => "ollama", "url" => "http://mini:11434", "data" => "private" },
              "together" => { "api" => "openai", "url" => "https://api.together.xyz/v1", "model" => "m", "api_key_env" => "K" } }
     # Unset: the outside uses the inside's endpoint.
     same = Mio::Config.new(config_values("llms" => llms), env: {})

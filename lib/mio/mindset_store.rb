@@ -17,6 +17,10 @@ module Mio
     # A defined Mindset runs outside, as a task (Research): its toolsets are
     # those in DEFINABLE, and its prompt goes outside with it, so it is
     # checked against the private terms like a task's content.
+    #
+    # Its llm is one of mio.yml's llms, which only the family writes; the
+    # endpoint sees the whole context, so one that touches the family's data
+    # must name an endpoint marked data: private there.
     class Store
       STATES = %w[proposed active].freeze
       NAME = /\A[a-z][a-z0-9-]{1,39}\z/
@@ -29,11 +33,14 @@ module Mio
 
       attr_reader :dir
 
-      # llms: the names in mio.yml's llms (a Mindset may name only those).
-      # rules: Privacy::Rules, for the private terms (nil: not checked).
-      def initialize(dir, llms:, rules: nil, clock: -> { Time.now })
+      # llms: {name => "private" / "public"}, mio.yml's llms and their data
+      # (a Mindset may name only those). rules: Privacy::Rules, for the
+      # private terms (nil: not checked). definable: {name => Toolset} it
+      # may be made of.
+      def initialize(dir, llms:, rules: nil, clock: -> { Time.now }, definable: DEFINABLE)
         @dir = dir
         @llms = llms
+        @definable = definable
         @rules = rules
         @clock = clock
       end
@@ -43,7 +50,7 @@ module Mio
       # Writes a proposal (replacing an earlier proposal of the same name)
       # and returns its Mindset; raises ArgumentError when it would not pass.
       def propose(name:, description:, prompt:, toolsets: nil, llm: nil, max_tool_steps: nil, timeout_seconds: nil, proposed_by: nil)
-        meta = { "description" => description.to_s.gsub(/\s+/, " ").strip, "toolsets" => toolsets || DEFINABLE.keys,
+        meta = { "description" => description.to_s.gsub(/\s+/, " ").strip, "toolsets" => toolsets || [WEB.name],
                  "llm" => llm, "max_tool_steps" => max_tool_steps, "timeout_seconds" => timeout_seconds,
                  "proposed_by" => proposed_by, "proposed_at" => @clock.call.iso8601 }.compact
         prompt = prompt.to_s.strip
@@ -141,18 +148,23 @@ module Mio
         raise ArgumentError, "prompt is empty" if prompt.empty?
         raise ArgumentError, "prompt: at most #{MAX_PROMPT_CHARS} characters" if prompt.length > MAX_PROMPT_CHARS
         names = meta["toolsets"]
-        raise ArgumentError, "toolsets: a list of names (#{DEFINABLE.keys.join(", ")})" unless names.is_a?(Array) && !names.empty?
-        bad = names.map(&:to_s) - DEFINABLE.keys
-        raise ArgumentError, "toolsets: #{bad.join(", ")} cannot be used (for now only #{DEFINABLE.keys.join(", ")})" unless bad.empty?
+        raise ArgumentError, "toolsets: a list of names (#{@definable.keys.join(", ")})" unless names.is_a?(Array) && !names.empty?
+        bad = names.map(&:to_s) - @definable.keys
+        raise ArgumentError, "toolsets: #{bad.join(", ")} cannot be used (for now only #{@definable.keys.join(", ")})" unless bad.empty?
         llm = meta["llm"]
-        raise ArgumentError, "llm: #{llm} is not in mio.yml's llms" unless llm.nil? || @llms.include?(llm.to_s)
+        raise ArgumentError, "llm: #{llm} is not in mio.yml's llms" unless llm.nil? || @llms.key?(llm.to_s)
         steps = limit(meta, "max_tool_steps", MAX_TOOL_STEPS)
         timeout = limit(meta, "timeout_seconds", MAX_TIMEOUT_SECONDS)
         if @rules && (reason = @rules.check({ "question" => prompt, "queries" => [description] }))
           raise ArgumentError, "it contains something that must not go outside (#{reason})"
         end
-        Mindset.new(name:, prompt:, toolsets: names.uniq.map { DEFINABLE.fetch(_1.to_s) }, llm: llm&.to_s,
-                    max_tool_steps: steps, timeout_seconds: timeout, description:)
+        m = Mindset.new(name:, prompt:, toolsets: names.uniq.map { @definable.fetch(_1.to_s) }, llm: llm&.to_s,
+                        max_tool_steps: steps, timeout_seconds: timeout, description:)
+        if m.private_input? && @llms[llm.to_s] != "private"
+          raise ArgumentError, "llm: it touches the family's data, so it needs an endpoint marked data: private in mio.yml " \
+                               "(#{@llms.select { _2 == "private" }.keys.join(", ").then { _1.empty? ? "none is" : _1 }})"
+        end
+        m
       end
 
       def limit(meta, key, max)
