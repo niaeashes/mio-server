@@ -15,7 +15,7 @@ module Mio
     # rely on; fields, events and paths stay as they are once released, so
     # older apps keep working. MIN_APP_API goes up only when that cannot be
     # kept: apps below it are told to update.
-    API_VERSION = 1
+    API_VERSION = 2 # 2: /api/mindsets
     MIN_APP_API = 1
 
     MAX_MESSAGE_CHARS = 4000
@@ -45,10 +45,11 @@ module Mio
     # sessions: a Sessions (for /api/logs). clock: now, for the usage's month.
     # usage_links: [{"llm", "url"}], each endpoint's own usage page
     # (llms.<name>.usage, checked to be http(s) by Config).
-    # auth: an Auth (required).
+    # auth: an Auth (required). mindsets: a Mindsets::Store.
     def initialize(db:, hub:, worker:, persona:, auth:, documents: nil, reminders: nil, heartbeat_items: nil, sessions: nil,
-                   clock: -> { Time.now }, usage_links: [], logger: nil)
+                   clock: -> { Time.now }, usage_links: [], logger: nil, mindsets: nil)
       @db = db
+      @mindsets = mindsets
       @clock = clock
       @usage_links = usage_links
       @auth = auth
@@ -111,6 +112,24 @@ module Mio
         state, name = req.path_info.match(%r{\A/api/documents/([a-z]+)/([^/]+)\z}).captures
         doc = @documents&.read(state, Rack::Utils.unescape_path(name))
         doc ? json(document: doc) : json({ error: "not found" }, 404)
+      # Mindsets: Mio proposes, a signed-in family member approves (moves it
+      # to active/), declines or retires it. Each carries what follows from
+      # its toolsets (side, traits) or why it cannot be used (error).
+      in ["GET", "/api/mindsets"] then json(mindsets: @mindsets ? @mindsets.list : [])
+      in ["GET", %r{\A/api/mindsets/([a-z]+)/([^/]+)\z}]
+        state, name = req.path_info.match(%r{\A/api/mindsets/([a-z]+)/([^/]+)\z}).captures
+        m = @mindsets&.read(state, name)
+        m ? json(mindset: m) : json({ error: "not found" }, 404)
+      in ["POST", %r{\A/api/mindsets/proposed/([^/]+)/approve\z}]
+        approve_mindset(req.path_info[%r{\A/api/mindsets/proposed/([^/]+)/approve\z}, 1], me)
+      in ["DELETE", %r{\A/api/mindsets/([a-z]+)/([^/]+)\z}]
+        state, name = req.path_info.match(%r{\A/api/mindsets/([a-z]+)/([^/]+)\z}).captures
+        if @mindsets&.remove(state, name)
+          @logger&.info("mindset #{name} (#{state}) removed by user #{me[:user_id]}")
+          [204, {}, []]
+        else
+          json({ error: "not found" }, 404)
+        end
       else not_found
       end
     end
@@ -216,6 +235,16 @@ module Mio
       no_store(json(token: r["token"], me: { login: "user:#{user["id"]}", name: user["name"], user_id: user["id"] }))
     rescue Auth::Error => e
       no_store(json({ error: e.message }, 400))
+    end
+
+    # Checked again as it is moved; 422 with why, when it does not pass.
+    def approve_mindset(name, me)
+      return json({ error: "not found" }, 404) unless @mindsets&.read("proposed", name)
+      @mindsets.approve(name, by: me[:name])
+      @logger&.info("mindset #{name} approved by user #{me[:user_id]}")
+      json(mindset: @mindsets.read("active", name))
+    rescue ArgumentError => e
+      json({ error: e.message }, 422)
     end
 
     def not_found = [404, { "content-type" => "text/plain" }, ["not found"]]

@@ -36,6 +36,9 @@ research:                        # the outside: the only part that talks to the 
 documents:
   dir: data/documents            # Markdown files in unchecked/ checked/ quarantine/; the files are the original
 
+mindsets:
+  dir: data/mindsets             # proposed/ (written by Mio) and active/ (approved in the app, or put there by hand)
+
 search:
   api: tavily                    # search service; only tavily for now
   api_key_env: TAVILY_API_KEY

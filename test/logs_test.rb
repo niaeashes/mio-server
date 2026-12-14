@@ -66,7 +66,7 @@ class LogsTest < Minitest::Test
     search = FakeSearch.new([{ title: "Weather", url: "https://ex.com/w", content: "Sunny" }])
     outside = FakeOllama.new(tool_call("web_search", { "query" => "Tokyo weather" }), answer("Sunny"))
     Mio::ResearchWorker.new(db: @db, documents: documents, logger: @log,
-                            research_factory: -> { Mio::Research.new(llm: outside, search: search, fetcher: nil, max_tool_steps: 2, report_chars: 600, logger: @log) })
+                            research_factory: ->(_) { Mio::Research.new(llm: outside, search: search, fetcher: nil, max_tool_steps: 2, report_chars: 600, logger: @log) })
                        .run(research)
     research_session = @db.job(research["id"])["session"]
     assert_equal ["research", chat_session], @db.session(research_session).values_at("kind", "parent_id")

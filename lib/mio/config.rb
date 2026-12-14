@@ -65,7 +65,7 @@ module Mio
 
     def initialize(values = {}, logger: nil, env: ENV)
       values = normalize_map(values, "")
-      reject_unknown(values, %w[llms agent research documents search fetch heartbeat logs auth db persona time_zone], "")
+      reject_unknown(values, %w[llms agent research documents mindsets search fetch heartbeat logs auth db persona time_zone], "")
       llms = normalize_map(values.fetch("llms", { "local" => {} }), "llms")
       raise Error, "llms: at least one inference endpoint is required" if llms.empty?
 
@@ -133,6 +133,10 @@ module Mio
       @documents["dir"] = string(@documents, "dir", "documents.dir").to_s
       raise Error, "documents.dir: is required" if @documents["dir"].empty?
 
+      @mindsets = section(values, "mindsets", { "dir" => "data/mindsets" })
+      @mindsets["dir"] = string(@mindsets, "dir", "mindsets.dir").to_s
+      raise Error, "mindsets.dir: is required" if @mindsets["dir"].empty?
+
       @search = section(values, "search", { "api" => "tavily", "api_key_env" => "TAVILY_API_KEY", "max_results" => 5,
                                           "snippet_chars" => 300 })
       search_api = string(@search, "api", "search.api")
@@ -187,6 +191,8 @@ module Mio
     # Documents, one Markdown file each, in unchecked/ checked/ quarantine/;
     # the original, edited by hand freely.
     def documents_dir = project_path(@documents["dir"])
+    # Defined Mindsets, in proposed/ and active/ (Mindsets::Store).
+    def mindsets_dir = project_path(@mindsets["dir"])
     # Where research notes were before documents (moved once at startup).
     def old_reports_dir = project_path("data/reports")
     # Words that must never leave the house (Privacy::Rules).

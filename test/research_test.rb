@@ -28,8 +28,8 @@ class ResearchTest < Minitest::Test
                                                heartbeat_items: Mio::Heartbeat::Items.new(File.join(@dir, "hb.md")),
                                                reminders: Mio::Reminders.new(db: @db))
 
-  def research(llm, search: FakeSearch.new([]), fetcher: FakeFetcher.new, report_chars: 600)
-    Mio::Research.new(llm: llm, search: search, fetcher: fetcher, max_tool_steps: 3, report_chars: report_chars)
+  def research(llm, search: FakeSearch.new([]), fetcher: FakeFetcher.new, report_chars: 600, mindset: Mio::Mindsets::RESEARCH)
+    Mio::Research.new(llm: llm, search: search, fetcher: fetcher, max_tool_steps: 3, report_chars: report_chars, mindset: mindset)
   end
 
   def documents = @documents ||= Mio::Documents.new(File.join(@dir, "documents"))
@@ -43,9 +43,9 @@ class ResearchTest < Minitest::Test
 
   def agent(llm, tools) = Mio::Agent.new(db: @db, ollama: llm, tools: tools, persona: persona, config: @cfg, documents: documents)
 
-  def research_worker(llm = nil, factory: nil, **opts)
-    Mio::ResearchWorker.new(db: @db, research_factory: factory || -> { research(llm, **opts) }, documents: documents,
-                            logger: Logger.new(File::NULL))
+  def research_worker(llm = nil, factory: nil, mindsets: nil, **opts)
+    Mio::ResearchWorker.new(db: @db, research_factory: factory || ->(m) { research(llm, mindset: m, **opts) }, documents: documents,
+                            logger: Logger.new(File::NULL), mindsets: mindsets)
   end
 
   def worker(agent) = Mio::Worker.new(db: @db, agent_factory: ->(_) { agent }, hub: @hub, persona: persona, logger: Logger.new(File::NULL),
@@ -224,7 +224,7 @@ class ResearchTest < Minitest::Test
     assert_equal({ "question" => "Typical length of elementary school winter break", "queries" => [], "urls" => [] }, task["content"])
 
     outside = FakeOllama.new(answer("# Winter break\n## Conclusion\nFrom late December"))
-    research_worker(factory: -> { Spy.new(research(outside), status) }).run(@db.claim_job(outside: true))
+    research_worker(factory: ->(_) { Spy.new(research(outside), status) }).run(@db.claim_job(outside: true))
     task = @db.task(1)
     assert_equal "done", task["status"]
     # proposed while being cleansed, running while being looked up.

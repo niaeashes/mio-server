@@ -13,6 +13,7 @@ require_relative "mio/sessions"
 require_relative "mio/privacy"
 require_relative "mio/research"
 require_relative "mio/mindsets"
+require_relative "mio/mindset_store"
 require_relative "mio/documents"
 require_relative "mio/tasks"
 require_relative "mio/status"
@@ -47,8 +48,15 @@ module Mio
     logger.info("inside (agent.llm): #{config.agent_llm}")
     llm = Inferences::Meter.new(self.llm(config.llm(config.agent_llm), logger: logger), db: db, name: config.agent_llm, logger: logger)
     logger.info("outside (research.llm): #{config.research_llm}")
-    research_llm = Inferences::Meter.new(self.llm(config.llm(config.research_llm), logger: logger), db: db,
-                                         name: config.research_llm, logger: logger)
+    # The outside's endpoints, by name: research.llm, or the one a defined
+    # Mindset names. Sharing the inside's endpoint (one Ollama, one prompt
+    # cache): research waits while the inside has work, so the chat goes
+    # first. Used by the research thread only.
+    outside_llms = Hash.new do |h, name|
+      client = Inferences::Meter.new(self.llm(config.llm(name), logger: logger), db: db, name: name, logger: logger)
+      h[name] = name == config.agent_llm ? Research::Gated.new(client, open: -> { !db.busy? }) : client
+    end
+    outside_llms[config.research_llm] # made now, so that it is logged at startup
 
     # --- outside ---
     logger.info("search: api=#{config.search_api}")
@@ -60,19 +68,20 @@ module Mio
     fetcher = Fetcher.new(runtime: config.container_runtime, image: config.fetcher_image,
                           max_chars: config.fetch_max_chars, timeout: config.fetch_timeout, logger: logger)
     logger.warn("search.api_key_env is not set; web_search will fail") if config.search_api_key.to_s.empty?
-    # Sharing one endpoint (one Ollama, one prompt cache): research waits
-    # while the inside has work, so the chat goes first.
-    research_llm = Research::Gated.new(research_llm, open: -> { !db.busy? }) if config.agent_llm == config.research_llm
 
     # --- inside ---
     reminders = Reminders.new(db: db)
     # Which LLM session each job runs in; chat sessions are cut by time.
     sessions = Sessions.new(db: db, gap_minutes: config.session_gap_minutes)
-    cleanser = Privacy::Cleanser.new(rules: Privacy::Rules.new(path: config.private_terms_path, db: db), llm: llm, logger: logger)
+    rules = Privacy::Rules.new(path: config.private_terms_path, db: db)
+    cleanser = Privacy::Cleanser.new(rules: rules, llm: llm, logger: logger)
+    # Proposed by Mio, made active by the family (in the app).
+    mindsets = Mindsets::Store.new(config.mindsets_dir, llms: config.llms.map(&:name), rules: rules)
+    logger.info("mindsets: #{config.mindsets_dir}")
     desk = TaskDesk.new(db: db, cleanser: cleanser, hub: hub, logger: logger)
     heartbeat_items = Heartbeat::Items.new(config.heartbeat_path)
     tools = Tools.new(db: db, assistant_name: persona.name, task_desk: desk, documents: documents,
-                      heartbeat_items: heartbeat_items, reminders: reminders, sessions: sessions)
+                      heartbeat_items: heartbeat_items, reminders: reminders, sessions: sessions, mindsets: mindsets)
 
     # heartbeat.md is read for every job, so edits apply without a restart.
     factory = lambda do |on_status|
@@ -83,13 +92,14 @@ module Mio
                         sessions: sessions).start
 
     # A fresh Research per task: nothing carries over.
-    research_factory = lambda do
-      Research.new(llm: research_llm, search: search, fetcher: fetcher, max_tool_steps: config.research_max_tool_steps,
-                   report_chars: config.research_report_chars, logger: logger)
+    research_factory = lambda do |mindset|
+      Research.new(llm: outside_llms[mindset.llm || config.research_llm], search: search, fetcher: fetcher,
+                   max_tool_steps: config.research_max_tool_steps, report_chars: config.research_report_chars, logger: logger,
+                   mindset: mindset)
     end
     research_worker = ResearchWorker.new(db: db, research_factory: research_factory, documents: documents, logger: logger,
                                          on_report: -> { worker.wake }, on_status: -> { worker.publish_status },
-                                         sessions: sessions).start
+                                         sessions: sessions, mindsets: mindsets).start
     desk.on_queued = lambda do
       research_worker.wake
       worker.publish_status
@@ -101,7 +111,8 @@ module Mio
     auth = Auth.new(db: db, origin: config.auth_origin)
     logger.info("sign-in: passkeys at #{auth.origin}")
     App.new(db: db, hub: hub, worker: worker, persona: persona, documents: documents, reminders: reminders,
-            heartbeat_items: heartbeat_items, sessions: sessions, usage_links: usage_links, auth: auth, logger: logger)
+            heartbeat_items: heartbeat_items, sessions: sessions, usage_links: usage_links, auth: auth, logger: logger,
+            mindsets: mindsets)
   end
 
   # Build one inference client from a named Config::LLM. Both kinds answer
