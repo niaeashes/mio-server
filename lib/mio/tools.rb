@@ -160,6 +160,33 @@ module Mio
       {
         type: "function",
         function: {
+          name: "find_practices",
+          description: "Finds the practices (how a service is best set up, shipped with the server) that meet a need, " \
+                       "such as \"search the web\" or \"weather\", and how far each is set up. Use it before writing a toolset by hand.",
+          parameters: {
+            type: "object",
+            properties: { need: { type: "string", description: "What the user wants to be able to do" } },
+            required: %w[need],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "follow_practice",
+          description: "Takes the next step of a practice that Mio can take (propose its toolset, ask for its credential, " \
+                       "propose the mindset change it needs) and says what the family has to do next. Call it again after they have. " \
+                       "Use only when the user asks to set something up.",
+          parameters: {
+            type: "object",
+            properties: { name: { type: "string", description: "The practice's name (find_practices lists them)" } },
+            required: %w[name],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
           name: "request_credential",
           description: "Asks the family to enter a credential (an API key or the like) that a tool needs. A form appears in the chat; " \
                        "the value goes from the app straight to the server, only ever to the place it is for, and you never see it. " \
@@ -182,6 +209,7 @@ module Mio
       "create_task" => "Requesting research", "status" => "Checking the records",
       "join_previous_session" => "Recalling earlier conversation", "propose_mindset" => "Writing a proposal",
       "request_credential" => "Asking for a key", "propose_toolset" => "Writing a proposal",
+      "find_practices" => "Looking for a way to set it up", "follow_practice" => "Setting it up",
     }.freeze
 
     # Names from before; replies in the history still show them.
@@ -209,9 +237,12 @@ module Mio
     # credentials: a Credentials::Store, for request_credential and status;
     # hub: where the form in the chat is published.
     # toolsets: an HTTPToolset::Store, for propose_toolset and status.
+    # practices_dir: where the practices are (Practices).
     def initialize(db:, assistant_name: nil, history_max_chars: 3000, heartbeat_items: nil, reminders: nil, task_desk: nil,
-                   documents: nil, sessions: nil, mindsets: nil, credentials: nil, hub: nil, toolsets: nil)
+                   documents: nil, sessions: nil, mindsets: nil, credentials: nil, hub: nil, toolsets: nil,
+                   practices_dir: Practices::DIR)
       @db = db
+      @practices_dir = practices_dir
       @toolsets = toolsets
       @mindsets = mindsets
       @credentials = credentials
@@ -257,6 +288,8 @@ module Mio
       when "join_previous_session" then join_previous_session(context)
       when "propose_mindset" then propose_mindset(args, context)
       when "propose_toolset" then propose_toolset(args["definition"], context)
+      when "find_practices" then find_practices(args["need"].to_s)
+      when "follow_practice" then follow_practice(args["name"].to_s.strip, context)
       when "request_credential" then request_credential(args["name"].to_s.strip, context)
       end
     rescue JSON::ParserError
@@ -430,6 +463,50 @@ module Mio
       "Error: #{e.message}"
     end
 
+    # The practices that meet a need, and how far each is set up.
+    def find_practices(need)
+      found = Practices.search(need, @practices_dir)
+      return "No practice matches \"#{need}\". A toolset can still be written with propose_toolset." if found.empty?
+      lines = found.map { |p| "- #{p.name}: #{p.title} (#{walkthrough(p)&.summary || "not available"})" }
+      "Practices for \"#{need}\" (set one up with follow_practice):\n#{lines.join("\n")}"
+    end
+
+    WAITING = { toolset: "a family member approves the toolset in the app", mindset: "a family member approves the mindset in the app",
+                credential: "a family member enters it in the form in the chat" }.freeze
+
+    # Only from a family message, like propose_toolset. Takes the next step
+    # Mio can take; every step is a proposal or a form, so the family still
+    # approves each.
+    def follow_practice(name, context = {})
+      return "Error: practices are not available" unless @toolsets && @mindsets
+      if context[:heartbeat] || context[:reminder] || (context[:kind] || "chat") != "chat"
+        return "Error: a practice can be followed only when replying to the user"
+      end
+      p = Practices.find(name, @practices_dir) or return "Error: there is no practice named #{name} (find_practices lists them)"
+      step = walkthrough(p).next_step
+      speaker = context[:speaker].to_s.empty? ? nil : context[:speaker]
+      did = case step&.kind
+            when :toolset
+              @toolsets.propose(YAML.dump(p.definition), proposed_by: speaker)
+              "Proposed the toolset #{step.target}."
+            when :credential then request_credential(step.target, context)
+            when :mindset then propose_practice_mindset(p, step.target, speaker)
+            end
+      wt = walkthrough(p)
+      lines = wt.steps.map do |s|
+        word = { done: "done", waiting: "waiting: #{WAITING[s.kind]}", next: "next", later: "later" }[s.state]
+        "- #{s.text}: #{word}"
+      end
+      after = if wt.done? then "Everything is set up."
+              elsif (w = wt.steps.find { _1.state == :waiting }) then "Now #{WAITING[w.kind]}; then follow_practice #{p.name} again."
+              else "Call follow_practice #{p.name} again for the next step."
+              end
+      ["Practice #{p.name}: #{p.title}", *lines, ("Just now: #{did}" if did), after,
+       "Guide for the family (tell them what they need of it):", p.guide].compact.join("\n")
+    rescue HTTPToolset::Error, ArgumentError => e
+      "Error: #{e.message}"
+    end
+
     # Only from a family message, like edit_heartbeat: a tainted job never
     # gets it, so nothing from outside can make Mio ask for a key. What is
     # asked for, and where its value may go, is the slot's (Credentials).
@@ -450,6 +527,21 @@ module Mio
     end
 
     private
+
+    def walkthrough(practice)
+      return nil unless @toolsets && @mindsets
+      Practices::Walkthrough.new(practice, toolsets: @toolsets, credentials: @credentials, mindsets: @mindsets)
+    end
+
+    # The Mindset as it runs now (the preset, or the family's), with the
+    # practice's toolsets added, as a proposal.
+    def propose_practice_mindset(practice, name, speaker)
+      base = @mindsets.effective(name) or raise ArgumentError, "the practice wants the mindset #{name}, which does not exist"
+      add = practice.mindsets.find { _1["name"] == name }["add_toolsets"]
+      @mindsets.propose(name:, description: base.description, prompt: base.prompt, toolsets: base.toolsets.map(&:name) | add,
+                        llm: base.llm, max_tool_steps: base.max_tool_steps, timeout_seconds: base.timeout_seconds, proposed_by: speaker)
+      "Proposed the mindset #{name} with #{add.join(", ")} added."
+    end
 
     # {normalized url => id of the family message it was pasted in}, or an
     # error. Looked for only in the message being answered and the visible

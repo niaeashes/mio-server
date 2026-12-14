@@ -118,8 +118,8 @@ class ToolsetStoreTest < Minitest::Test
 
   def test_what_cannot_be_proposed_or_approved
     bad = {
-      WEATHER.sub("name: weather", "name: tavily") => "built in",
-      WEATHER.sub("name: forecast", "name: web_search") => "web_search are built in",
+      WEATHER.sub("name: weather", "name: fetch") => "built in",
+      WEATHER.sub("name: forecast", "name: web_fetch") => "web_fetch are built in",
       WEATHER.sub("origin: https://", "origin: http://") => "origin",
       "just text" => "not a YAML mapping",
       WEATHER.sub("  effect: read", "  effect: maybe") => "effect",
@@ -151,7 +151,7 @@ class ToolsetStoreTest < Minitest::Test
 
   def test_a_toolset_that_needs_a_key_can_ask_for_it_once_approved
     store = Mio::Credentials::Store.new(db: @db, cipher: Mio::Credentials::Cipher.new("k" * 32),
-                                        slots: -> { [*Mio::Mindsets::SLOTS, *@toolsets.active_all.filter_map(&:slot)] })
+                                        slots: -> { @toolsets.active_all.filter_map(&:slot) })
     keyed = WEATHER.sub("traits:", "credential:\n  purpose: Weather API key\n  header: X-Api-Key\n  scheme:\ntraits:")
     @toolsets.propose(keyed)
     assert_nil store.slot("weather")

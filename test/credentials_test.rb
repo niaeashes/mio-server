@@ -49,7 +49,7 @@ class CredentialsTest < Minitest::Test
     assert_raises(ArgumentError) { C::Slot.new(name: "x", toolset: "t", purpose: "p", origin: "https://api.example/path") }
     assert_raises(ArgumentError) { C::Slot.new(name: "x", toolset: "t", purpose: "p", origin: "https://a.example", header: "X\r\nY") }
     assert_raises(ArgumentError) { C::Slot.new(name: "x", toolset: "t", purpose: "p", origin: "https://a.example", use: "env") }
-    assert_equal ["tavily"], Mio::Mindsets::SEARCH.credentials
+    assert_equal ["tavily"], TAVILY.toolset.credentials
   end
 
   def test_the_cipher_binds_the_value_to_its_use
@@ -142,9 +142,9 @@ class CredentialsTest < Minitest::Test
   end
 
   def test_tavily_uses_the_credential_when_set
-    store = C::Store.new(db: @db, cipher: C::Cipher.new("k" * 32), slots: Mio::Mindsets::SLOTS)
-    client = Mio::HTTPToolset::Client.new(Mio::HTTPToolset::TAVILY, credentials: store, settings: { max_results: 3, snippet_chars: 100 })
-    assert_raises(Mio::HTTPToolset::Error) { client.call("web_search", { "query" => "q" }) } # neither the credential nor the old variable
+    store = C::Store.new(db: @db, cipher: C::Cipher.new("k" * 32), slots: [TAVILY.slot])
+    client = Mio::HTTPToolset::Client.new(TAVILY, credentials: store)
+    assert_raises(Mio::HTTPToolset::Error) { client.call("web_search", { "query" => "q" }) } # not set yet
     store.request("tavily")
     store.set("tavily", KEY, by: "Emma")
     _, sent = with_http(JSON.generate(results: [{ title: "T", url: "https://a.example/", content: "c" }])) do

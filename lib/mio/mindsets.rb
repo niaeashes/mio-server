@@ -110,22 +110,22 @@ module Mio
     TASKS = Toolset.new(name: "tasks", tools: %w[create_task],
                         egress: :none, private_input: true, untrusted_output: false, effect: :write)
     # Writes a proposal only; a family member makes it active (Store,
-    # HTTPToolset::Store).
-    MINDSETS = Toolset.new(name: "mindsets", tools: %w[propose_mindset propose_toolset],
+    # HTTPToolset::Store). The practices are followed with the same tools.
+    MINDSETS = Toolset.new(name: "mindsets", tools: %w[propose_mindset propose_toolset find_practices follow_practice],
                            egress: :none, private_input: false, untrusted_output: false, effect: :write)
     # Puts a form in the chat; the family enters the value in the app.
     CREDENTIALS = Toolset.new(name: "credentials", tools: %w[request_credential],
                               egress: :none, private_input: false, untrusted_output: false, effect: :write)
     # --- outside ---
-    # Web search: an HTTP toolset (toolsets/tavily.yml); its traits come from there.
-    SEARCH = HTTPToolset::TAVILY.toolset
-    # Reads a page in a throwaway container (Fetcher).
+    # Reads a page in a throwaway container (Fetcher). Anything else the
+    # outside uses (web search too) is an HTTP toolset the family approved.
     FETCH = Toolset.new(name: "fetch", tools: %w[web_fetch],
                         egress: :external, private_input: false, untrusted_output: true, effect: :read)
 
-    # What a Mindset file may be made of. For now one runs only outside, as
-    # a task: toolsets without family data.
-    DEFINABLE = [SEARCH, FETCH].to_h { [_1.name, _1] }.freeze
+    # The built-in toolsets a Mindset file may be made of (the family's
+    # approved HTTP toolsets besides). For now one runs only outside, as a
+    # task: toolsets without family data.
+    DEFINABLE = [FETCH].to_h { [_1.name, _1] }.freeze
 
     # Mindset files shipped with the server (mindsets/*.md): the same form
     # as the family's (Store), active without approval.
@@ -156,10 +156,10 @@ module Mio
     ROUTER = shipped("router")
 
     BUILT_IN = [CHAT, REPORT, RESEARCH, ROUTER].freeze
+    # Shipped Mindsets the family may replace with their own of the same name.
+    PRESETS = [RESEARCH, ROUTER].to_h { [_1.name, _1] }.freeze
     # Every built-in toolset (a family's may not take their names).
-    TOOLSETS = [RECORDS, SESSION, SCHEDULES, TASKS, MINDSETS, CREDENTIALS, SEARCH, FETCH].freeze
-    # Every credential a built-in toolset may use.
-    SLOTS = [HTTPToolset::TAVILY.slot].freeze
+    TOOLSETS = [RECORDS, SESSION, SCHEDULES, TASKS, MINDSETS, CREDENTIALS, FETCH].freeze
 
     def self.for_job(kind) = Tasks.untrusted_job?(kind) ? REPORT : CHAT
   end

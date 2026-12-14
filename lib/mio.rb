@@ -8,6 +8,7 @@ require_relative "mio/openai_compatible"
 require_relative "mio/credentials"
 require_relative "mio/http_toolset"
 require_relative "mio/toolset_store"
+require_relative "mio/practices"
 require_relative "mio/web"
 require_relative "mio/tools"
 require_relative "mio/inferences"
@@ -49,7 +50,7 @@ module Mio
                                       builtin_tools: Mindsets.catalog.map { _1.dig(:function, :name) })
     logger.info("toolsets: #{config.toolsets_dir}")
     # Entered by the family in the app, used only as the slots say.
-    credentials = Credentials::Store.new(db: db, slots: -> { [*Mindsets::SLOTS, *toolsets.active_all.filter_map(&:slot)] }, logger: logger,
+    credentials = Credentials::Store.new(db: db, slots: -> { toolsets.active_all.filter_map(&:slot) }, logger: logger,
                                          cipher: Credentials::Cipher.load(env: ENV, path: config.credentials_key_path, logger: logger))
     persona = Persona.load(config.persona_path)
     logger.info("persona: #{File.file?(config.persona_path) ? config.persona_path : "none (no #{config.persona_path})"}")
@@ -71,17 +72,12 @@ module Mio
     outside_llms[config.research_llm] # made now, so that it is logged at startup
 
     # --- outside ---
-    logger.info("search: api=#{config.search_api}")
-    # The built-in HTTP toolsets, by name. search.* are tavily's settings.
-    builtin_http = {
-      "tavily" => HTTPToolset::Client.new(HTTPToolset::TAVILY, credentials: credentials, fallback_key: config.search_api_key,
-                                         settings: { max_results: config.search_max_results,
-                                                     snippet_chars: config.search_snippet_chars }),
-    }
     fetcher = Fetcher.new(runtime: config.container_runtime, image: config.fetcher_image,
                           max_chars: config.fetch_max_chars, timeout: config.fetch_timeout, logger: logger)
-    if config.search_api_key.to_s.empty? && !credentials.usable?(HTTPToolset::TAVILY.slot.name)
-      logger.warn("the tavily credential is not set (ask Mio for it in the chat); web_search will fail")
+    # Web search is a toolset the family adds now (the tavily practice).
+    if config.search_given? || ENV.key?("TAVILY_API_KEY")
+      logger.warn("search.* in mio.yml and TAVILY_API_KEY are no longer read: web search is the tavily practice " \
+                  "(ask Mio to set it up; the key is entered in the app)")
     end
 
     # --- inside ---
@@ -111,7 +107,7 @@ module Mio
     # A fresh Research per task: nothing carries over. The family's toolsets
     # as they are now.
     research_factory = lambda do |mindset|
-      http = builtin_http.merge(toolsets.active_all.to_h { [_1.name, HTTPToolset::Client.new(_1, credentials: credentials)] })
+      http = toolsets.active_all.to_h { [_1.name, HTTPToolset::Client.new(_1, credentials: credentials)] }
       Research.new(llm: outside_llms[mindset.llm || config.research_llm], http: http, fetcher: fetcher,
                    max_tool_steps: config.research_max_tool_steps, report_chars: config.research_report_chars, logger: logger,
                    mindset: mindset)
@@ -119,7 +115,8 @@ module Mio
     research_worker = ResearchWorker.new(db: db, research_factory: research_factory, documents: documents, logger: logger,
                                          on_report: -> { worker.wake }, on_status: -> { worker.publish_status },
                                          sessions: sessions, mindsets: mindsets,
-                                         router: Router.new(llm: outside_llms[Mindsets::ROUTER.llm || config.research_llm], logger: logger)).start
+                                         router: Router.new(llm: ->(m) { outside_llms[m.llm || config.research_llm] }, mindsets: mindsets,
+                                                            logger: logger)).start
     desk.on_queued = lambda do
       research_worker.wake
       worker.publish_status

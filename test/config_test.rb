@@ -87,7 +87,7 @@ class ConfigTest < Minitest::Test
     remote = config(llms: { other: { api: "openai", url: "http://x", model: "m", data: "private" } }, agent: { llm: "other" })
     assert_equal 180, remote.llm.timeout
     assert_equal [6, 4000, 80], [cfg.max_tool_steps, cfg.history_tokens, cfg.reply_target_chars]
-    assert_equal ["tavily", 5, 300], [cfg.search_api, cfg.search_max_results, cfg.search_snippet_chars]
+    refute cfg.search_given?
     assert_nil cfg.container_runtime
     assert_equal ["mio-fetcher", 3000, 60], [cfg.fetcher_image, cfg.fetch_max_chars, cfg.fetch_timeout]
     assert_equal [7200, "22:00-07:00", 30], [cfg.heartbeat_interval, cfg.heartbeat_quiet, cfg.heartbeat_idle_minutes]
@@ -101,7 +101,6 @@ class ConfigTest < Minitest::Test
     error({ typoo: true }, "typoo")
     error({ agent: { reply_char: 80 } }, "agent.reply_char")
     error({ llms: { local: { modle: "m" } } }, "llms.local.modle")
-    error({ search: { api_key: "do not put secrets here" } }, "search.api_key")
     error({ fetch: { max_char: 3000 } }, "fetch.max_char")
     error({ heartbeat: { intervall: 7200 } }, "heartbeat.intervall")
     error({ llms: { local: { prices: { cached: 0.04 } } } }, "llms.local.prices.cached")
@@ -111,8 +110,14 @@ class ConfigTest < Minitest::Test
     error({ agent: { llm: "remote" } }, "agent.llm")
     error({ agent: { llm: "remote" } }, "remote")
     error({ llms: { local: { api: "anthropic" } } }, "llms.local.api")
-    error({ search: { api: "google" } }, "search.api")
-    error({ search: { api: nil } }, "search.api")
+  end
+
+  # Web search is a toolset the family adds now; an old file still starts,
+  # and the server says the section is not read (Mio.boot).
+  def test_an_old_search_section_is_noticed_not_read
+    cfg = example(origin: "https://mio.example.net")
+    refute cfg.search_given?
+    assert config(search: { api: "tavily", api_key_env: "TAVILY_API_KEY", max_results: 5 }).search_given?
   end
 
   def test_openai_requires_url_and_model
@@ -151,14 +156,12 @@ class ConfigTest < Minitest::Test
     error({ llms: { local: { prices: { input: "0.35" } } } }, "llms.local.prices.input")
     error({ fetch: { timeout: [] } }, "fetch.timeout")
     error({ heartbeat: { interval: nil } }, "heartbeat.interval")
-    error({ search: { max_results: 4.5 } }, "search.max_results")
   end
 
   def test_api_keys_are_read_by_environment_variable_name
     cfg = config({ llms: { local: { api: "openai", url: "http://x", model: "m", api_key_env: "REMOTE_KEY", data: "private" } } },
                  env: { "REMOTE_KEY" => "secret", "TAVILY_API_KEY" => "tavily-secret" })
     assert_equal "secret", cfg.llm.api_key
-    assert_equal "tavily-secret", cfg.search_api_key
     assert_nil config(llms: { local: { api_key_env: "UNSET", data: "private" } }).llm.api_key
   end
 

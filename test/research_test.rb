@@ -28,7 +28,9 @@ class ResearchTest < Minitest::Test
                                                heartbeat_items: Mio::Heartbeat::Items.new(File.join(@dir, "hb.md")),
                                                reminders: Mio::Reminders.new(db: @db))
 
-  def research(llm, search: FakeSearch.new([]), fetcher: FakeFetcher.new, report_chars: 600, mindset: Mio::Mindsets::RESEARCH)
+  # The researcher with web search (the tavily practice followed).
+  def research(llm, search: FakeSearch.new([]), fetcher: FakeFetcher.new, report_chars: 600, mindset: SEARCHING_RESEARCH)
+    mindset = SEARCHING_RESEARCH if mindset.equal?(Mio::Mindsets::RESEARCH)
     Mio::Research.new(llm: llm, http: { "tavily" => search }, fetcher: fetcher, max_tool_steps: 3, report_chars: report_chars, mindset: mindset)
   end
 
@@ -62,13 +64,15 @@ class ResearchTest < Minitest::Test
   # --- the outside -------------------------------------------------------------
 
   def test_outside_has_only_web_tools_and_sees_only_the_card
-    assert_equal %w[web_search web_fetch], Mio::Research::TOOLS.map { _1.dig(:function, :name) }
+    assert_equal %w[web_fetch], Mio::Research::TOOLS.map { _1.dig(:function, :name) } # web search is a toolset now
+    # Built-in tools first, then the ones a toolset brings.
+    assert_equal %w[web_fetch web_search], SEARCHING_RESEARCH.definitions.map { _1.dig(:function, :name) }
     llm = FakeOllama.new(answer("Sunny.\nSources: https://w.example/"))
     card = { "question" => "Weather in Tokyo on December 14, 2026", "queries" => ["Tokyo weather"], "urls" => [],
              "requested_by" => "Emma", "origin" => "chat", "result" => "earlier result" }
     research(llm).run(card)
     req = llm.requests.first
-    assert_equal Mio::Research::TOOLS, req[:tools]
+    assert_equal SEARCHING_RESEARCH.definitions, req[:tools]
     sent = req[:messages].map { _1["content"] }.join("\n")
     assert_includes sent, "Weather in Tokyo on December 14, 2026"
     assert_includes sent, "Tokyo weather"
@@ -361,8 +365,8 @@ class ResearchTest < Minitest::Test
     refute_includes file, "Emma"
     refute_includes file, "emma@example.com"
     assert_includes file, "## Findings\n- 10% chance of rain"
-    assert outside.requests.all? { _1[:tools].nil? || _1[:tools] == Mio::Research::TOOLS }
-    assert inside.requests.none? { _1[:tools] == Mio::Research::TOOLS }
+    assert outside.requests.all? { _1[:tools].nil? || _1[:tools] == SEARCHING_RESEARCH.definitions }
+    assert inside.requests.none? { _1[:tools] == SEARCHING_RESEARCH.definitions }
     refute_includes outside.requests.first[:messages].first["content"], persona.body
 
     # The report reads untrusted input: read-only tools, result as untrusted material.

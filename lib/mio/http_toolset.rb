@@ -5,17 +5,17 @@ require "net/http"
 require_relative "credentials"
 
 module Mio
-  # An HTTP API made into a toolset by a definition file (toolsets/*.yml):
+  # An HTTP API made into a toolset by a definition (a file in the family's
+  # toolsets, HTTPToolset::Store, often first written by a practice):
   # like an MCP server, a list of tools and a way to call one by name, but
   # every request is fixed by the file. The model gives only the arguments
   # its parameters declare; the method, the path and the origin are the
   # file's, and the credential (one per toolset, its slot named after it)
   # goes only in the header the file names (Credentials).
   #
-  # Values are put in by whole-value placeholders only: "{{args.<name>}}"
-  # (the model's argument) and "{{settings.<name>}}" (given by the server
-  # from mio.yml). No other templating, so a request has no shape the file
-  # did not give it.
+  # The model's arguments are put in by whole-value placeholders only,
+  # "{{args.<name>}}". No other templating, so a request has no shape the
+  # file did not give it.
   #
   # Traits: egress and untrusted output follow from the origin (an API
   # outside the house: external, untrusted). What the code cannot tell
@@ -24,12 +24,11 @@ module Mio
   class HTTPToolset
     class Error < StandardError; end
 
-    DIR = File.expand_path("../../toolsets", __dir__)
     METHODS = %w[GET POST PUT PATCH DELETE].freeze
     EFFECTS = %w[read write world].freeze
     NAME = /\A[a-z][a-z0-9-]{1,39}\z/
     TOOL_NAME = /\A[a-z][a-z0-9_]{1,63}\z/
-    PLACEHOLDER = /\A\{\{(args|settings)\.([a-z0-9_]+)\}\}\z/
+    PLACEHOLDER = /\A\{\{args\.([a-z0-9_]+)\}\}\z/
     TYPES = { "string" => String, "integer" => Integer, "number" => Numeric, "boolean" => [TrueClass, FalseClass] }.freeze
     MAX_RESPONSE_BYTES = 2_000_000
     CUT = "\n…(rest omitted)"
@@ -43,8 +42,6 @@ module Mio
     end
 
     attr_reader :name, :description, :origin, :slot, :private_input, :effect, :tools
-
-    def self.load(path) = new(YAML.safe_load_file(path, aliases: false), source: path)
 
     def initialize(data, source: nil)
       where = source ? "#{source}: " : ""
@@ -81,17 +78,14 @@ module Mio
                             definitions: definitions)
     end
 
-    # Calls one tool. settings: values for "{{settings.*}}" (mio.yml).
-    # fallback_key: a key from the environment, used only while the
-    # credential is not set (the way keys were given before credentials).
+    # Calls one tool. credentials: a Credentials::Store, for a toolset
+    # that needs one.
     class Client
       attr_reader :definition
 
-      def initialize(definition, credentials: nil, settings: {}, fallback_key: nil, timeout: 60)
+      def initialize(definition, credentials: nil, timeout: 60)
         @d = @definition = definition
         @credentials = credentials
-        @settings = settings.transform_keys(&:to_s)
-        @fallback_key = fallback_key.to_s.empty? ? nil : fallback_key
         @timeout = timeout
       end
 
@@ -114,14 +108,10 @@ module Mio
       private
 
       def send_request(t, url, json)
-        s = @d.slot
-        if s && @credentials&.usable?(s.name)
-          return Credentials::HTTP.new(@credentials, toolset: @d.name)
-                                  .request(t.method, url, json: json, credential: s.name, tool: t.name, timeout: @timeout)
-        end
-        raise Error, "the #{s.name} credential is not set (ask for it in the chat)" if s && !@fallback_key
-        headers = s ? { s.header => s.scheme ? "#{s.scheme} #{@fallback_key}" : @fallback_key } : {}
-        Credentials::HTTP.plain(t.method, url, json: json, headers: headers, timeout: @timeout)
+        s = @d.slot or return Credentials::HTTP.plain(t.method, url, json: json, timeout: @timeout)
+        raise Error, "the #{s.name} credential is not set (ask for it in the chat)" unless @credentials&.usable?(s.name)
+        Credentials::HTTP.new(@credentials, toolset: @d.name)
+                         .request(t.method, url, json: json, credential: s.name, tool: t.name, timeout: @timeout)
       end
 
       # Only declared arguments, of the declared types; the required ones present.
@@ -147,7 +137,7 @@ module Mio
         when Array then value.map { resolve(_1, args) }.compact
         when String
           m = value.match(PLACEHOLDER) or return value
-          (m[1] == "args" ? args : @settings)[m[2]]
+          args[m[1]]
         else value
         end
       end
@@ -160,7 +150,7 @@ module Mio
         raise Error, "#{@d.name} #{t.name}: #{t.items} is not a list" unless list.is_a?(Array)
         list.select { _1.is_a?(Hash) }.map do |item|
           t.fields.to_h do |field, spec|
-            from, max = spec.is_a?(Hash) ? [spec["from"], resolve(spec["max_chars"], {})] : [spec, nil]
+            from, max = spec.is_a?(Hash) ? [spec["from"], spec["max_chars"]] : [spec, nil]
             v = dig(item, from)
             v = v.to_s.gsub(/\s+/, " ").strip if v.is_a?(String) || max
             v = "#{v[0, max]}#{CUT}" if max.is_a?(Integer) && v.length > max
@@ -205,15 +195,13 @@ module Mio
       raise Error, "#{at}.response.fields: a mapping" unless res.is_a?(Hash) && res["fields"].is_a?(Hash)
       res["fields"].each do |f, spec|
         next if spec.is_a?(String)
-        unless spec.is_a?(Hash) && spec["from"].is_a?(String) && (spec["kind"].nil? || KINDS.include?(spec["kind"]))
-          raise Error, "#{at}.response.fields.#{f}: a key, or {from, max_chars, kind: #{KINDS.join(" / ")}}"
+        unless spec.is_a?(Hash) && spec["from"].is_a?(String) && (spec["kind"].nil? || KINDS.include?(spec["kind"])) &&
+               (spec["max_chars"].nil? || (spec["max_chars"].is_a?(Integer) && spec["max_chars"].positive?))
+          raise Error, "#{at}.response.fields.#{f}: a key, or {from, max_chars (a number), kind: #{KINDS.join(" / ")}}"
         end
       end
       Tool.new(name:, description: t["description"].to_s, parameters: params, method:, path:, json: req["json"],
                query: req["query"], items: res["items"], fields: res["fields"])
     end
   end
-
-  # Shipped with the server.
-  HTTPToolset::TAVILY = HTTPToolset.load(File.join(HTTPToolset::DIR, "tavily.yml"))
 end
