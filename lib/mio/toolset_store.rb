@@ -1,0 +1,154 @@
+require "yaml"
+require "fileutils"
+require "time"
+
+module Mio
+  class HTTPToolset
+    # The family's HTTP toolsets, as definition files (the same form as
+    # toolsets/*.yml), read afresh every time:
+    #   proposed/<name>.yml  written by propose_toolset; never used
+    #   active/<name>.yml    approved by a family member in the app (or put
+    #                        there by hand)
+    # Only the family moves a file to active/: Mio proposes. A file that
+    # fails the checks is listed with its error and never used. Its tools
+    # may not share a name with a built-in tool or another active toolset's.
+    class Store
+      STATES = %w[proposed active].freeze
+      META_KEYS = %w[proposed_by proposed_at approved_by approved_at].freeze
+      MAX_BYTES = 20_000
+
+      # reserved: toolset names that are built in. builtin_tools: tool
+      # names that are built in.
+      def initialize(dir, reserved:, builtin_tools:, clock: -> { Time.now })
+        @dir = dir
+        @reserved = reserved
+        @builtin_tools = builtin_tools
+        @clock = clock
+      end
+
+      def dir_for(state) = File.join(@dir, state)
+
+      # text: the definition as YAML. Writes a proposal (replacing an
+      # earlier one of the same name); returns its HTTPToolset or raises Error.
+      def propose(text, proposed_by: nil)
+        raise Error, "the definition is too long" if text.to_s.bytesize > MAX_BYTES
+        data = (YAML.safe_load(text.to_s, aliases: false) rescue nil)
+        raise Error, "the definition is not a YAML mapping" unless data.is_a?(Hash)
+        data = data.except(*META_KEYS).merge({ "proposed_by" => proposed_by, "proposed_at" => @clock.call.iso8601 }.compact)
+        d = build(data)
+        write("proposed", d.name, data)
+        d
+      end
+
+      # Every file in both states, with what follows from it or why it
+      # cannot be used (error). Without the definition itself.
+      def list
+        STATES.flat_map do |state|
+          d = dir_for(state)
+          next [] unless File.directory?(d)
+          Dir.children(d).sort.filter_map do |file|
+            next unless file.end_with?(".yml") && !file.start_with?(".")
+            entry(state, file.delete_suffix(".yml"))&.except("definition")
+          end
+        end
+      end
+
+      # One file, with its definition as YAML; nil when there is none.
+      def read(state, name) = entry(state, name)
+
+      # The active toolsets that pass the checks, in name order; one whose
+      # tools a toolset before it already named is left out.
+      def active_all
+        taken = []
+        names("active").filter_map do |name|
+          d = active(name) or next
+          next if d.tools.keys.intersect?(taken)
+          taken.concat(d.tools.keys)
+          d
+        end
+      end
+
+      def active(name)
+        data = parse("active", name) or return nil
+        build(data)
+      rescue Error
+        nil
+      end
+
+      # Moves a proposal to active/, checked again first (also against the
+      # other active toolsets' tool names). Returns the HTTPToolset.
+      def approve(name, by:)
+        data = parse("proposed", name) or raise Error, "no proposal named #{name}"
+        d = build(data)
+        clash = active_all.reject { _1.name == name }.flat_map { _1.tools.keys } & d.tools.keys
+        raise Error, "tools already given by another toolset: #{clash.join(", ")}" unless clash.empty?
+        write("active", name, data.merge("approved_by" => by, "approved_at" => @clock.call.iso8601))
+        File.delete(path("proposed", name))
+        d
+      end
+
+      def remove(state, name)
+        p = path(state, name) or return false
+        return false unless File.file?(p) && !File.symlink?(p)
+        File.delete(p)
+        true
+      end
+
+      private
+
+      def path(state, name)
+        return nil unless STATES.include?(state) && name.is_a?(String) && NAME.match?(name)
+        File.join(dir_for(state), "#{name}.yml")
+      end
+
+      def names(state)
+        d = dir_for(state)
+        return [] unless File.directory?(d)
+        Dir.children(d).sort.filter_map { _1.end_with?(".yml") && !_1.start_with?(".") ? _1.delete_suffix(".yml") : nil }
+      end
+
+      def parse(state, name)
+        p = path(state, name) or return nil
+        return nil if File.symlink?(p) || !File.file?(p)
+        data = (YAML.safe_load(File.read(p, encoding: "UTF-8").scrub, aliases: false) rescue nil)
+        data.is_a?(Hash) ? data : {}
+      end
+
+      def entry(state, name)
+        data = parse(state, name) or return nil
+        e = { "name" => name, "state" => state, "description" => data["description"], "origin" => data["origin"],
+              "proposed_by" => data["proposed_by"], "proposed_at" => data["proposed_at"],
+              "approved_by" => data["approved_by"], "approved_at" => data["approved_at"],
+              "definition" => YAML.dump(data.except(*META_KEYS)) }
+        raise Error, "the file is named #{name} but defines #{data["name"].inspect}" unless data["name"] == name
+        d = build(data)
+        t = d.toolset
+        e.merge("tools" => d.tools.keys, "credential" => d.slot&.name,
+                "traits" => { "egress" => t.egress.to_s, "private_input" => t.private_input,
+                              "untrusted_output" => t.untrusted_output, "effect" => t.effect.to_s },
+                "error" => nil)
+      rescue Error => err
+        e.merge("tools" => nil, "credential" => nil, "traits" => nil, "error" => err.message)
+      end
+
+      def build(data)
+        d = HTTPToolset.new(data.except(*META_KEYS))
+        raise Error, "name: #{d.name} is built in" if @reserved.include?(d.name)
+        clash = d.tools.keys & @builtin_tools
+        raise Error, "tools: #{clash.join(", ")} are built in" unless clash.empty?
+        d
+      end
+
+      # To a temporary file first, then renamed (never read half-written).
+      def write(state, name, data)
+        d = dir_for(state)
+        FileUtils.mkdir_p(d)
+        tmp = File.join(d, ".#{name}.#{Process.pid}.#{Thread.current.object_id}.tmp")
+        File.write(tmp, YAML.dump(data))
+        File.rename(tmp, path(state, name))
+      ensure
+        FileUtils.rm_f(tmp) if tmp && File.exist?(tmp)
+      end
+    end
+  end
+end

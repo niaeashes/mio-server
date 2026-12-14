@@ -21,8 +21,11 @@ module Mio
     JOB_STATUS = { "queued" => "queued", "running" => "running", "done" => "done", "failed" => "failed" }.freeze
 
     # mindsets: a Mindsets::Store. credentials: a Credentials::Store.
-    def initialize(db:, documents: nil, reminders: nil, heartbeat_items: nil, mindsets: nil, credentials: nil, clock: -> { Time.now })
+    # toolsets: an HTTPToolset::Store.
+    def initialize(db:, documents: nil, reminders: nil, heartbeat_items: nil, mindsets: nil, credentials: nil, toolsets: nil,
+                   clock: -> { Time.now })
       @db = db
+      @toolsets = toolsets
       @mindsets = mindsets
       @credentials = credentials
       @documents = documents
@@ -32,7 +35,7 @@ module Mio
     end
 
     def text
-      out = [jobs, tasks, documents, reminders, heartbeat, mindsets, credentials].compact.join("\n\n")
+      out = [jobs, tasks, documents, reminders, heartbeat, mindsets, toolsets, credentials].compact.join("\n\n")
       out.length > MAX_CHARS ? "#{out[0, MAX_CHARS - CUT.length]}#{CUT}" : out
     end
 
@@ -155,6 +158,21 @@ module Mio
         "- #{m["name"]} (#{state}): #{self.class.cut(m["description"], QUESTION_CHARS)}"
       end
       "# Mindsets (when a task starts, an active one it fits is chosen for it)\n#{lines.join("\n")}"
+    end
+
+    # The family's HTTP toolsets (HTTPToolset::Store); nothing when there is no store.
+    def toolsets
+      return nil unless @toolsets
+      list = @toolsets.list
+      return "# Toolsets\n(none added; web search and page reading are built in)" if list.empty?
+      lines = list.map do |t|
+        state = if t["error"] then "cannot be used: #{self.class.cut(t["error"], ERROR_CHARS)}"
+                elsif t["state"] == "proposed" then "waiting for a family member's approval"
+                else "active"
+                end
+        "- #{t["name"]} (#{state}#{"; tools: #{t["tools"].join(", ")}" if t["tools"]}): #{self.class.cut(t["description"], QUESTION_CHARS)}"
+      end
+      "# Toolsets (an active one can be named in a mindset's toolsets)\n#{lines.join("\n")}"
     end
 
     CREDENTIAL_WORDS = { "none" => "not set", "requested" => "asked for; waiting for a family member to enter it",

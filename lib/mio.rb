@@ -7,6 +7,7 @@ require_relative "mio/ollama"
 require_relative "mio/openai_compatible"
 require_relative "mio/credentials"
 require_relative "mio/http_toolset"
+require_relative "mio/toolset_store"
 require_relative "mio/web"
 require_relative "mio/tools"
 require_relative "mio/inferences"
@@ -42,8 +43,13 @@ module Mio
     ENV["TZ"] = config.time_zone
     db = DB.new(config.db_path, logger: logger)
     logger = Logs::Recorder.new(logger, db: db, keep_days: config.log_keep_days)
+    # HTTP APIs the family added: proposed by Mio, made active in the app.
+    # Read afresh where used, so an approval applies without a restart.
+    toolsets = HTTPToolset::Store.new(config.toolsets_dir, reserved: Mindsets::TOOLSETS.map(&:name),
+                                      builtin_tools: Mindsets.catalog.map { _1.dig(:function, :name) })
+    logger.info("toolsets: #{config.toolsets_dir}")
     # Entered by the family in the app, used only as the slots say.
-    credentials = Credentials::Store.new(db: db, slots: Mindsets::SLOTS, logger: logger,
+    credentials = Credentials::Store.new(db: db, slots: -> { [*Mindsets::SLOTS, *toolsets.active_all.filter_map(&:slot)] }, logger: logger,
                                          cipher: Credentials::Cipher.load(env: ENV, path: config.credentials_key_path, logger: logger))
     persona = Persona.load(config.persona_path)
     logger.info("persona: #{File.file?(config.persona_path) ? config.persona_path : "none (no #{config.persona_path})"}")
@@ -66,8 +72,8 @@ module Mio
 
     # --- outside ---
     logger.info("search: api=#{config.search_api}")
-    # The HTTP toolsets, by name. search.* are tavily's settings.
-    http = {
+    # The built-in HTTP toolsets, by name. search.* are tavily's settings.
+    builtin_http = {
       "tavily" => HTTPToolset::Client.new(HTTPToolset::TAVILY, credentials: credentials, fallback_key: config.search_api_key,
                                          settings: { max_results: config.search_max_results,
                                                      snippet_chars: config.search_snippet_chars }),
@@ -85,13 +91,14 @@ module Mio
     rules = Privacy::Rules.new(path: config.private_terms_path, db: db)
     cleanser = Privacy::Cleanser.new(rules: rules, llm: llm, logger: logger)
     # Proposed by Mio, made active by the family (in the app).
-    mindsets = Mindsets::Store.new(config.mindsets_dir, llms: config.llms.to_h { [_1.name, _1.data] }, rules: rules)
+    mindsets = Mindsets::Store.new(config.mindsets_dir, llms: config.llms.to_h { [_1.name, _1.data] }, rules: rules,
+                                   definable: -> { Mindsets::DEFINABLE.merge(toolsets.active_all.to_h { [_1.name, _1.toolset] }) })
     logger.info("mindsets: #{config.mindsets_dir}")
     desk = TaskDesk.new(db: db, cleanser: cleanser, hub: hub, logger: logger)
     heartbeat_items = Heartbeat::Items.new(config.heartbeat_path)
     tools = Tools.new(db: db, assistant_name: persona.name, task_desk: desk, documents: documents,
                       heartbeat_items: heartbeat_items, reminders: reminders, sessions: sessions, mindsets: mindsets,
-                      credentials: credentials, hub: hub)
+                      credentials: credentials, hub: hub, toolsets: toolsets)
 
     # heartbeat.md is read for every job, so edits apply without a restart.
     factory = lambda do |on_status|
@@ -101,8 +108,10 @@ module Mio
     worker = Worker.new(db: db, agent_factory: factory, hub: hub, persona: persona, logger: logger, documents: documents,
                         sessions: sessions).start
 
-    # A fresh Research per task: nothing carries over.
+    # A fresh Research per task: nothing carries over. The family's toolsets
+    # as they are now.
     research_factory = lambda do |mindset|
+      http = builtin_http.merge(toolsets.active_all.to_h { [_1.name, HTTPToolset::Client.new(_1, credentials: credentials)] })
       Research.new(llm: outside_llms[mindset.llm || config.research_llm], http: http, fetcher: fetcher,
                    max_tool_steps: config.research_max_tool_steps, report_chars: config.research_report_chars, logger: logger,
                    mindset: mindset)
@@ -123,7 +132,7 @@ module Mio
     logger.info("sign-in: passkeys at #{auth.origin}")
     App.new(db: db, hub: hub, worker: worker, persona: persona, documents: documents, reminders: reminders,
             heartbeat_items: heartbeat_items, sessions: sessions, usage_links: usage_links, auth: auth, logger: logger,
-            mindsets: mindsets, credentials: credentials)
+            mindsets: mindsets, credentials: credentials, toolsets: toolsets)
   end
 
   # Build one inference client from a named Config::LLM. Both kinds answer

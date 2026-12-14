@@ -15,7 +15,7 @@ module Mio
     # rely on; fields, events and paths stay as they are once released, so
     # older apps keep working. MIN_APP_API goes up only when that cannot be
     # kept: apps below it are told to update.
-    API_VERSION = 3 # 2: /api/mindsets; 3: /api/credentials, credential_request / credential_note messages
+    API_VERSION = 4 # 2: /api/mindsets; 3: /api/credentials, credential_request / credential_note messages; 4: /api/toolsets
     MIN_APP_API = 1
 
     MAX_MESSAGE_CHARS = 4000
@@ -46,10 +46,11 @@ module Mio
     # usage_links: [{"llm", "url"}], each endpoint's own usage page
     # (llms.<name>.usage, checked to be http(s) by Config).
     # auth: an Auth (required). mindsets: a Mindsets::Store. credentials: a
-    # Credentials::Store.
+    # Credentials::Store. toolsets: an HTTPToolset::Store.
     def initialize(db:, hub:, worker:, persona:, auth:, documents: nil, reminders: nil, heartbeat_items: nil, sessions: nil,
-                   clock: -> { Time.now }, usage_links: [], logger: nil, mindsets: nil, credentials: nil)
+                   clock: -> { Time.now }, usage_links: [], logger: nil, mindsets: nil, credentials: nil, toolsets: nil)
       @db = db
+      @toolsets = toolsets
       @mindsets = mindsets
       @credentials = credentials
       @clock = clock
@@ -128,6 +129,25 @@ module Mio
         state, name = req.path_info.match(%r{\A/api/mindsets/([a-z]+)/([^/]+)\z}).captures
         if @mindsets&.remove(state, name)
           @logger&.info("mindset #{name} (#{state}) removed by user #{me[:user_id]}")
+          [204, {}, []]
+        else
+          json({ error: "not found" }, 404)
+        end
+      # Toolsets (HTTP APIs as tools): like Mindsets, Mio proposes and a
+      # family member approves, declines or retires. Each carries its tools,
+      # traits and credential, or why it cannot be used (error); one read
+      # alone carries its definition.
+      in ["GET", "/api/toolsets"] then json(toolsets: @toolsets ? @toolsets.list : [])
+      in ["GET", %r{\A/api/toolsets/([a-z]+)/([^/]+)\z}]
+        state, name = req.path_info.match(%r{\A/api/toolsets/([a-z]+)/([^/]+)\z}).captures
+        t = @toolsets&.read(state, name)
+        t ? json(toolset: t) : json({ error: "not found" }, 404)
+      in ["POST", %r{\A/api/toolsets/proposed/([^/]+)/approve\z}]
+        approve_toolset(req.path_info[%r{\A/api/toolsets/proposed/([^/]+)/approve\z}, 1], me)
+      in ["DELETE", %r{\A/api/toolsets/([a-z]+)/([^/]+)\z}]
+        state, name = req.path_info.match(%r{\A/api/toolsets/([a-z]+)/([^/]+)\z}).captures
+        if @toolsets&.remove(state, name)
+          @logger&.info("toolset #{name} (#{state}) removed by user #{me[:user_id]}")
           [204, {}, []]
         else
           json({ error: "not found" }, 404)
@@ -274,6 +294,16 @@ module Mio
     def credential_note(name, text)
       msg = @db.add_message(role: "assistant", kind: "credential_note", credential: name, content: text)
       @hub&.publish("message", msg)
+    end
+
+    # Checked again as it is moved; 422 with why, when it does not pass.
+    def approve_toolset(name, me)
+      return json({ error: "not found" }, 404) unless @toolsets&.read("proposed", name)
+      @toolsets.approve(name, by: me[:name])
+      @logger&.info("toolset #{name} approved by user #{me[:user_id]}")
+      json(toolset: @toolsets.read("active", name))
+    rescue HTTPToolset::Error => e
+      json({ error: e.message }, 422)
     end
 
     # Checked again as it is moved; 422 with why, when it does not pass.

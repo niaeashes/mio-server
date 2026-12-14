@@ -58,7 +58,7 @@ module Mio
     # Tools that change something. Their calls and results are kept with
     # the reply (messages.actions) and shown again in the history, so the
     # model sees what was actually done, not only what was said.
-    ACTION_TOOLS = %w[create_task edit_heartbeat edit_reminders propose_mindset request_credential].freeze
+    ACTION_TOOLS = %w[create_task edit_heartbeat edit_reminders propose_mindset propose_toolset request_credential].freeze
     ACTION_RESULT_CHARS = 300
 
     WINDOW_META_KEY = "history_start_id"
