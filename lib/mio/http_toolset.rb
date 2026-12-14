@@ -1,0 +1,192 @@
+require "yaml"
+require "json"
+require "uri"
+require "net/http"
+require_relative "credentials"
+
+module Mio
+  # An HTTP API made into a toolset by a definition file (toolsets/*.yml):
+  # like an MCP server, a list of tools and a way to call one by name, but
+  # every request is fixed by the file. The model gives only the arguments
+  # its parameters declare; the method, the path and the origin are the
+  # file's, and the credential (one per toolset, its slot named after it)
+  # goes only in the header the file names (Credentials).
+  #
+  # Values are put in by whole-value placeholders only: "{{args.<name>}}"
+  # (the model's argument) and "{{settings.<name>}}" (given by the server
+  # from mio.yml). No other templating, so a request has no shape the file
+  # did not give it.
+  #
+  # Traits: egress and untrusted output follow from the origin (an API
+  # outside the house: external, untrusted). What the code cannot tell
+  # (whether it touches the family's data, what it changes) is the file's,
+  # which the family writes or approves.
+  class HTTPToolset
+    class Error < StandardError; end
+
+    DIR = File.expand_path("../../toolsets", __dir__)
+    METHODS = %w[GET POST PUT PATCH DELETE].freeze
+    EFFECTS = %w[read write world].freeze
+    NAME = /\A[a-z][a-z0-9-]{1,39}\z/
+    TOOL_NAME = /\A[a-z][a-z0-9_]{1,63}\z/
+    PLACEHOLDER = /\A\{\{(args|settings)\.([a-z0-9_]+)\}\}\z/
+    TYPES = { "string" => String, "integer" => Integer, "number" => Numeric, "boolean" => [TrueClass, FalseClass] }.freeze
+    MAX_RESPONSE_BYTES = 2_000_000
+    CUT = "\n…(rest omitted)"
+
+    Tool = Data.define(:name, :description, :parameters, :method, :path, :json, :query, :items, :fields)
+
+    attr_reader :name, :description, :origin, :slot, :private_input, :effect, :tools
+
+    def self.load(path) = new(YAML.safe_load_file(path, aliases: false), source: path)
+
+    def initialize(data, source: nil)
+      where = source ? "#{source}: " : ""
+      raise Error, "#{where}must be a mapping" unless data.is_a?(Hash)
+      @name = data["name"].to_s
+      raise Error, "#{where}name: lowercase letters, digits and -" unless NAME.match?(@name)
+      @description = data["description"].to_s
+      @origin = data["origin"].to_s
+      raise Error, "#{where}origin: https://host[:port] only" unless Credentials.origin(@origin) == @origin
+      @slot = data["credential"] && credential_slot(data["credential"], where)
+      traits = data["traits"]
+      raise Error, "#{where}traits: give private_input and effect" unless traits.is_a?(Hash)
+      @private_input = traits["private_input"]
+      raise Error, "#{where}traits.private_input: true or false" unless [true, false].include?(@private_input)
+      @effect = traits["effect"].to_s
+      raise Error, "#{where}traits.effect: one of #{EFFECTS.join(", ")}" unless EFFECTS.include?(@effect)
+      list = data["tools"]
+      raise Error, "#{where}tools: a list" unless list.is_a?(Array) && !list.empty?
+      @tools = list.map { tool(_1, where) }.to_h { [_1.name, _1] }
+      raise Error, "#{where}tools: names must differ" unless @tools.size == list.size
+    end
+
+    # What the model sees, as the other tool lists are written.
+    def definitions
+      @tools.values.map do |t|
+        { type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } }
+      end
+    end
+
+    # As a Mindsets::Toolset.
+    def toolset
+      Mindsets::Toolset.new(name: @name, tools: @tools.keys, egress: :external, private_input: @private_input,
+                            untrusted_output: true, effect: @effect.to_sym, credentials: @slot ? [@slot.name] : [])
+    end
+
+    # Calls one tool. settings: values for "{{settings.*}}" (mio.yml).
+    # fallback_key: a key from the environment, used only while the
+    # credential is not set (the way keys were given before credentials).
+    class Client
+      def initialize(definition, credentials: nil, settings: {}, fallback_key: nil, timeout: 60)
+        @d = definition
+        @credentials = credentials
+        @settings = settings.transform_keys(&:to_s)
+        @fallback_key = fallback_key.to_s.empty? ? nil : fallback_key
+        @timeout = timeout
+      end
+
+      # => [{field => value}] as the tool's response section says.
+      def call(tool_name, args)
+        t = @d.tools[tool_name] or raise Error, "#{@d.name} has no tool #{tool_name}"
+        args = checked_args(t, args)
+        url = @d.origin + t.path
+        query = t.query && resolve(t.query, args)
+        url += "?#{URI.encode_www_form(query)}" if query && !query.empty?
+        json = t.json && resolve(t.json, args)
+        code, body = send_request(t, url, json)
+        raise Error, "#{@d.name} #{tool_name}: HTTP #{code}" unless (200..299).cover?(code)
+        raise Error, "#{@d.name} #{tool_name}: the reply is too large" if body.bytesize > MAX_RESPONSE_BYTES
+        extract(t, JSON.parse(body))
+      rescue JSON::ParserError
+        raise Error, "#{@d.name} #{tool_name}: the reply is not JSON"
+      end
+
+      private
+
+      def send_request(t, url, json)
+        s = @d.slot
+        if s && @credentials&.usable?(s.name)
+          return Credentials::HTTP.new(@credentials, toolset: @d.name)
+                                  .request(t.method, url, json: json, credential: s.name, tool: t.name, timeout: @timeout)
+        end
+        raise Error, "the #{s.name} credential is not set (ask for it in the chat)" if s && !@fallback_key
+        headers = s ? { s.header => s.scheme ? "#{s.scheme} #{@fallback_key}" : @fallback_key } : {}
+        Credentials::HTTP.plain(t.method, url, json: json, headers: headers, timeout: @timeout)
+      end
+
+      # Only declared arguments, of the declared types; the required ones present.
+      def checked_args(t, args)
+        args = {} unless args.is_a?(Hash)
+        props = t.parameters["properties"] || {}
+        Array(t.parameters["required"]).each do |k|
+          raise Error, "#{k} is required" if args[k].nil? || args[k].to_s.strip.empty?
+        end
+        props.each_with_object({}) do |(k, spec), out|
+          next if args[k].nil?
+          type = TYPES[spec["type"]]
+          raise Error, "#{k} must be a #{spec["type"]}" if type && Array(type).none? { args[k].is_a?(_1) }
+          out[k] = args[k]
+        end
+      end
+
+      # Placeholders become their values; a value that is not there leaves
+      # its key out.
+      def resolve(value, args)
+        case value
+        when Hash then value.each_with_object({}) { |(k, v), h| r = resolve(v, args); h[k] = r unless r.nil? }
+        when Array then value.map { resolve(_1, args) }.compact
+        when String
+          m = value.match(PLACEHOLDER) or return value
+          (m[1] == "args" ? args : @settings)[m[2]]
+        else value
+        end
+      end
+
+      def extract(t, data)
+        list = t.items ? dig(data, t.items) : [data]
+        raise Error, "#{@d.name} #{t.name}: #{t.items} is not a list" unless list.is_a?(Array)
+        list.select { _1.is_a?(Hash) }.map do |item|
+          t.fields.to_h do |field, spec|
+            from, max = spec.is_a?(Hash) ? [spec["from"], resolve(spec["max_chars"], {})] : [spec, nil]
+            v = dig(item, from)
+            v = v.to_s.gsub(/\s+/, " ").strip if v.is_a?(String) || max
+            v = "#{v[0, max]}#{CUT}" if max.is_a?(Integer) && v.length > max
+            [field, v]
+          end
+        end
+      end
+
+      def dig(data, path) = path.to_s.split(".").reduce(data) { |d, k| d.is_a?(Hash) ? d[k] : nil }
+    end
+
+    private
+
+    def credential_slot(c, where)
+      raise Error, "#{where}credential: a mapping" unless c.is_a?(Hash)
+      Credentials::Slot.new(name: @name, toolset: @name, purpose: c["purpose"].to_s, origin: @origin,
+                            header: c.fetch("header", "Authorization").to_s, scheme: c.key?("scheme") ? c["scheme"] : "Bearer")
+    rescue ArgumentError => e
+      raise Error, "#{where}credential: #{e.message}"
+    end
+
+    def tool(t, where)
+      raise Error, "#{where}tools: each a mapping" unless t.is_a?(Hash)
+      name = t["name"].to_s
+      raise Error, "#{where}tools: #{name.inspect} is not a tool name" unless TOOL_NAME.match?(name)
+      at = "#{where}tools.#{name}"
+      params = t["parameters"] || { "type" => "object", "properties" => {} }
+      raise Error, "#{at}.parameters: an object schema" unless params.is_a?(Hash) && params["type"] == "object"
+      req = t["request"]
+      raise Error, "#{at}.request: a mapping" unless req.is_a?(Hash)
+      method = req["method"].to_s.upcase
+      raise Error, "#{at}.request.method: one of #{METHODS.join(", ")}" unless METHODS.include?(method)
+      path = req["path"].to_s
+      raise Error, "#{at}.request.path: starts with / and has no query" unless path.start_with?("/") && !path.match?(/[?#\s]|\/\//)
+      res = t["response"]
+      raise Error, "#{at}.response.fields: a mapping" unless res.is_a?(Hash) && res["fields"].is_a?(Hash)
+      Tool.new(name:, description: t["description"].to_s, parameters: params, method:, path:, json: req["json"],
+               query: req["query"], items: res["items"], fields: res["fields"])
+    end
+  end
+end

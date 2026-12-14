@@ -50,7 +50,7 @@ module Mio
       # Writes a proposal (replacing an earlier proposal of the same name)
       # and returns its Mindset; raises ArgumentError when it would not pass.
       def propose(name:, description:, prompt:, toolsets: nil, llm: nil, max_tool_steps: nil, timeout_seconds: nil, proposed_by: nil)
-        meta = { "description" => description.to_s.gsub(/\s+/, " ").strip, "toolsets" => toolsets || [WEB.name],
+        meta = { "description" => description.to_s.gsub(/\s+/, " ").strip, "toolsets" => toolsets || @definable.keys,
                  "llm" => llm, "max_tool_steps" => max_tool_steps, "timeout_seconds" => timeout_seconds,
                  "proposed_by" => proposed_by, "proposed_at" => @clock.call.iso8601 }.compact
         prompt = prompt.to_s.strip

@@ -110,23 +110,25 @@ module Mio
     CREDENTIALS = Toolset.new(name: "credentials", tools: %w[request_credential],
                               egress: :none, private_input: false, untrusted_output: false, effect: :write)
     # --- outside ---
-    WEB = Toolset.new(name: "web", tools: %w[web_search web_fetch],
-                      egress: :external, private_input: false, untrusted_output: true, effect: :read,
-                      credentials: [TavilySearch::CREDENTIAL.name])
+    # Web search: an HTTP toolset (toolsets/tavily.yml); its traits come from there.
+    SEARCH = WebSearch::TOOLSET.toolset
+    # Reads a page in a throwaway container (Fetcher).
+    FETCH = Toolset.new(name: "fetch", tools: %w[web_fetch],
+                        egress: :external, private_input: false, untrusted_output: true, effect: :read)
 
     # Chat, heartbeat and reminder jobs: one tool list for all (prompt cache).
     CHAT = Mindset.new(name: "chat", toolsets: [RECORDS, SESSION, SCHEDULES, TASKS, MINDSETS, CREDENTIALS])
     # A report job reads a research result (Tasks::UNTRUSTED_JOBS).
     REPORT = Mindset.new(name: "report", toolsets: CHAT.toolsets, untrusted_input: true)
     # The outside (Research). Its prompt takes chars: (the note's length).
-    RESEARCH = Mindset.new(name: "research", prompt: Research::SYSTEM, toolsets: [WEB])
+    RESEARCH = Mindset.new(name: "research", prompt: Research::SYSTEM, toolsets: [SEARCH, FETCH])
 
     BUILT_IN = [CHAT, REPORT, RESEARCH].freeze
     # Every credential a built-in toolset may use.
-    SLOTS = [TavilySearch::CREDENTIAL].freeze
+    SLOTS = [WebSearch::TOOLSET.slot].freeze
     # What a defined Mindset (Store) may be made of. For now it runs only
     # outside, as a task: toolsets without family data.
-    DEFINABLE = [WEB].to_h { [_1.name, _1] }.freeze
+    DEFINABLE = [SEARCH, FETCH].to_h { [_1.name, _1] }.freeze
 
     def self.for_job(kind) = Tasks.untrusted_job?(kind) ? REPORT : CHAT
   end

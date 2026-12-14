@@ -49,7 +49,7 @@ class CredentialsTest < Minitest::Test
     assert_raises(ArgumentError) { C::Slot.new(name: "x", toolset: "t", purpose: "p", origin: "https://api.example/path") }
     assert_raises(ArgumentError) { C::Slot.new(name: "x", toolset: "t", purpose: "p", origin: "https://a.example", header: "X\r\nY") }
     assert_raises(ArgumentError) { C::Slot.new(name: "x", toolset: "t", purpose: "p", origin: "https://a.example", use: "env") }
-    assert_equal ["tavily"], Mio::Mindsets::WEB.credentials
+    assert_equal ["tavily"], Mio::Mindsets::SEARCH.credentials
   end
 
   def test_the_cipher_binds_the_value_to_its_use
@@ -129,22 +129,23 @@ class CredentialsTest < Minitest::Test
     set_key
     http = C::HTTP.new(@store, toolset: "web")
     hosts, sent = with_http("{\"ok\":true}") do
-      code, body = http.post_json("https://api.tavily.com/search", { "query" => "q" }, credential: "tavily", tool: "web_search")
+      code, body = http.request("POST", "https://api.tavily.com/search", json: { "query" => "q" }, credential: "tavily", tool: "web_search")
       assert_equal [200, "{\"ok\":true}"], [code, body]
     end
     assert_equal [["api.tavily.com", 443]], hosts
     assert_equal "Bearer #{KEY}", sent.first["Authorization"]
     refute_includes sent.first.body, KEY
     hosts, = with_http do
-      assert_raises(C::Error) { http.post_json("https://evil.example/", {}, credential: "tavily", tool: "web_search") }
+      assert_raises(C::Error) { http.request("POST", "https://evil.example/", json: {}, credential: "tavily", tool: "web_search") }
     end
     assert_empty hosts
   end
 
   def test_tavily_uses_the_credential_when_set
     store = C::Store.new(db: @db, cipher: C::Cipher.new("k" * 32), slots: Mio::Mindsets::SLOTS)
-    search = Mio::TavilySearch.new(api_key: nil, max_results: 3, snippet_chars: 100, credentials: store)
-    assert_raises(RuntimeError) { search.search("q") } # neither the credential nor the old variable
+    client = Mio::HTTPToolset::Client.new(Mio::WebSearch::TOOLSET, credentials: store, settings: { max_results: 3, snippet_chars: 100 })
+    search = Mio::WebSearch.new(client)
+    assert_raises(Mio::HTTPToolset::Error) { search.search("q") } # neither the credential nor the old variable
     store.request("tavily")
     store.set("tavily", KEY, by: "Emma")
     _, sent = with_http(JSON.generate(results: [{ title: "T", url: "https://a.example/", content: "c" }])) do

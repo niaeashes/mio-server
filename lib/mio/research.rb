@@ -14,19 +14,9 @@ module Mio
   # The result is a research note in Markdown; the ResearchWorker keeps it
   # as a file, not this class.
   class Research
+    # web_search is the search toolset's (toolsets/tavily.yml); web_fetch is ours.
     TOOLS = [
-      {
-        type: "function",
-        function: {
-          name: "web_search",
-          description: "Searches the Web and returns a list of titles, URLs and summaries.",
-          parameters: {
-            type: "object",
-            properties: { query: { type: "string", description: "Search terms" } },
-            required: ["query"],
-          },
-        },
-      },
+      *WebSearch::TOOLSET.definitions,
       {
         type: "function",
         function: {
