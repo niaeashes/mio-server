@@ -1,3 +1,5 @@
+require "yaml"
+
 module Mio
   # What a job may use, and how its tools are narrowed while it runs.
   #
@@ -111,24 +113,44 @@ module Mio
                               egress: :none, private_input: false, untrusted_output: false, effect: :write)
     # --- outside ---
     # Web search: an HTTP toolset (toolsets/tavily.yml); its traits come from there.
-    SEARCH = WebSearch::TOOLSET.toolset
+    SEARCH = HTTPToolset::TAVILY.toolset
     # Reads a page in a throwaway container (Fetcher).
     FETCH = Toolset.new(name: "fetch", tools: %w[web_fetch],
                         egress: :external, private_input: false, untrusted_output: true, effect: :read)
+
+    # What a Mindset file may be made of. For now one runs only outside, as
+    # a task: toolsets without family data.
+    DEFINABLE = [SEARCH, FETCH].to_h { [_1.name, _1] }.freeze
+
+    # Mindset files shipped with the server (mindsets/*.md): the same form
+    # as the family's (Store), active without approval.
+    DIR = File.expand_path("../../mindsets", __dir__)
+
+    # [meta, prompt] of a Mindset file: YAML front matter, then the prompt.
+    def self.read_file(path)
+      text = File.read(path, encoding: "UTF-8").scrub.delete_prefix("﻿")
+      m = text.match(/\A---\r?\n(.*?)^---[ \t]*\r?\n?/m)
+      meta = m && (YAML.safe_load(m[1], permitted_classes: [], aliases: false) rescue nil)
+      return [{}, text.strip] unless meta.is_a?(Hash)
+      [meta.transform_keys(&:to_s), m.post_match.strip]
+    end
+
+    def self.shipped(name)
+      meta, prompt = read_file(File.join(DIR, "#{name}.md"))
+      Mindset.new(name:, prompt:, description: meta["description"], toolsets: Array(meta["toolsets"]).map { DEFINABLE.fetch(_1) },
+                  llm: meta["llm"], max_tool_steps: meta["max_tool_steps"], timeout_seconds: meta["timeout_seconds"])
+    end
 
     # Chat, heartbeat and reminder jobs: one tool list for all (prompt cache).
     CHAT = Mindset.new(name: "chat", toolsets: [RECORDS, SESSION, SCHEDULES, TASKS, MINDSETS, CREDENTIALS])
     # A report job reads a research result (Tasks::UNTRUSTED_JOBS).
     REPORT = Mindset.new(name: "report", toolsets: CHAT.toolsets, untrusted_input: true)
-    # The outside (Research). Its prompt takes chars: (the note's length).
-    RESEARCH = Mindset.new(name: "research", prompt: Research::SYSTEM, toolsets: [SEARCH, FETCH])
+    # An outside task's Mindset unless it names another (mindsets/research.md).
+    RESEARCH = shipped("research")
 
     BUILT_IN = [CHAT, REPORT, RESEARCH].freeze
     # Every credential a built-in toolset may use.
-    SLOTS = [WebSearch::TOOLSET.slot].freeze
-    # What a defined Mindset (Store) may be made of. For now it runs only
-    # outside, as a task: toolsets without family data.
-    DEFINABLE = [SEARCH, FETCH].to_h { [_1.name, _1] }.freeze
+    SLOTS = [HTTPToolset::TAVILY.slot].freeze
 
     def self.for_job(kind) = Tasks.untrusted_job?(kind) ? REPORT : CHAT
   end

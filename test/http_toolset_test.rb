@@ -28,7 +28,7 @@ class HTTPToolsetTest < Minitest::Test
     Net::HTTP.define_singleton_method(:start, original)
   end
 
-  def tavily(**kw) = H::Client.new(Mio::WebSearch::TOOLSET, settings: { max_results: 3, snippet_chars: 10 }, **kw)
+  def tavily(**kw) = H::Client.new(H::TAVILY, settings: { max_results: 3, snippet_chars: 10 }, **kw)
 
   RESULTS = JSON.generate(results: [{ title: " Weather\n today ", url: "https://w.example/", content: "Sunny   all day long, they say", score: 0.9 },
                                     "not an item"])
@@ -38,12 +38,12 @@ class HTTPToolsetTest < Minitest::Test
     before = { type: "function", function: { name: "web_search", description: "Searches the Web and returns a list of titles, URLs and summaries.",
                                              parameters: { type: "object", properties: { query: { type: "string", description: "Search terms" } },
                                                            required: ["query"] } } }
-    assert_equal JSON.generate([before]), JSON.generate(Mio::WebSearch::TOOLSET.definitions)
+    assert_equal JSON.generate([before]), JSON.generate(H::TAVILY.definitions)
     assert_equal "web_search", Mio::Research::TOOLS.first.dig(:function, :name)
-    t = Mio::WebSearch::TOOLSET.toolset
+    t = H::TAVILY.toolset
     assert_equal ["tavily", %w[web_search], :external, false, true, :read, ["tavily"]],
                  [t.name, t.tools, t.egress, t.private_input, t.untrusted_output, t.effect, t.credentials]
-    slot = Mio::WebSearch::TOOLSET.slot
+    slot = H::TAVILY.slot
     assert_equal ["tavily", "tavily", "https://api.tavily.com", "Authorization", "Bearer"],
                  [slot.name, slot.toolset, slot.origin, slot.header, slot.scheme]
   end
@@ -126,6 +126,28 @@ class HTTPToolsetTest < Minitest::Test
       assert_raises(H::Error, k) { H.new(definition("tools" => [t])) }
     end
     assert_raises(H::Error) { H.new(definition("tools" => [tool, tool])) } # the same name twice
+  end
+
+  # What a job may open next comes from fields the file marks as url, not
+  # from any URL that happens to be in a reply.
+  def test_only_fields_of_kind_url_open_the_way_to_web_fetch
+    tool = definition["tools"].first.merge("response" => { "fields" => { "name" => { "from" => "name", "kind" => "title" },
+                                                                          "page" => { "from" => "page", "kind" => "url" },
+                                                                          "note" => "note" } })
+    d = H.new(definition("tools" => [tool]))
+    client = Struct.new(:definition) do
+      def call(*) = [{ "name" => "Tokyo", "page" => "https://open.example/a", "note" => "see https://other.example/b" }]
+    end.new(d)
+    mindset = Mio::Mindsets::Mindset.new(name: "m", toolsets: [d.toolset, Mio::Mindsets::FETCH])
+    fetcher = FakeFetcher.new
+    r = Mio::Research.new(llm: nil, http: { "weather" => client }, fetcher: fetcher, max_tool_steps: 3, report_chars: 600, mindset: mindset)
+    state = { "allowed" => [], "fetched" => [], "titles" => {} }
+    assert_equal "1. Tokyo\n   https://open.example/a\n   see https://other.example/b", r.call_tool("forecast", {}, state)
+    assert_equal ["https://open.example/a"], state["allowed"]
+    assert_equal "Tokyo", state["titles"]["https://open.example/a"]
+    assert_includes r.call_tool("web_fetch", { "url" => "https://other.example/b" }, state), "cannot be fetched"
+    assert_includes r.call_tool("web_fetch", { "url" => "https://open.example/a" }, state), "This is the body."
+    assert_equal ["https://open.example/a"], fetcher.urls
   end
 
   def test_private_input_and_effect_are_the_files

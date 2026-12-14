@@ -32,6 +32,6 @@ tools:
     response:
       items: results
       fields:
-        title: title
-        url: url
+        title: { from: title, kind: title }
+        url: { from: url, kind: url }
         content: { from: content, max_chars: "{{settings.snippet_chars}}" }

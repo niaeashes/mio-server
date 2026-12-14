@@ -116,11 +116,7 @@ module Mio
       def parse(state, name)
         p = path(state, name) or return nil
         return nil if File.symlink?(p) || !File.file?(p)
-        text = File.read(p, encoding: "UTF-8").scrub.delete_prefix("﻿")
-        m = text.match(/\A---\r?\n(.*?)^---[ \t]*\r?\n?/m)
-        meta = m && (YAML.safe_load(m[1], permitted_classes: [], aliases: false) rescue nil)
-        return [{}, text.strip] unless meta.is_a?(Hash)
-        [meta.transform_keys(&:to_s), m.post_match.strip]
+        Mindsets.read_file(p)
       end
 
       def entry(state, name)

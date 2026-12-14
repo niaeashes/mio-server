@@ -34,9 +34,11 @@ module TestHelpers
     end
   end
 
+  # Stands in for the tavily toolset's client (HTTPToolset::Client).
   class FakeSearch
     def initialize(results) = @results = results
-    def search(_query) = @results
+    def definition = Mio::HTTPToolset::TAVILY
+    def call(_tool, _args) = @results.map { _1.transform_keys(&:to_s) }
   end
 
   class FakeFetcher

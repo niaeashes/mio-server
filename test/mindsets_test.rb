@@ -16,7 +16,8 @@ class MindsetsTest < Minitest::Test
     assert_equal Mio::Tools::DEFINITIONS, M::CHAT.definitions
     assert_equal %w[status read_history search_history], names(M::REPORT.definitions)
     assert_equal Mio::Research::TOOLS, M::RESEARCH.definitions
-    assert_equal Mio::Research::SYSTEM, M::RESEARCH.prompt
+    assert_equal Mio::Mindsets.read_file(File.join(Mio::Mindsets::DIR, "research.md")).last, M::RESEARCH.prompt
+    assert_equal %w[tavily fetch], M::RESEARCH.toolsets.map(&:name)
     assert_same M::REPORT, M.for_job("report")
     %w[chat heartbeat reminder].each { assert_same M::CHAT, M.for_job(_1) }
   end

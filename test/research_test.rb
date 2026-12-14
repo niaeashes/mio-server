@@ -29,7 +29,7 @@ class ResearchTest < Minitest::Test
                                                reminders: Mio::Reminders.new(db: @db))
 
   def research(llm, search: FakeSearch.new([]), fetcher: FakeFetcher.new, report_chars: 600, mindset: Mio::Mindsets::RESEARCH)
-    Mio::Research.new(llm: llm, search: search, fetcher: fetcher, max_tool_steps: 3, report_chars: report_chars, mindset: mindset)
+    Mio::Research.new(llm: llm, http: { "tavily" => search }, fetcher: fetcher, max_tool_steps: 3, report_chars: report_chars, mindset: mindset)
   end
 
   def documents = @documents ||= Mio::Documents.new(File.join(@dir, "documents"))
