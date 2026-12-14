@@ -20,10 +20,11 @@ module Mio
                   "research" => "research" }.freeze
     JOB_STATUS = { "queued" => "queued", "running" => "running", "done" => "done", "failed" => "failed" }.freeze
 
-    # mindsets: a Mindsets::Store.
-    def initialize(db:, documents: nil, reminders: nil, heartbeat_items: nil, mindsets: nil, clock: -> { Time.now })
+    # mindsets: a Mindsets::Store. credentials: a Credentials::Store.
+    def initialize(db:, documents: nil, reminders: nil, heartbeat_items: nil, mindsets: nil, credentials: nil, clock: -> { Time.now })
       @db = db
       @mindsets = mindsets
+      @credentials = credentials
       @documents = documents
       @reminders = reminders
       @heartbeat_items = heartbeat_items
@@ -31,7 +32,7 @@ module Mio
     end
 
     def text
-      out = [jobs, tasks, documents, reminders, heartbeat, mindsets].compact.join("\n\n")
+      out = [jobs, tasks, documents, reminders, heartbeat, mindsets, credentials].compact.join("\n\n")
       out.length > MAX_CHARS ? "#{out[0, MAX_CHARS - CUT.length]}#{CUT}" : out
     end
 
@@ -153,6 +154,19 @@ module Mio
         "- #{m["name"]} (#{state}): #{self.class.cut(m["description"], QUESTION_CHARS)}"
       end
       "# Mindsets (an active one can be given as create_task's mindset)\n#{lines.join("\n")}"
+    end
+
+    CREDENTIAL_WORDS = { "none" => "not set", "requested" => "asked for; waiting for a family member to enter it",
+                         "set" => "set", "expired" => "expired", "revoked" => "revoked" }.freeze
+
+    # Never a value: what each is for, and how it stands.
+    def credentials
+      return nil unless @credentials
+      lines = @credentials.list.map do |c|
+        "- #{c["name"]} (#{c["purpose"]}; used by #{c["toolset"]}, sent only to #{c["origin"]}): " \
+          "#{CREDENTIAL_WORDS.fetch(c["status"], c["status"])}"
+      end
+      "# Credentials (ask for one with request_credential)\n#{lines.join("\n")}"
     end
   end
 end

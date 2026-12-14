@@ -12,13 +12,14 @@ module Mio
       CREATE TABLE IF NOT EXISTS messages (
         id         INTEGER PRIMARY KEY AUTOINCREMENT,
         role       TEXT NOT NULL,             -- user / assistant
-        kind       TEXT NOT NULL DEFAULT 'chat', -- chat / ack / error / research ("Researching: …") / document_link ("Document: …")
+        kind       TEXT NOT NULL DEFAULT 'chat', -- chat / ack / error / research ("Researching: …") / document_link ("Document: …") / credential_request (a form in the app) / credential_note (set / revoked)
         speaker    TEXT,                      -- who sent it (user messages): "user:<id>" (passkey sign-in); a login name from the proxy in messages from before sign-in was required
         speaker_name TEXT,
         user_id    INTEGER,                   -- users.id of the sender (passkey sign-in, or linked by bin/mio-user)
         content    TEXT NOT NULL,
         reply_to   INTEGER,                   -- assistant messages: the user message answered
         document   TEXT,                      -- document_link: the document's file name
+        credential TEXT,                      -- credential_request / credential_note: the credential's name
         actions    TEXT,                      -- assistant chat: JSON [{id, name, arguments, result}], what its job changed
         created_at TEXT NOT NULL
       );
@@ -154,6 +155,34 @@ module Mio
         used_by    INTEGER,                   -- users.id of who registered with it
         used_at    TEXT
       );
+      -- Secrets toolsets use (see Credentials). spec: JSON of how it is used
+      -- and where it may go, fixed by the slot; secret: the value, encrypted
+      -- and bound to name and spec. Nothing returns secret.
+      CREATE TABLE IF NOT EXISTS credentials (
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        name         TEXT NOT NULL UNIQUE,
+        spec         TEXT NOT NULL,
+        purpose      TEXT,
+        status       TEXT NOT NULL,           -- requested / set / revoked
+        secret       TEXT,
+        requested_by TEXT,
+        requested_at TEXT NOT NULL,
+        set_by       TEXT,
+        set_at       TEXT,
+        expires_at   TEXT,
+        revoked_at   TEXT,
+        last_used_at TEXT
+      );
+      -- Every use of a credential: by which toolset's tool, to where, in which job.
+      CREATE TABLE IF NOT EXISTS credential_uses (
+        id       INTEGER PRIMARY KEY AUTOINCREMENT,
+        name     TEXT NOT NULL,
+        toolset  TEXT NOT NULL,
+        tool     TEXT NOT NULL,
+        origin   TEXT NOT NULL,
+        job_id   INTEGER,
+        at       TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS meta (
         key   TEXT PRIMARY KEY,
         value TEXT
@@ -192,6 +221,8 @@ module Mio
       add_column("messages", "user_id", "INTEGER")
       # ... and before signed-in devices had names.
       add_column("auth_tokens", "device", "TEXT")
+      # ... and before chat could ask for credentials.
+      add_column("messages", "credential", "TEXT")
       migrate_research_cards(logger)
       # allowed_urls, if an old database has it, is no longer read: a task's
       # URLs are looked up in the messages it answers (url_source).
@@ -206,12 +237,12 @@ module Mio
 
     # actions: what the job behind an assistant reply changed (Agent#actions).
     def add_message(role:, content:, kind: "chat", speaker: nil, speaker_name: nil, user_id: nil, reply_to: nil, document: nil,
-                    actions: nil)
+                    actions: nil, credential: nil)
       actions = actions && !actions.empty? ? JSON.generate(actions) : nil
       sync do
-        @db.execute(<<~SQL, [role, kind, speaker, speaker_name, user_id, content, reply_to, document, actions, now])
-          INSERT INTO messages (role, kind, speaker, speaker_name, user_id, content, reply_to, document, actions, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        @db.execute(<<~SQL, [role, kind, speaker, speaker_name, user_id, content, reply_to, document, actions, credential, now])
+          INSERT INTO messages (role, kind, speaker, speaker_name, user_id, content, reply_to, document, actions, credential, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         SQL
         row(@db.execute("SELECT * FROM messages WHERE id = ?", [@db.last_insert_row_id]).first)
       end
@@ -644,6 +675,52 @@ module Mio
 
     # A job's task: payloads from before tasks name it card_id.
     def self.task_id(payload) = payload.is_a?(Hash) ? payload["task_id"] || payload["card_id"] : nil
+
+    # --- credentials (see Credentials) ------------------------------------
+
+    def credential(name) = sync { row(@db.execute("SELECT * FROM credentials WHERE name = ?", [name]).first) }
+
+    def credentials = sync { @db.execute("SELECT * FROM credentials ORDER BY id").map { row(_1) } }
+
+    # A slot waiting for a value; asking again starts it over (no value).
+    def request_credential(name:, spec:, purpose:, requested_by: nil)
+      sync do
+        @db.execute(<<~SQL, [name, JSON.generate(spec), purpose, requested_by, now])
+          INSERT INTO credentials (name, spec, purpose, status, requested_by, requested_at) VALUES (?, ?, ?, 'requested', ?, ?)
+          ON CONFLICT(name) DO UPDATE SET spec = excluded.spec, purpose = excluded.purpose, status = 'requested',
+            requested_by = excluded.requested_by, requested_at = excluded.requested_at, secret = NULL, set_by = NULL,
+            set_at = NULL, expires_at = NULL, revoked_at = NULL
+        SQL
+        row(@db.execute("SELECT * FROM credentials WHERE name = ?", [name]).first)
+      end
+    end
+
+    def set_credential(name, secret:, set_by:, expires_at: nil)
+      sync do
+        @db.execute("UPDATE credentials SET status = 'set', secret = ?, set_by = ?, set_at = ?, expires_at = ? WHERE name = ?",
+                    [secret, set_by, now, expires_at, name])
+      end
+    end
+
+    # Erases the value; false when there is nothing to revoke.
+    def revoke_credential(name)
+      sync do
+        @db.execute("UPDATE credentials SET status = 'revoked', secret = NULL, revoked_at = ? WHERE name = ? AND status != 'revoked'",
+                    [now, name])
+        @db.changes == 1
+      end
+    end
+
+    def add_credential_use(name:, toolset:, tool:, origin:, job_id: nil)
+      sync do
+        t = now
+        @db.execute("INSERT INTO credential_uses (name, toolset, tool, origin, job_id, at) VALUES (?, ?, ?, ?, ?, ?)",
+                    [name, toolset, tool, origin, job_id, t])
+        @db.execute("UPDATE credentials SET last_used_at = ? WHERE name = ?", [t, name])
+      end
+    end
+
+    def credential_uses(name) = sync { @db.execute("SELECT * FROM credential_uses WHERE name = ? ORDER BY id", [name]).map { row(_1) } }
 
     # Who has spoken here, and the users: their names never leave the
     # house. ("user:<id>" speakers are not names.)

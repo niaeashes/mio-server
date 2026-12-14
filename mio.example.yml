@@ -43,6 +43,9 @@ documents:
 mindsets:
   dir: data/mindsets             # proposed/ (written by Mio) and active/ (approved in the app, or put there by hand)
 
+credentials:                     # API keys the family enters in the app (asked for in the chat)
+  key_file: data/credentials.key # encrypts them in the DB; made (mode 600) when missing. MIO_CREDENTIALS_KEY (base64 of 32 bytes) wins
+
 search:
   api: tavily                    # search service; only tavily for now
   api_key_env: TAVILY_API_KEY

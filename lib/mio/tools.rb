@@ -139,6 +139,24 @@ module Mio
           },
         },
       },
+      {
+        type: "function",
+        function: {
+          name: "request_credential",
+          description: "Asks the family to enter a credential (an API key or the like) that a tool needs. A form appears in the chat; " \
+                       "the value goes from the app straight to the server, only ever to the place it is for, and you never see it. " \
+                       "Use it when the user asks, or when status shows a credential that is needed but not set. " \
+                       "Never ask the user to write a key or password in the chat.",
+          parameters: {
+            type: "object",
+            properties: {
+              # The same names as Mindsets::SLOTS (loaded after this file).
+              name: { type: "string", enum: [TavilySearch::CREDENTIAL.name], description: "Which credential (status lists them)" },
+            },
+            required: %w[name],
+          },
+        },
+      },
     ].freeze
 
     STATUS = {
@@ -146,6 +164,7 @@ module Mio
       "edit_heartbeat" => "Updating the heartbeat", "edit_reminders" => "Updating reminders",
       "create_task" => "Requesting research", "status" => "Checking the records",
       "join_previous_session" => "Recalling earlier conversation", "propose_mindset" => "Writing a proposal",
+      "request_credential" => "Asking for a key",
     }.freeze
 
     # Names from before; replies in the history still show them.
@@ -170,10 +189,14 @@ module Mio
     # documents: a Documents, for status.
     # sessions: a Sessions, for join_previous_session.
     # mindsets: a Mindsets::Store, for propose_mindset, create_task and status.
+    # credentials: a Credentials::Store, for request_credential and status;
+    # hub: where the form in the chat is published.
     def initialize(db:, assistant_name: nil, history_max_chars: 3000, heartbeat_items: nil, reminders: nil, task_desk: nil,
-                   documents: nil, sessions: nil, mindsets: nil)
+                   documents: nil, sessions: nil, mindsets: nil, credentials: nil, hub: nil)
       @db = db
       @mindsets = mindsets
+      @credentials = credentials
+      @hub = hub
       @sessions = sessions
       @heartbeat_items = heartbeat_items
       @reminders = reminders
@@ -214,13 +237,15 @@ module Mio
       when "status" then status
       when "join_previous_session" then join_previous_session(context)
       when "propose_mindset" then propose_mindset(args, context)
+      when "request_credential" then request_credential(args["name"].to_s.strip, context)
       end
     rescue JSON::ParserError
       "Error: the arguments cannot be read as JSON"
     end
 
     def status
-      Status.new(db: @db, documents: @documents, reminders: @reminders, heartbeat_items: @heartbeat_items, mindsets: @mindsets).text
+      Status.new(db: @db, documents: @documents, reminders: @reminders, heartbeat_items: @heartbeat_items, mindsets: @mindsets,
+                 credentials: @credentials).text
     end
 
     def read_history(before_id, n, before: nil)
@@ -370,6 +395,25 @@ module Mio
         "It cannot be used until a family member approves it in the app. Tell the user so."
     rescue ArgumentError => e
       "Error: #{e.message}"
+    end
+
+    # Only from a family message, like edit_heartbeat: a tainted job never
+    # gets it, so nothing from outside can make Mio ask for a key. What is
+    # asked for, and where its value may go, is the slot's (Credentials).
+    def request_credential(name, context = {})
+      return "Error: credentials are not available" unless @credentials
+      if context[:heartbeat] || context[:reminder] || (context[:kind] || "chat") != "chat"
+        return "Error: a credential can be asked for only when replying to the user"
+      end
+      slot = @credentials.slot(name) or return "Error: there is no credential named #{name} (see status)"
+      return "#{name} is already set. To replace it, a family member enters a new value in the app." if @credentials.usable?(name)
+      @credentials.request(name, requested_by: context[:speaker].to_s.empty? ? nil : context[:speaker])
+      msg = @db.add_message(role: "assistant", kind: "credential_request", credential: name, reply_to: context[:message_id],
+                            content: "Credential needed: #{slot.purpose}. Enter it in this form in the app (not in the chat); " \
+                                     "it is sent only to #{slot.origin}.")
+      @hub&.publish("message", msg)
+      "Put a form for #{name} in the chat. Its value is sent only to #{slot.origin}, and you will never see it. " \
+        "Tell the user to enter it in the form, not in the chat."
     end
 
     private

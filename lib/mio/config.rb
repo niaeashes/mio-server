@@ -74,7 +74,7 @@ module Mio
 
     def initialize(values = {}, logger: nil, env: ENV)
       values = normalize_map(values, "")
-      reject_unknown(values, %w[llms agent research documents mindsets search fetch heartbeat logs auth db persona time_zone], "")
+      reject_unknown(values, %w[llms agent research documents mindsets credentials search fetch heartbeat logs auth db persona time_zone], "")
       # Without llms: the Ollama on this machine, which may see everything.
       llms = normalize_map(values.fetch("llms", { "local" => { "data" => "private" } }), "llms")
       raise Error, "llms: at least one inference endpoint is required" if llms.empty?
@@ -156,6 +156,10 @@ module Mio
       @mindsets["dir"] = string(@mindsets, "dir", "mindsets.dir").to_s
       raise Error, "mindsets.dir: is required" if @mindsets["dir"].empty?
 
+      @credentials = section(values, "credentials", { "key_file" => "data/credentials.key" })
+      @credentials["key_file"] = string(@credentials, "key_file", "credentials.key_file").to_s
+      raise Error, "credentials.key_file: is required" if @credentials["key_file"].empty?
+
       @search = section(values, "search", { "api" => "tavily", "api_key_env" => "TAVILY_API_KEY", "max_results" => 5,
                                           "snippet_chars" => 300 })
       search_api = string(@search, "api", "search.api")
@@ -212,6 +216,8 @@ module Mio
     def documents_dir = project_path(@documents["dir"])
     # Defined Mindsets, in proposed/ and active/ (Mindsets::Store).
     def mindsets_dir = project_path(@mindsets["dir"])
+    # The key credentials are encrypted with, unless MIO_CREDENTIALS_KEY is set (Credentials).
+    def credentials_key_path = project_path(@credentials["key_file"])
     # Where research notes were before documents (moved once at startup).
     def old_reports_dir = project_path("data/reports")
     # Words that must never leave the house (Privacy::Rules).

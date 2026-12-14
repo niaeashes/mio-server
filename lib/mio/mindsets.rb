@@ -10,6 +10,7 @@ module Mio
   #   untrusted_output: returns what came from outside
   #   effect:           :read / :write (changes something of ours) /
   #                     :world (acts on the world outside)
+  #   credentials:      the names of the Credentials::Slot it uses
   # create_task has no egress of its own: the task is the one way across,
   # cleansed by the TaskDesk (Tasks), and the outside sees only its card.
   #
@@ -25,11 +26,11 @@ module Mio
     EGRESS = %i[none trusted external].freeze
     EFFECTS = %i[read write world].freeze
 
-    Toolset = Data.define(:name, :tools, :egress, :private_input, :untrusted_output, :effect) do
-      def initialize(name:, tools:, egress:, private_input:, untrusted_output:, effect:)
+    Toolset = Data.define(:name, :tools, :egress, :private_input, :untrusted_output, :effect, :credentials) do
+      def initialize(name:, tools:, egress:, private_input:, untrusted_output:, effect:, credentials: [])
         raise ArgumentError, "egress: #{egress}" unless EGRESS.include?(egress)
         raise ArgumentError, "effect: #{effect}" unless EFFECTS.include?(effect)
-        super(name:, tools: tools.freeze, egress:, private_input:, untrusted_output:, effect:)
+        super(name:, tools: tools.freeze, egress:, private_input:, untrusted_output:, effect:, credentials: credentials.freeze)
       end
 
       # Usable after taint, in a mindset with (or without) private input.
@@ -105,18 +106,24 @@ module Mio
     # Writes a proposal only; a family member makes it active (Store).
     MINDSETS = Toolset.new(name: "mindsets", tools: %w[propose_mindset],
                            egress: :none, private_input: false, untrusted_output: false, effect: :write)
+    # Puts a form in the chat; the family enters the value in the app.
+    CREDENTIALS = Toolset.new(name: "credentials", tools: %w[request_credential],
+                              egress: :none, private_input: false, untrusted_output: false, effect: :write)
     # --- outside ---
     WEB = Toolset.new(name: "web", tools: %w[web_search web_fetch],
-                      egress: :external, private_input: false, untrusted_output: true, effect: :read)
+                      egress: :external, private_input: false, untrusted_output: true, effect: :read,
+                      credentials: [TavilySearch::CREDENTIAL.name])
 
     # Chat, heartbeat and reminder jobs: one tool list for all (prompt cache).
-    CHAT = Mindset.new(name: "chat", toolsets: [RECORDS, SESSION, SCHEDULES, TASKS, MINDSETS])
+    CHAT = Mindset.new(name: "chat", toolsets: [RECORDS, SESSION, SCHEDULES, TASKS, MINDSETS, CREDENTIALS])
     # A report job reads a research result (Tasks::UNTRUSTED_JOBS).
     REPORT = Mindset.new(name: "report", toolsets: CHAT.toolsets, untrusted_input: true)
     # The outside (Research). Its prompt takes chars: (the note's length).
     RESEARCH = Mindset.new(name: "research", prompt: Research::SYSTEM, toolsets: [WEB])
 
     BUILT_IN = [CHAT, REPORT, RESEARCH].freeze
+    # Every credential a built-in toolset may use.
+    SLOTS = [TavilySearch::CREDENTIAL].freeze
     # What a defined Mindset (Store) may be made of. For now it runs only
     # outside, as a task: toolsets without family data.
     DEFINABLE = [WEB].to_h { [_1.name, _1] }.freeze

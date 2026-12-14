@@ -15,7 +15,7 @@ module Mio
     # rely on; fields, events and paths stay as they are once released, so
     # older apps keep working. MIN_APP_API goes up only when that cannot be
     # kept: apps below it are told to update.
-    API_VERSION = 2 # 2: /api/mindsets
+    API_VERSION = 3 # 2: /api/mindsets; 3: /api/credentials, credential_request / credential_note messages
     MIN_APP_API = 1
 
     MAX_MESSAGE_CHARS = 4000
@@ -45,11 +45,13 @@ module Mio
     # sessions: a Sessions (for /api/logs). clock: now, for the usage's month.
     # usage_links: [{"llm", "url"}], each endpoint's own usage page
     # (llms.<name>.usage, checked to be http(s) by Config).
-    # auth: an Auth (required). mindsets: a Mindsets::Store.
+    # auth: an Auth (required). mindsets: a Mindsets::Store. credentials: a
+    # Credentials::Store.
     def initialize(db:, hub:, worker:, persona:, auth:, documents: nil, reminders: nil, heartbeat_items: nil, sessions: nil,
-                   clock: -> { Time.now }, usage_links: [], logger: nil, mindsets: nil)
+                   clock: -> { Time.now }, usage_links: [], logger: nil, mindsets: nil, credentials: nil)
       @db = db
       @mindsets = mindsets
+      @credentials = credentials
       @clock = clock
       @usage_links = usage_links
       @auth = auth
@@ -126,6 +128,21 @@ module Mio
         state, name = req.path_info.match(%r{\A/api/mindsets/([a-z]+)/([^/]+)\z}).captures
         if @mindsets&.remove(state, name)
           @logger&.info("mindset #{name} (#{state}) removed by user #{me[:user_id]}")
+          [204, {}, []]
+        else
+          json({ error: "not found" }, 404)
+        end
+      # Credentials: write only. A family member enters the value the chat
+      # asked for (a credential_request message is the form); nothing
+      # returns it.
+      in ["GET", "/api/credentials"] then no_store(json(credentials: @credentials ? @credentials.list : []))
+      in ["PUT", %r{\A/api/credentials/([a-z0-9-]+)\z}]
+        set_credential(req, credential_name(req), me)
+      in ["DELETE", %r{\A/api/credentials/([a-z0-9-]+)\z}]
+        name = credential_name(req)
+        if @credentials&.revoke(name)
+          @logger&.info("credential #{name} revoked by user #{me[:user_id]}")
+          credential_note(name, "#{name} was revoked by #{me[:name]}.")
           [204, {}, []]
         else
           json({ error: "not found" }, 404)
@@ -235,6 +252,28 @@ module Mio
       no_store(json(token: r["token"], me: { login: "user:#{user["id"]}", name: user["name"], user_id: user["id"] }))
     rescue Auth::Error => e
       no_store(json({ error: e.message }, 400))
+    end
+
+    # The path is binary; the DB compares names as text.
+    def credential_name(req) = req.path_info[%r{([a-z0-9-]+)\z}, 1].dup.force_encoding(Encoding::UTF_8)
+
+    # PUT {value, expires_at?}. The value is never logged nor echoed.
+    def set_credential(req, name, me)
+      return json({ error: "not found" }, 404) unless @credentials&.slot(name)
+      body = (JSON.parse(req.body.read) rescue nil)
+      return json({ error: "bad request" }, 400) unless body.is_a?(Hash)
+      @credentials.set(name, body["value"], by: me[:name], expires_at: body["expires_at"])
+      @logger&.info("credential #{name} set by user #{me[:user_id]}")
+      credential_note(name, "#{name} was set by #{me[:name]}.")
+      no_store(json(credential: @credentials.list.find { _1["name"] == name }))
+    rescue Credentials::Error => e
+      json({ error: e.message }, 422)
+    end
+
+    # For the family in the chat (not history for the model).
+    def credential_note(name, text)
+      msg = @db.add_message(role: "assistant", kind: "credential_note", credential: name, content: text)
+      @hub&.publish("message", msg)
     end
 
     # Checked again as it is moved; 422 with why, when it does not pass.
