@@ -146,7 +146,8 @@ module Mio
           description: "Proposes a toolset: an HTTP API (JSON) described as tools, so that a mindset can use it. " \
                        "It cannot be used until a family member approves it in the app. Use only when the user asks for it. " \
                        "The definition is YAML: name, description, origin (https://host), credential (header, scheme, purpose; only if the API needs a key), " \
-                       "traits (private_input: whether it touches the family's data; effect: read / write / world), and tools, each with name, description, " \
+                       "traits (private_input: whether it touches the family's data; effect: read / write / world; egress: internal only for a place that holds " \
+                       "the family's data already, such as their own mailbox, else leave it out), and tools, each with name, description, " \
                        "parameters (a JSON schema object), request (method, path, query or json, where \"{{args.<name>}}\" is an argument) and " \
                        "response (items: the path to the list, or to an object of same-length lists; fields: name => path, or {from, max_chars, kind: url / title}). " \
                        "Proposing the same name again replaces the proposal.",
@@ -457,6 +458,7 @@ module Mio
       t = d.toolset
       "Proposed toolset #{d.name} (#{d.origin}; tools: #{d.tools.keys.join(", ")}; " \
         "#{t.private_input ? "touches the family's data" : "no family data"}; effect: #{t.effect}" \
+        "#{"; the family's data may be sent there (egress internal)" if t.egress == :internal}" \
         "#{"; needs the credential #{d.slot.name}" if d.slot}). " \
         "It cannot be used until a family member approves it in the app; then a mindset can name it. Tell the user so."
     rescue HTTPToolset::Error => e

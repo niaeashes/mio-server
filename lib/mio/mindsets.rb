@@ -6,10 +6,14 @@ module Mio
   # A Toolset is a group of tools with traits that the code knows for sure
   # (the built-in ones are written here; nothing is taken from a tool's own
   # description):
-  #   egress:           :none / :trusted (only destinations the family
-  #                     approved) / :external
+  #   egress:           where what is given to it goes, as confidentiality:
+  #                     :none / :internal (a place the family's data may
+  #                     go, as their own mailbox holds their mail already)
+  #                     / :external (anywhere else)
   #   private_input:    touches the family's data
-  #   untrusted_output: returns what came from outside
+  #   untrusted_output: returns what came from outside (integrity: a
+  #                     mailbox is internal for egress, yet its mail was
+  #                     written by others)
   #   effect:           :read / :write (changes something of ours) /
   #                     :world (acts on the world outside)
   #   credentials:      the names of the Credentials::Slot it uses
@@ -23,9 +27,10 @@ module Mio
   # - Taint (while a job runs): once untrusted material is in the context
   #   (untrusted_input, or a tool with untrusted_output was called), only
   #   :read tools stay, and in a mindset with private input only those
-  #   without egress. A report job is the chat mindset started tainted.
+  #   without external egress. A report job is the chat mindset started
+  #   tainted.
   module Mindsets
-    EGRESS = %i[none trusted external].freeze
+    EGRESS = %i[none internal external].freeze
     EFFECTS = %i[read write world].freeze
 
     # definitions: what the model sees of its tools, for a toolset whose
@@ -39,7 +44,7 @@ module Mio
       end
 
       # Usable after taint, in a mindset with (or without) private input.
-      def usable_tainted?(private_input) = effect == :read && (!private_input || egress == :none)
+      def usable_tainted?(private_input) = effect == :read && (!private_input || egress != :external)
     end
 
     # prompt: the system prompt, or nil when the job builds its own (Agent:
