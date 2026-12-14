@@ -20,8 +20,10 @@ module Mio
                   "research" => "research" }.freeze
     JOB_STATUS = { "queued" => "queued", "running" => "running", "done" => "done", "failed" => "failed" }.freeze
 
-    def initialize(db:, documents: nil, reminders: nil, heartbeat_items: nil, clock: -> { Time.now })
+    # mindsets: a Mindsets::Store.
+    def initialize(db:, documents: nil, reminders: nil, heartbeat_items: nil, mindsets: nil, clock: -> { Time.now })
       @db = db
+      @mindsets = mindsets
       @documents = documents
       @reminders = reminders
       @heartbeat_items = heartbeat_items
@@ -29,7 +31,7 @@ module Mio
     end
 
     def text
-      out = [jobs, tasks, documents, reminders, heartbeat].join("\n\n")
+      out = [jobs, tasks, documents, reminders, heartbeat, mindsets].compact.join("\n\n")
       out.length > MAX_CHARS ? "#{out[0, MAX_CHARS - CUT.length]}#{CUT}" : out
     end
 
@@ -136,6 +138,21 @@ module Mio
       return "# Heartbeat checklist\n(empty; the heartbeat is stopped)" if items.empty?
       "# Heartbeat checklist (the numbers are for edit_heartbeat's remove)\n" +
         items.each_with_index.map { |t, i| "#{i + 1}. #{t}" }.join("\n")
+    end
+
+    # The defined ones (Mindsets::Store); nothing when there is no store.
+    def mindsets
+      return nil unless @mindsets
+      list = @mindsets.list
+      return "# Mindsets\n(none defined; plain research needs none)" if list.empty?
+      lines = list.map do |m|
+        state = if m["error"] then "cannot be used: #{self.class.cut(m["error"], ERROR_CHARS)}"
+                elsif m["state"] == "proposed" then "waiting for a family member's approval"
+                else "active"
+                end
+        "- #{m["name"]} (#{state}): #{self.class.cut(m["description"], QUESTION_CHARS)}"
+      end
+      "# Mindsets (an active one can be given as create_task's mindset)\n#{lines.join("\n")}"
     end
   end
 end

@@ -1,0 +1,177 @@
+require "yaml"
+require "fileutils"
+require "time"
+
+module Mio
+  module Mindsets
+    # Mindsets defined beside the built-in ones, as Markdown files (the
+    # original, like documents; read afresh every time):
+    #   proposed/<name>.md  written by propose_mindset; never used
+    #   active/<name>.md    approved by a family member in the app (or put
+    #                       there by hand)
+    # Front matter: description, toolsets, llm, max_tool_steps,
+    # timeout_seconds (and who proposed / approved it, when); the body is
+    # the prompt. A file that fails the checks is listed with its error and
+    # never used. Only the family moves a file to active/: Mio proposes.
+    #
+    # A defined Mindset runs outside, as a task (Research): its toolsets are
+    # those in DEFINABLE, and its prompt goes outside with it, so it is
+    # checked against the private terms like a task's content.
+    class Store
+      STATES = %w[proposed active].freeze
+      NAME = /\A[a-z][a-z0-9-]{1,39}\z/
+      RESERVED = (BUILT_IN.map(&:name) + %w[diagnostician]).freeze
+      MAX_DESCRIPTION_CHARS = 200
+      MAX_PROMPT_CHARS = 4000
+      MAX_TOOL_STEPS = 20
+      MAX_TIMEOUT_SECONDS = 3600
+      META_KEYS = %w[description toolsets llm max_tool_steps timeout_seconds proposed_by proposed_at approved_by approved_at].freeze
+
+      attr_reader :dir
+
+      # llms: the names in mio.yml's llms (a Mindset may name only those).
+      # rules: Privacy::Rules, for the private terms (nil: not checked).
+      def initialize(dir, llms:, rules: nil, clock: -> { Time.now })
+        @dir = dir
+        @llms = llms
+        @rules = rules
+        @clock = clock
+      end
+
+      def dir_for(state) = File.join(@dir, state)
+
+      # Writes a proposal (replacing an earlier proposal of the same name)
+      # and returns its Mindset; raises ArgumentError when it would not pass.
+      def propose(name:, description:, prompt:, toolsets: nil, llm: nil, max_tool_steps: nil, timeout_seconds: nil, proposed_by: nil)
+        meta = { "description" => description.to_s.gsub(/\s+/, " ").strip, "toolsets" => toolsets || DEFINABLE.keys,
+                 "llm" => llm, "max_tool_steps" => max_tool_steps, "timeout_seconds" => timeout_seconds,
+                 "proposed_by" => proposed_by, "proposed_at" => @clock.call.iso8601 }.compact
+        prompt = prompt.to_s.strip
+        mindset = build(name.to_s, meta, prompt)
+        write("proposed", name, meta, prompt)
+        mindset
+      end
+
+      # Every file in both states, with what follows from it (side, traits)
+      # or why it cannot be used (error). Without the prompt.
+      def list
+        STATES.flat_map do |state|
+          d = dir_for(state)
+          next [] unless File.directory?(d)
+          Dir.children(d).sort.filter_map do |file|
+            next unless file.end_with?(".md") && !file.start_with?(".")
+            entry(state, file.delete_suffix(".md"))&.except("prompt")
+          end
+        end
+      end
+
+      # One file, with its prompt; nil when there is none.
+      def read(state, name)
+        entry(state, name)
+      end
+
+      # An active Mindset that passes the checks, or nil.
+      def active(name)
+        meta, prompt = parse("active", name)
+        meta && build(name, meta, prompt)
+      rescue ArgumentError
+        nil
+      end
+
+      # Moves a proposal to active/ (replacing the active one of that name),
+      # checked again first. Returns the Mindset; raises ArgumentError.
+      def approve(name, by:)
+        meta, prompt = parse("proposed", name)
+        raise ArgumentError, "no proposal named #{name}" unless meta
+        mindset = build(name, meta, prompt)
+        meta = meta.merge("approved_by" => by, "approved_at" => @clock.call.iso8601)
+        write("active", name, meta, prompt)
+        File.delete(path("proposed", name))
+        mindset
+      end
+
+      # Deletes a proposal (declined) or an active Mindset (retired).
+      def remove(state, name)
+        p = path(state, name) or return false
+        return false unless File.file?(p) && !File.symlink?(p)
+        File.delete(p)
+        true
+      end
+
+      private
+
+      def path(state, name)
+        return nil unless STATES.include?(state) && name.is_a?(String) && NAME.match?(name)
+        File.join(dir_for(state), "#{name}.md")
+      end
+
+      # [meta, prompt], or nil when there is no such file.
+      def parse(state, name)
+        p = path(state, name) or return nil
+        return nil if File.symlink?(p) || !File.file?(p)
+        text = File.read(p, encoding: "UTF-8").scrub.delete_prefix("﻿")
+        m = text.match(/\A---\r?\n(.*?)^---[ \t]*\r?\n?/m)
+        meta = m && (YAML.safe_load(m[1], permitted_classes: [], aliases: false) rescue nil)
+        return [{}, text.strip] unless meta.is_a?(Hash)
+        [meta.transform_keys(&:to_s), m.post_match.strip]
+      end
+
+      def entry(state, name)
+        meta, prompt = parse(state, name)
+        return nil unless meta
+        e = { "name" => name, "state" => state, "description" => meta["description"], "toolsets" => meta["toolsets"],
+              "llm" => meta["llm"], "max_tool_steps" => meta["max_tool_steps"], "timeout_seconds" => meta["timeout_seconds"],
+              "proposed_by" => meta["proposed_by"], "proposed_at" => meta["proposed_at"],
+              "approved_by" => meta["approved_by"], "approved_at" => meta["approved_at"], "prompt" => prompt }
+        m = build(name, meta, prompt)
+        e.merge("side" => m.side, "traits" => m.traits, "error" => nil)
+      rescue ArgumentError => err
+        e.merge("side" => nil, "traits" => nil, "error" => err.message)
+      end
+
+      # The checks, in code: a Mindset, or ArgumentError saying why not.
+      def build(name, meta, prompt)
+        raise ArgumentError, "name: lowercase letters, digits and -, 2-40 characters, starting with a letter" unless NAME.match?(name)
+        raise ArgumentError, "name: #{name} is built in" if RESERVED.include?(name)
+        unknown = meta.keys - META_KEYS
+        raise ArgumentError, "unknown keys: #{unknown.join(", ")}" unless unknown.empty?
+        description = meta["description"].to_s
+        raise ArgumentError, "description is empty" if description.strip.empty?
+        raise ArgumentError, "description: at most #{MAX_DESCRIPTION_CHARS} characters" if description.length > MAX_DESCRIPTION_CHARS
+        raise ArgumentError, "prompt is empty" if prompt.empty?
+        raise ArgumentError, "prompt: at most #{MAX_PROMPT_CHARS} characters" if prompt.length > MAX_PROMPT_CHARS
+        names = meta["toolsets"]
+        raise ArgumentError, "toolsets: a list of names (#{DEFINABLE.keys.join(", ")})" unless names.is_a?(Array) && !names.empty?
+        bad = names.map(&:to_s) - DEFINABLE.keys
+        raise ArgumentError, "toolsets: #{bad.join(", ")} cannot be used (for now only #{DEFINABLE.keys.join(", ")})" unless bad.empty?
+        llm = meta["llm"]
+        raise ArgumentError, "llm: #{llm} is not in mio.yml's llms" unless llm.nil? || @llms.include?(llm.to_s)
+        steps = limit(meta, "max_tool_steps", MAX_TOOL_STEPS)
+        timeout = limit(meta, "timeout_seconds", MAX_TIMEOUT_SECONDS)
+        if @rules && (reason = @rules.check({ "question" => prompt, "queries" => [description] }))
+          raise ArgumentError, "it contains something that must not go outside (#{reason})"
+        end
+        Mindset.new(name:, prompt:, toolsets: names.uniq.map { DEFINABLE.fetch(_1.to_s) }, llm: llm&.to_s,
+                    max_tool_steps: steps, timeout_seconds: timeout, description:)
+      end
+
+      def limit(meta, key, max)
+        v = meta[key]
+        return nil if v.nil?
+        raise ArgumentError, "#{key}: a whole number from 1 to #{max}" unless v.is_a?(Integer) && v.between?(1, max)
+        v
+      end
+
+      # To a temporary file first, then renamed (never read half-written).
+      def write(state, name, meta, prompt)
+        d = dir_for(state)
+        FileUtils.mkdir_p(d)
+        tmp = File.join(d, ".#{name}.#{Process.pid}.#{Thread.current.object_id}.tmp")
+        File.write(tmp, "#{YAML.dump(meta)}---\n#{prompt}\n")
+        File.rename(tmp, path(state, name))
+      ensure
+        FileUtils.rm_f(tmp) if tmp && File.exist?(tmp)
+      end
+    end
+  end
+end

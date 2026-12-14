@@ -40,16 +40,30 @@ module Mio
     # SELF, the persona and RULES).
     # untrusted_input: what the job starts from is untrusted (it is tainted
     # from the start).
-    Mindset = Data.define(:name, :prompt, :toolsets, :untrusted_input) do
-      def initialize(name:, toolsets:, prompt: nil, untrusted_input: false)
+    # llm: a name in mio.yml's llms; max_tool_steps, timeout_seconds: limits
+    # of one job. nil: what mio.yml sets for the side it runs on.
+    Mindset = Data.define(:name, :prompt, :toolsets, :untrusted_input, :llm, :max_tool_steps, :timeout_seconds, :description) do
+      def initialize(name:, toolsets:, prompt: nil, untrusted_input: false, llm: nil, max_tool_steps: nil, timeout_seconds: nil,
+                     description: nil)
         set = toolsets.freeze
         if set.any?(&:private_input) && (untrusted_input || set.any?(&:untrusted_output)) && set.any? { _1.egress == :external }
           raise ArgumentError, "mindset #{name}: private input, untrusted output and external egress together"
         end
-        super(name:, prompt:, toolsets: set, untrusted_input:)
+        super(name:, prompt:, toolsets: set, untrusted_input:, llm:, max_tool_steps:, timeout_seconds:, description:)
       end
 
       def private_input? = toolsets.any?(&:private_input)
+
+      # The side follows from the traits: inside when it touches family data.
+      def side = private_input? ? "inside" : "outside"
+
+      # The union of its toolsets' traits.
+      def traits
+        { "egress" => EGRESS[toolsets.map { EGRESS.index(_1.egress) }.max || 0].to_s,
+          "private_input" => private_input?,
+          "untrusted_output" => untrusted_input || toolsets.any?(&:untrusted_output),
+          "effect" => EFFECTS[toolsets.map { EFFECTS.index(_1.effect) }.max || 0].to_s }
+      end
 
       def tainted?(state_tainted = false) = untrusted_input || !!state_tainted
 
@@ -88,16 +102,24 @@ module Mio
                             egress: :none, private_input: true, untrusted_output: false, effect: :write)
     TASKS = Toolset.new(name: "tasks", tools: %w[create_task],
                         egress: :none, private_input: true, untrusted_output: false, effect: :write)
+    # Writes a proposal only; a family member makes it active (Store).
+    MINDSETS = Toolset.new(name: "mindsets", tools: %w[propose_mindset],
+                           egress: :none, private_input: false, untrusted_output: false, effect: :write)
     # --- outside ---
     WEB = Toolset.new(name: "web", tools: %w[web_search web_fetch],
                       egress: :external, private_input: false, untrusted_output: true, effect: :read)
 
     # Chat, heartbeat and reminder jobs: one tool list for all (prompt cache).
-    CHAT = Mindset.new(name: "chat", toolsets: [RECORDS, SESSION, SCHEDULES, TASKS])
+    CHAT = Mindset.new(name: "chat", toolsets: [RECORDS, SESSION, SCHEDULES, TASKS, MINDSETS])
     # A report job reads a research result (Tasks::UNTRUSTED_JOBS).
     REPORT = Mindset.new(name: "report", toolsets: CHAT.toolsets, untrusted_input: true)
     # The outside (Research). Its prompt takes chars: (the note's length).
     RESEARCH = Mindset.new(name: "research", prompt: Research::SYSTEM, toolsets: [WEB])
+
+    BUILT_IN = [CHAT, REPORT, RESEARCH].freeze
+    # What a defined Mindset (Store) may be made of. For now it runs only
+    # outside, as a task: toolsets without family data.
+    DEFINABLE = [WEB].to_h { [_1.name, _1] }.freeze
 
     def self.for_job(kind) = Tasks.untrusted_job?(kind) ? REPORT : CHAT
   end

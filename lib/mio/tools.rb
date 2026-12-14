@@ -24,6 +24,7 @@ module Mio
               question: { type: "string", description: "What to find out. One sentence that makes sense without the conversation. Use absolute dates. Examples: \"Weather forecast for Tokyo on December 14, 2026\", \"Typical length of elementary school winter break\"" },
               queries: { type: "array", items: { type: "string" }, description: "Candidate search terms (up to 3)" },
               urls: { type: "array", items: { type: "string" }, description: "URLs the user pasted in the message being answered or in the visible conversation that need reading (optional)" },
+              mindset: { type: "string", description: "The name of an active mindset (listed by status) to do it with, instead of plain research (optional)" },
             },
             required: ["question"],
           },
@@ -116,13 +117,35 @@ module Mio
           },
         },
       },
+      {
+        type: "function",
+        function: {
+          name: "propose_mindset",
+          description: "Proposes a mindset: a way of working, outside, on tasks of one sort (its own instructions, model and limits). " \
+                       "It cannot be used until a family member approves it in the app. Once approved, use it with create_task's mindset. " \
+                       "Its instructions go outside with every task, so leave out anything about the user or the family. " \
+                       "Use only when the user asks for it. Proposing the same name again replaces the proposal.",
+          parameters: {
+            type: "object",
+            properties: {
+              name: { type: "string", description: "Lowercase letters, digits and -, e.g. \"price-compare\"" },
+              description: { type: "string", description: "What it is for, in one sentence (shown to the family when they approve it)" },
+              prompt: { type: "string", description: "The instructions: what to look into for a task, and what to write in the result" },
+              llm: { type: "string", description: "The name of the model to use (one of the server's settings; optional)" },
+              max_tool_steps: { type: "integer", description: "At most this many rounds of tool use per task (optional)" },
+              timeout_minutes: { type: "integer", description: "Stop using tools after this many minutes (optional)" },
+            },
+            required: %w[name description prompt],
+          },
+        },
+      },
     ].freeze
 
     STATUS = {
       "read_history" => "Rereading earlier conversation", "search_history" => "Searching earlier conversation",
       "edit_heartbeat" => "Updating the heartbeat", "edit_reminders" => "Updating reminders",
       "create_task" => "Requesting research", "status" => "Checking the records",
-      "join_previous_session" => "Recalling earlier conversation",
+      "join_previous_session" => "Recalling earlier conversation", "propose_mindset" => "Writing a proposal",
     }.freeze
 
     # Names from before; replies in the history still show them.
@@ -146,9 +169,11 @@ module Mio
     # task_desk: a TaskDesk, for create_task.
     # documents: a Documents, for status.
     # sessions: a Sessions, for join_previous_session.
+    # mindsets: a Mindsets::Store, for propose_mindset, create_task and status.
     def initialize(db:, assistant_name: nil, history_max_chars: 3000, heartbeat_items: nil, reminders: nil, task_desk: nil,
-                   documents: nil, sessions: nil)
+                   documents: nil, sessions: nil, mindsets: nil)
       @db = db
+      @mindsets = mindsets
       @sessions = sessions
       @heartbeat_items = heartbeat_items
       @reminders = reminders
@@ -188,13 +213,14 @@ module Mio
       when "create_task" then create_task(args, context)
       when "status" then status
       when "join_previous_session" then join_previous_session(context)
+      when "propose_mindset" then propose_mindset(args, context)
       end
     rescue JSON::ParserError
       "Error: the arguments cannot be read as JSON"
     end
 
     def status
-      Status.new(db: @db, documents: @documents, reminders: @reminders, heartbeat_items: @heartbeat_items).text
+      Status.new(db: @db, documents: @documents, reminders: @reminders, heartbeat_items: @heartbeat_items, mindsets: @mindsets).text
     end
 
     def read_history(before_id, n, before: nil)
@@ -303,6 +329,11 @@ module Mio
       urls = list_arg(args["urls"]).map(&:strip).reject(&:empty?)
       sources = url_sources(urls, context)
       return sources if sources.is_a?(String)
+      mindset = args["mindset"].to_s.strip
+      mindset = nil if mindset.empty? || mindset == Mindsets::RESEARCH.name
+      if mindset && @mindsets&.active(mindset)&.side != "outside"
+        return "Error: there is no active mindset named #{mindset} (see status; a proposed one must be approved first)"
+      end
       if context[:job_id] && @db.tasks_for_job(context[:job_id]) >= MAX_TASKS_PER_JOB
         return "Error: at most #{MAX_TASKS_PER_JOB} tasks can be created in one reply"
       end
@@ -311,7 +342,7 @@ module Mio
       task = @task_desk.research(
         { "question" => question, "queries" => queries, "urls" => sources.keys },
         origin: origin, origin_job_id: context[:job_id], requested_by: context[:speaker].to_s.empty? ? nil : context[:speaker],
-        reply_to: origin == "chat" ? context[:message_id] : nil, url_sources: sources,
+        reply_to: origin == "chat" ? context[:message_id] : nil, url_sources: sources, mindset: mindset,
       )
       if task["status"] == "blocked"
         "This cannot be researched because it contains something that must not go outside (#{task["blocked_reason"]}). " \
@@ -320,6 +351,25 @@ module Mio
         "Created research task ##{task["id"]}. What went outside:\n#{Tasks.describe(task["content"])}\n" \
           "The result does not come back here; it will be reported separately later. Tell the user briefly that you will look into it."
       end
+    end
+
+    # Only from a family message, like edit_heartbeat. Writes a proposal; it
+    # does nothing until a family member approves it (Mindsets::Store).
+    def propose_mindset(args, context = {})
+      return "Error: mindsets are not available" unless @mindsets
+      if context[:heartbeat] || context[:reminder] || (context[:kind] || "chat") != "chat"
+        return "Error: a mindset can be proposed only when replying to the user"
+      end
+      minutes = args["timeout_minutes"].to_s[/\A\s*\d+\s*\z/]&.to_i
+      steps = args["max_tool_steps"].to_s[/\A\s*\d+\s*\z/]&.to_i
+      llm = args["llm"].to_s.strip
+      m = @mindsets.propose(name: args["name"].to_s.strip, description: args["description"], prompt: args["prompt"],
+                            llm: llm.empty? ? nil : llm, max_tool_steps: steps, timeout_seconds: minutes && minutes * 60,
+                            proposed_by: context[:speaker].to_s.empty? ? nil : context[:speaker])
+      "Proposed mindset #{m.name} (#{m.side}; tools: #{m.tool_names.join(", ")}). " \
+        "It cannot be used until a family member approves it in the app. Tell the user so."
+    rescue ArgumentError => e
+      "Error: #{e.message}"
     end
 
     private
