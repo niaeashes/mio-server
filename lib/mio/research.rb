@@ -70,6 +70,15 @@ module Mio
 
     def self.card(card) = card.to_h.transform_keys(&:to_s).slice("question", "queries", "urls")
 
+    # The card as the models read it (Research and Router).
+    def self.card_lines(card)
+      card = self.card(card)
+      lines = ["# Research card", "Question: #{card["question"]}"]
+      lines << "Candidate search terms: #{card["queries"].join(" / ")}" unless Array(card["queries"]).empty?
+      lines << "URL: #{card["urls"].join(" ")}" unless Array(card["urls"]).empty?
+      lines
+    end
+
     # mindset: what it runs as; its limits come before max_tool_steps.
     # http: {toolset name => HTTPToolset::Client} for the HTTP toolsets.
     def initialize(llm:, http:, fetcher:, max_tool_steps:, report_chars:, logger: nil, on_status: ->(_) {}, clock: -> { Time.now },
@@ -181,9 +190,7 @@ module Mio
 
     def card_text(card)
       now = @clock.call
-      lines = ["# Research card", "Question: #{card["question"]}"]
-      lines << "Candidate search terms: #{card["queries"].join(" / ")}" unless Array(card["queries"]).empty?
-      lines << "URL: #{card["urls"].join(" ")}" unless Array(card["urls"]).empty?
+      lines = self.class.card_lines(card)
       lines << "(Current date and time: #{now.strftime("%Y-%m-%d")}(#{WEEKDAYS[now.wday]}) #{now.strftime("%H:%M")})"
       lines.join("\n")
     end

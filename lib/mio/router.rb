@@ -1,0 +1,36 @@
+module Mio
+  # Chooses the Mindset a task's job runs with (mindsets/router.md). It may
+  # only pick among the candidates the code gives it: for an outside task,
+  # the active Mindsets that run outside, which already passed every check.
+  # Whatever it picks, the job can do no more than that Mindset allows; a
+  # wrong pick costs quality, not a boundary. An answer that names no
+  # candidate, or a failed call, leaves the first (the default).
+  class Router
+    # llm: the endpoint for the side the task runs on, unless
+    # Mindsets::ROUTER names one.
+    def initialize(llm:, logger: nil)
+      @llm = llm
+      @logger = logger
+    end
+
+    def mindset = Mindsets::ROUTER
+
+    # candidates: [Mindset], the default first. Returns one of them; with
+    # one only, asks nothing.
+    def choose(card, candidates)
+      return candidates.first if candidates.size <= 1
+      names = candidates.map(&:name)
+      list = candidates.map { "- #{_1.name}: #{_1.description}" }.join("\n")
+      messages = [{ "role" => "system", "content" => mindset.prompt },
+                  { "role" => "user", "content" => "#{Research.card_lines(card).join("\n")}\n\n# Candidates\n#{list}" }]
+      res = Inferences.with(stage: "route") { @llm.chat(messages: messages, tools: nil, think: false) }
+      text = OpenAICompatible.strip_thinking(res.dig("message", "content").to_s)
+      name = text.scan(/[a-z][a-z0-9-]*/).find { names.include?(_1) }
+      @logger&.info("route: #{name || "(no candidate named; #{names.first})"} among #{names.join(", ")}")
+      candidates.find { _1.name == name } || candidates.first
+    rescue StandardError => e
+      @logger&.warn("route failed (#{e.class}: #{e.message}); #{candidates.first.name}")
+      candidates.first
+    end
+  end
+end

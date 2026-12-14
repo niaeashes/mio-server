@@ -145,10 +145,12 @@ module Mio
     CHAT = Mindset.new(name: "chat", toolsets: [RECORDS, SESSION, SCHEDULES, TASKS, MINDSETS, CREDENTIALS])
     # A report job reads a research result (Tasks::UNTRUSTED_JOBS).
     REPORT = Mindset.new(name: "report", toolsets: CHAT.toolsets, untrusted_input: true)
-    # An outside task's Mindset unless it names another (mindsets/research.md).
+    # An outside task's Mindset unless the Router picks another (mindsets/research.md).
     RESEARCH = shipped("research")
+    # Chooses a task's Mindset when there is more than one (Router).
+    ROUTER = shipped("router")
 
-    BUILT_IN = [CHAT, REPORT, RESEARCH].freeze
+    BUILT_IN = [CHAT, REPORT, RESEARCH, ROUTER].freeze
     # Every credential a built-in toolset may use.
     SLOTS = [HTTPToolset::TAVILY.slot].freeze
 

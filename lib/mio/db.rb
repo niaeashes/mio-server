@@ -112,6 +112,7 @@ module Mio
         status         TEXT NOT NULL,         -- proposed / cleansed / queued / running / done / failed / blocked
         blocked_reason TEXT,
         document       TEXT,                  -- the result's file name (see Documents)
+        mindset        TEXT,                  -- the Mindset it ran with, chosen when it starts (Router)
         result         TEXT,                  -- old research cards only; now the result is a document
         error          TEXT,
         created_at     TEXT NOT NULL,
@@ -223,6 +224,8 @@ module Mio
       add_column("auth_tokens", "device", "TEXT")
       # ... and before chat could ask for credentials.
       add_column("messages", "credential", "TEXT")
+      # ... and before tasks were routed to a Mindset.
+      add_column("tasks", "mindset", "TEXT")
       migrate_research_cards(logger)
       # allowed_urls, if an old database has it, is no longer read: a task's
       # URLs are looked up in the messages it answers (url_source).
@@ -631,6 +634,8 @@ module Mio
     end
 
     def start_task(id) = sync { @db.execute("UPDATE tasks SET status = 'running' WHERE id = ?", [id]) }
+
+    def set_task_mindset(id, name) = sync { @db.execute("UPDATE tasks SET mindset = ? WHERE id = ?", [name, id]) }
 
     def tasks_for_job(job_id) = sync { @db.get_first_value("SELECT COUNT(*) FROM tasks WHERE origin_job_id = ?", [job_id]) }
 

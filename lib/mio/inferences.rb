@@ -7,7 +7,7 @@ module Mio
   # Inferences.with (per thread: the inside and the outside have their own).
   # The workers also put the job's session there, for the log (Logs).
   module Inferences
-    STAGES = %w[tools rewrite cleanse research].freeze
+    STAGES = %w[tools rewrite cleanse route research].freeze
 
     def self.context = Thread.current[:mio_inference] || {}
 

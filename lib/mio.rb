@@ -16,6 +16,7 @@ require_relative "mio/privacy"
 require_relative "mio/research"
 require_relative "mio/mindsets"
 require_relative "mio/mindset_store"
+require_relative "mio/router"
 require_relative "mio/documents"
 require_relative "mio/tasks"
 require_relative "mio/status"
@@ -108,7 +109,8 @@ module Mio
     end
     research_worker = ResearchWorker.new(db: db, research_factory: research_factory, documents: documents, logger: logger,
                                          on_report: -> { worker.wake }, on_status: -> { worker.publish_status },
-                                         sessions: sessions, mindsets: mindsets).start
+                                         sessions: sessions, mindsets: mindsets,
+                                         router: Router.new(llm: outside_llms[Mindsets::ROUTER.llm || config.research_llm], logger: logger)).start
     desk.on_queued = lambda do
       research_worker.wake
       worker.publish_status
