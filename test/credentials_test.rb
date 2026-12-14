@@ -125,24 +125,12 @@ class CredentialsTest < Minitest::Test
     assert_equal "requested", @store.request("tavily")["status"] # asked again after revoking
   end
 
-  def test_values_are_masked
-    set_key
-    assert_equal "got [credential:tavily] back", @store.mask("got #{KEY} back")
-    io = StringIO.new
-    log = Mio::Logs::Recorder.new(Logger.new(io), db: @db, keep_days: 1)
-    log.mask = ->(t) { @store.mask(t) }
-    log.error("failed with #{KEY}")
-    refute_includes io.string, KEY
-    refute_includes @db.logs.map { _1["text"] }.join, KEY
-  end
-
-  def test_http_puts_it_on_the_wire_only_to_its_origin_and_masks_the_reply
+  def test_http_puts_it_on_the_wire_only_to_its_origin
     set_key
     http = C::HTTP.new(@store, toolset: "web")
-    hosts, sent = with_http("{\"echo\":\"#{KEY}\"}") do
+    hosts, sent = with_http("{\"ok\":true}") do
       code, body = http.post_json("https://api.tavily.com/search", { "query" => "q" }, credential: "tavily", tool: "web_search")
-      assert_equal 200, code
-      assert_equal "{\"echo\":\"[credential:tavily]\"}", body
+      assert_equal [200, "{\"ok\":true}"], [code, body]
     end
     assert_equal [["api.tavily.com", 443]], hosts
     assert_equal "Bearer #{KEY}", sent.first["Authorization"]
@@ -189,7 +177,6 @@ class CredentialsTest < Minitest::Test
   def test_the_app_enters_and_revokes_but_never_reads
     io = StringIO.new
     log = Mio::Logs::Recorder.new(Logger.new(io), db: @db, keep_days: 1)
-    log.mask = ->(t) { @store.mask(t) }
     app = signed_in_app(db: @db, hub: Mio::Hub.new, worker: nil, persona: persona, credentials: @store, logger: log)
     call = lambda do |path, method = "GET", body = nil|
       env = Rack::MockRequest.env_for(path, method: method, input: body && JSON.generate(body))
@@ -208,7 +195,7 @@ class CredentialsTest < Minitest::Test
     assert_equal 204, call.("/api/credentials/tavily", "DELETE")[0]
     assert_equal 404, call.("/api/credentials/tavily", "DELETE")[0]
     assert_equal "revoked", @store.list.first["status"]
-    refute_includes io.string, KEY
+    refute_includes io.string, KEY # the server never logs it
     refute_includes JSON.generate(@db.messages), KEY
   end
 end

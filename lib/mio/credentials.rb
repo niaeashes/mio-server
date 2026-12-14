@@ -22,8 +22,7 @@ module Mio
   # - A different use or origin is a different slot: a set value is never
   #   re-pointed. The use is bound into the encryption, so editing it in
   #   the DB makes the value unreadable.
-  # - Every use is recorded; values are masked in log lines and in what the
-  #   requests return.
+  # - Every use is recorded.
   # - At rest: AES-256-GCM, with a key from the environment
   #   (MIO_CREDENTIALS_KEY, base64 of 32 bytes) or a key file (made, mode
   #   0600, when missing). This protects a copied DB or backup, not a taken
@@ -34,8 +33,6 @@ module Mio
     USES = %w[http_header].freeze
     SCHEMES = ["Bearer", "Basic", nil].freeze
     MAX_VALUE_CHARS = 4096
-    # Values shorter than this are not masked (they would mask ordinary text).
-    MIN_MASK_CHARS = 8
 
     # What a toolset needs. origin: "https://host[:port]", matched exactly.
     Slot = Data.define(:name, :toolset, :purpose, :use, :header, :scheme, :origin) do
@@ -115,8 +112,6 @@ module Mio
         @slots = slots.to_h { [_1.name, _1] }
         @logger = logger
         @clock = clock
-        @masks = nil
-        @mutex = Mutex.new
       end
 
       def slot(name) = @slots[name]
@@ -143,17 +138,12 @@ module Mio
         raise Error, "the value cannot hold line breaks or control characters" if value.match?(/[[:cntrl:]]/)
         expires_at = expires_at && Time.iso8601(expires_at.to_s).iso8601
         @db.set_credential(name, secret: @cipher.encrypt(value, aad(row)), set_by: by, expires_at: expires_at)
-        @mutex.synchronize { @masks = nil }
         @db.credential(name)
       rescue ArgumentError
         raise Error, "expires_at must be an ISO8601 time"
       end
 
-      def revoke(name)
-        ok = @db.revoke_credential(name)
-        @mutex.synchronize { @masks = nil }
-        ok
-      end
+      def revoke(name) = @db.revoke_credential(name)
 
       # What may be shown: no value, ever.
       def list
@@ -189,23 +179,7 @@ module Mio
         [s.header, s.scheme ? "#{s.scheme} #{value}" : value]
       end
 
-      # The text with every set value replaced by [credential:<name>].
-      def mask(text)
-        return text unless text.is_a?(String)
-        masks.reduce(text) { |t, (name, v)| t.include?(v) ? t.gsub(v, "[credential:#{name}]") : t }
-      end
-
       private
-
-      def masks
-        @mutex.synchronize do
-          @masks ||= @db.credentials.filter_map do |r|
-            next unless r["secret"]
-            v = @cipher.decrypt(r["secret"], aad(r))
-            [r["name"], v] if v && v.length >= MIN_MASK_CHARS
-          end
-        end
-      end
 
       def row_spec(row) = JSON.parse(row["spec"])
 
@@ -213,25 +187,21 @@ module Mio
     end
 
     # The one place a credential is put on the wire: JSON over https to the
-    # slot's origin, redirects not followed, the reply masked.
+    # slot's origin, redirects not followed.
     class HTTP
       def initialize(store, toolset:)
         @store = store
         @toolset = toolset
       end
 
-      # => [status code, body (masked)]
+      # => [status code, body]
       def post_json(url, body, credential:, tool:, timeout: 60)
         uri = URI(url)
         name, value = @store.header_for(credential, url: url, toolset: @toolset, tool: tool)
         req = Net::HTTP::Post.new(uri, "Content-Type" => "application/json", name => value)
         req.body = JSON.generate(body)
         res = Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: 15, read_timeout: timeout) { _1.request(req) }
-        [res.code.to_i, @store.mask(res.body.to_s)]
-      rescue Error
-        raise
-      rescue StandardError => e
-        raise Error, @store.mask("#{e.class}: #{e.message}")
+        [res.code.to_i, res.body.to_s]
       end
     end
   end
