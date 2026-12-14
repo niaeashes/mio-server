@@ -40,10 +40,9 @@ module Mio
     ENV["TZ"] = config.time_zone
     db = DB.new(config.db_path, logger: logger)
     logger = Logs::Recorder.new(logger, db: db, keep_days: config.log_keep_days)
-    # Entered by the family in the app, used only as the slots say; never in a log line.
+    # Entered by the family in the app, used only as the slots say.
     credentials = Credentials::Store.new(db: db, slots: Mindsets::SLOTS, logger: logger,
                                          cipher: Credentials::Cipher.load(env: ENV, path: config.credentials_key_path, logger: logger))
-    logger.mask = ->(text) { credentials.mask(text) }
     persona = Persona.load(config.persona_path)
     logger.info("persona: #{File.file?(config.persona_path) ? config.persona_path : "none (no #{config.persona_path})"}")
     hub = Hub.new

@@ -18,9 +18,6 @@ module Mio
     # to `logger` and records it. Recording never fails the caller: if the
     # DB cannot take a line, `logger` is told and the work goes on.
     class Recorder
-      # Applied to every line before it goes anywhere (Credentials#mask).
-      attr_writer :mask
-
       def initialize(logger, db:, keep_days:, clock: -> { Time.now })
         @logger = logger
         @db = db
@@ -32,7 +29,6 @@ module Mio
       LEVELS.each do |level|
         define_method(level) do |message = nil, &block|
           message = block.call if message.nil? && block
-          message = @mask.call(message.to_s) if @mask
           @logger&.public_send(level, message)
           record(level, message)
         end
