@@ -33,7 +33,6 @@ module Mio
     # "question (search terms: a / b, URL: …)"
     def self.describe(content)
       extra = []
-      extra << "mindset: #{content["mindset"]}" if content["mindset"]
       extra << "search terms: #{content["queries"].join(" / ")}" unless Array(content["queries"]).empty?
       extra << "URL: #{content["urls"].join(" ")}" unless Array(content["urls"]).empty?
       extra.empty? ? content["question"].to_s : "#{content["question"]} (#{extra.join(", ")})"
@@ -57,11 +56,8 @@ module Mio
     end
 
     # content: {question, queries, urls}. url_sources: {url => message id},
-    # kept inside the house only. mindset: the name of an active defined
-    # Mindset to run it as (Mindsets::Store), nil for plain research; kept
-    # with the content, apart from what is cleansed. Returns the saved task.
-    def research(content, origin:, origin_job_id: nil, requested_by: nil, reply_to: nil, url_sources: nil, mindset: nil)
-      content = content.merge("mindset" => mindset) if mindset
+    # kept inside the house only. Returns the saved task.
+    def research(content, origin:, origin_job_id: nil, requested_by: nil, reply_to: nil, url_sources: nil)
       task = @db.add_task(scope: "external", kind: "research", proposed: content, origin: origin, origin_job_id: origin_job_id,
                           requested_by: requested_by, reply_to: reply_to, url_sources: url_sources)
       verdict = @cleanser.check(content)
@@ -70,7 +66,7 @@ module Mio
         @logger&.info("task #{task["id"]} blocked (#{verdict[:blocked]})")
         return @db.task(task["id"])
       end
-      @db.cleanse_task(task["id"], mindset ? verdict[:card].merge("mindset" => mindset) : verdict[:card])
+      @db.cleanse_task(task["id"], verdict[:card])
       @db.queue_task(task["id"], job_kind: "research")
       @logger&.info("task #{task["id"]} queued")
       task = @db.task(task["id"])
@@ -83,18 +79,21 @@ module Mio
 
   # Runs research jobs on a thread of its own, so the chat goes on while the
   # outside is searching. Each job gets a fresh Research
-  # (research_factory.call(mindset): the task's Mindset, RESEARCH unless it
-  # names an active defined one) that is given the task's question /
-  # queries / urls only. Its result is
+  # (research_factory.call(mindset): the task's Mindset, chosen by the
+  # Router when it starts) that is given the task's question / queries /
+  # urls only. Its result is
   # written to unchecked/ (Documents); then the task is done (or failed: no
   # document) and a report job is queued for the inside.
   class ResearchWorker
     # on_report: called after a report job is queued (wakes the inside's worker).
     # sessions: decides the session each job runs in (Sessions).
-    # mindsets: a Mindsets::Store, for tasks that name a defined Mindset.
-    def initialize(db:, research_factory:, documents:, logger:, on_report: -> {}, on_status: -> {}, sessions: nil, mindsets: nil)
+    # mindsets: a Mindsets::Store (the family's Mindsets, candidates too).
+    # router: a Router; without one, every task runs with RESEARCH.
+    def initialize(db:, research_factory:, documents:, logger:, on_report: -> {}, on_status: -> {}, sessions: nil, mindsets: nil,
+                   router: nil)
       @db = db
       @mindsets = mindsets
+      @router = router
       @sessions = sessions || Sessions.new(db: db)
       @research_factory = research_factory
       @documents = documents
@@ -161,11 +160,17 @@ module Mio
       @on_status.call
     end
 
-    # Checked again when it runs: it may have been retired or edited since.
+    # The candidates are what may run outside: RESEARCH (the default) and
+    # the active Mindsets of that side, checked again now. A resumed job
+    # keeps the one it was given; otherwise the Router picks, and the task
+    # records it.
     def mindset_for(task)
-      name = task["content"]["mindset"] or return Mindsets::RESEARCH
-      m = @mindsets&.active(name)
-      raise "mindset #{name} is not active" unless m && m.side == "outside"
+      candidates = [Mindsets::RESEARCH, *Array(@mindsets&.active_all).select { _1.side == "outside" }]
+      if (name = task["mindset"])
+        return candidates.find { _1.name == name } || raise("mindset #{name} is not active")
+      end
+      m = @router ? @router.choose(task["content"], candidates) : candidates.first
+      @db.set_task_mindset(task["id"], m.name)
       m
     end
   end

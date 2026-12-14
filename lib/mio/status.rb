@@ -108,6 +108,7 @@ module Mio
                " (requested at #{self.class.at(t["created_at"])}#{" by #{t["requested_by"]}" if t["requested_by"]})"]
       parts << "reason: #{self.class.cut(t["blocked_reason"], ERROR_CHARS)}" if t["blocked_reason"]
       parts << "error: #{self.class.cut(t["error"], ERROR_CHARS)}" if t["error"]
+      parts << "mindset: #{t["mindset"]}" if t["mindset"]
       parts << "document: #{t["document"]}" if t["document"]
       "- #{parts.join(" ")}"
     end
@@ -153,7 +154,7 @@ module Mio
                 end
         "- #{m["name"]} (#{state}): #{self.class.cut(m["description"], QUESTION_CHARS)}"
       end
-      "# Mindsets (an active one can be given as create_task's mindset)\n#{lines.join("\n")}"
+      "# Mindsets (when a task starts, an active one it fits is chosen for it)\n#{lines.join("\n")}"
     end
 
     CREDENTIAL_WORDS = { "none" => "not set", "requested" => "asked for; waiting for a family member to enter it",

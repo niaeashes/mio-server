@@ -77,6 +77,13 @@ module Mio
         entry(state, name)
       end
 
+      # Every active Mindset that passes the checks.
+      def active_all
+        d = dir_for("active")
+        return [] unless File.directory?(d)
+        Dir.children(d).sort.filter_map { _1.end_with?(".md") && !_1.start_with?(".") && active(_1.delete_suffix(".md")) }
+      end
+
       # An active Mindset that passes the checks, or nil.
       def active(name)
         meta, prompt = parse("active", name)

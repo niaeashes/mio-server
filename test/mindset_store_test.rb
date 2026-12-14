@@ -126,19 +126,77 @@ class MindsetStoreTest < Minitest::Test
     assert_includes tools.status, "- price-compare (active): Compares prices"
   end
 
-  def test_create_task_runs_only_an_active_mindset_and_its_name_stays_out_of_the_card
-    checker = FakeOllama.new(answer(JSON.generate({ "verdict" => "ok" })))
-    desk = Mio::TaskDesk.new(db: @db, cleanser: Mio::Privacy::Cleanser.new(rules: Mio::Privacy::Rules.new(db: @db), llm: checker))
-    t = tools(desk:)
+  # The chat only registers what to do; it does not choose how.
+  def test_create_task_names_no_mindset
+    props = Mio::Tools::DEFINITIONS.find { _1.dig(:function, :name) == "create_task" }.dig(:function, :parameters, :properties)
+    refute props.key?(:mindset)
+  end
+
+  # --- routing a task ---
+
+  def queue_task(question = "Price of a 2L kettle")
+    @db.add_task(scope: "external", kind: "research", proposed: {}, origin: "chat")
+    id = @db.tasks(limit: 1).first["id"]
+    @db.cleanse_task(id, { "question" => question, "queries" => [], "urls" => [] })
+    @db.queue_task(id, job_kind: "research")
+    id
+  end
+
+  def research_worker(router: nil, &factory)
+    Mio::ResearchWorker.new(db: @db, research_factory: factory, documents: Mio::Documents.new(File.join(@dir, "documents")),
+                            logger: Logger.new(File::NULL), mindsets: @store, router: router)
+  end
+
+  def test_the_router_picks_among_the_candidates_only
+    research = Mio::Mindsets::RESEARCH
+    price = propose
+    assert_same research, Mio::Router.new(llm: FakeOllama.new).choose({ "question" => "q" }, [research]) # one: nothing asked
+    llm = FakeOllama.new(answer("<think>kettle prices</think>price-compare"))
+    assert_equal "price-compare", Mio::Router.new(llm: llm).choose({ "question" => "Price of a 2L kettle" }, [research, price]).name
+    asked = llm.requests.first[:messages]
+    assert_equal Mio::Mindsets::ROUTER.prompt, asked.first["content"]
+    assert_includes asked.last["content"], "Question: Price of a 2L kettle"
+    assert_includes asked.last["content"], "- price-compare: Compares prices of one product across shops"
+    assert_nil llm.requests.first[:tools]
+    # Not a candidate, or no answer at all: the default.
+    assert_same research, Mio::Router.new(llm: FakeOllama.new(answer("chat"))).choose({ "question" => "q" }, [research, price])
+    assert_same research, Mio::Router.new(llm: FakeOllama.new).choose({ "question" => "q" }, [research, price])
+  end
+
+  def test_a_task_runs_with_the_mindset_the_router_picked_and_keeps_it
     propose
-    args = { "question" => "Price of a 2L kettle", "mindset" => "price-compare" }
-    assert_includes t.call("create_task", args, { kind: "chat" }), "no active mindset named price-compare"
     @store.approve("price-compare", by: "Ken")
-    assert_includes t.call("create_task", args, { kind: "chat" }), "Created research task #1"
-    task = @db.task(1)
-    assert_equal "price-compare", task["content"]["mindset"]
-    assert_equal({ "question" => "Price of a 2L kettle", "queries" => [], "urls" => [] }, Mio::Research.card(task["content"]))
-    assert_includes Mio::Tasks.describe(task["content"]), "mindset: price-compare"
+    id = queue_task
+    used = []
+    router = Mio::Router.new(llm: FakeOllama.new(answer("price-compare")))
+    research_worker(router:) { |m| used << m.name; raise "stop here" }.run(@db.claim_job(outside: true))
+    assert_equal ["price-compare"], used
+    assert_equal "price-compare", @db.task(id)["mindset"]
+    assert_includes tools.status, "mindset: price-compare"
+    # Only active Mindsets that run outside are candidates; nothing else is offered.
+    queue_task("another")
+    seen = FakeOllama.new(answer("research"))
+    research_worker(router: Mio::Router.new(llm: seen)) { raise "stop" }.run(@db.claim_job(outside: true))
+    assert_equal %w[research price-compare], seen.requests.first[:messages].last["content"].scan(/^- ([a-z-]+):/).flatten
+  end
+
+  def test_a_resumed_task_keeps_its_mindset_or_fails_if_it_was_retired
+    propose
+    @store.approve("price-compare", by: "Ken")
+    id = queue_task
+    @db.set_task_mindset(id, "price-compare") # chosen before a crash
+    used = []
+    research_worker(router: Mio::Router.new(llm: FakeOllama.new)) { |m| used << m.name; raise "stop" }.run(@db.claim_job(outside: true))
+    assert_equal ["price-compare"], used # not asked again
+
+    id = queue_task("again")
+    @db.set_task_mindset(id, "price-compare")
+    @store.remove("active", "price-compare")
+    used.clear
+    research_worker { |m| used << m; raise "not reached" }.run(@db.claim_job(outside: true))
+    assert_empty used
+    assert_equal "failed", @db.task(id)["status"]
+    assert_includes @db.task(id)["error"], "price-compare is not active"
   end
 
   # --- running one ---
@@ -167,23 +225,6 @@ class MindsetStoreTest < Minitest::Test
     r.run({ "question" => "Price of a 2L kettle" })
     assert_nil llm.requests.last[:tools]
     assert_equal Mio::Research::FINISH, llm.requests.last[:messages].last["content"]
-  end
-
-  def test_a_task_whose_mindset_was_retired_fails
-    propose
-    @store.approve("price-compare", by: "Ken")
-    @db.add_task(scope: "external", kind: "research", proposed: {}, origin: "chat")
-    @db.cleanse_task(1, { "question" => "q", "queries" => [], "urls" => [], "mindset" => "price-compare" })
-    @db.queue_task(1, job_kind: "research")
-    @store.remove("active", "price-compare")
-    used = []
-    worker = Mio::ResearchWorker.new(db: @db, research_factory: ->(m) { used << m; raise "not reached" },
-                                     documents: Mio::Documents.new(File.join(@dir, "documents")), logger: Logger.new(File::NULL),
-                                     mindsets: @store)
-    worker.run(@db.claim_job(outside: true))
-    assert_empty used
-    assert_equal "failed", @db.task(1)["status"]
-    assert_includes @db.task(1)["error"], "price-compare is not active"
   end
 
   # --- the app ---

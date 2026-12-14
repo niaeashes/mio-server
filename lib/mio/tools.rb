@@ -24,7 +24,6 @@ module Mio
               question: { type: "string", description: "What to find out. One sentence that makes sense without the conversation. Use absolute dates. Examples: \"Weather forecast for Tokyo on December 14, 2026\", \"Typical length of elementary school winter break\"" },
               queries: { type: "array", items: { type: "string" }, description: "Candidate search terms (up to 3)" },
               urls: { type: "array", items: { type: "string" }, description: "URLs the user pasted in the message being answered or in the visible conversation that need reading (optional)" },
-              mindset: { type: "string", description: "The name of an active mindset (listed by status) to do it with, instead of plain research (optional)" },
             },
             required: ["question"],
           },
@@ -122,7 +121,7 @@ module Mio
         function: {
           name: "propose_mindset",
           description: "Proposes a mindset: a way of working, outside, on tasks of one sort (its own instructions, model and limits). " \
-                       "It cannot be used until a family member approves it in the app. Once approved, use it with create_task's mindset. " \
+                       "It cannot be used until a family member approves it in the app. Once approved, tasks it fits are done with it. " \
                        "Its instructions go outside with every task, so leave out anything about the user or the family. " \
                        "Use only when the user asks for it. Proposing the same name again replaces the proposal.",
           parameters: {
@@ -354,11 +353,6 @@ module Mio
       urls = list_arg(args["urls"]).map(&:strip).reject(&:empty?)
       sources = url_sources(urls, context)
       return sources if sources.is_a?(String)
-      mindset = args["mindset"].to_s.strip
-      mindset = nil if mindset.empty? || mindset == Mindsets::RESEARCH.name
-      if mindset && @mindsets&.active(mindset)&.side != "outside"
-        return "Error: there is no active mindset named #{mindset} (see status; a proposed one must be approved first)"
-      end
       if context[:job_id] && @db.tasks_for_job(context[:job_id]) >= MAX_TASKS_PER_JOB
         return "Error: at most #{MAX_TASKS_PER_JOB} tasks can be created in one reply"
       end
@@ -367,7 +361,7 @@ module Mio
       task = @task_desk.research(
         { "question" => question, "queries" => queries, "urls" => sources.keys },
         origin: origin, origin_job_id: context[:job_id], requested_by: context[:speaker].to_s.empty? ? nil : context[:speaker],
-        reply_to: origin == "chat" ? context[:message_id] : nil, url_sources: sources, mindset: mindset,
+        reply_to: origin == "chat" ? context[:message_id] : nil, url_sources: sources,
       )
       if task["status"] == "blocked"
         "This cannot be researched because it contains something that must not go outside (#{task["blocked_reason"]}). " \
