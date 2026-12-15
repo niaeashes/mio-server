@@ -1,5 +1,4 @@
 require "time"
-require "date"
 
 module Mio
   # Tasks: work the family asked for, kept in the tasks table.
@@ -9,17 +8,8 @@ module Mio
   #          -> queued -> running -> done / failed
   #     -> blocked (may not go out)
   #
-  # A task may also say when (due_at, repeat) and how the family is told
-  # (tell: always / tell_if: only when there is something to tell). One
-  # with a time waits as scheduled; nothing starts it but the Router
-  # (Router#dispatch), which hands it to a Mindset when its time comes:
-  #
-  #   scheduled -> queued -> running -> done / failed     (once)
-  #   scheduled -> (a job each time) -> scheduled ...     (repeating)
-  #   scheduled -> cancelled
-  #
-  # For now only todo tasks ({text}: what to do then; always told) have a
-  # time, and they run inside, as they were asked (Mindsets::ASSISTANT).
+  # A task also says how the family is told (tell: always / tell_if: only
+  # when there is something to tell).
   #
   # What the model wrote (proposed) and what the task works on (content)
   # are kept apart. Its result is a document (Documents, unchecked/), whose
@@ -32,110 +22,40 @@ module Mio
   #   is an unchecked document.
   module Tasks
     SCOPES = %w[external internal].freeze
-    KINDS = { "research" => "research", "todo" => "to do" }.freeze
+    KINDS = { "research" => "research" }.freeze
     TELLS = %w[tell tell_if].freeze
-    STATUS_WORDS = { "scheduled" => "scheduled", "proposed" => "proposed", "cleansed" => "checked", "queued" => "queued",
-                     "running" => "running", "done" => "done", "failed" => "failed", "blocked" => "blocked from going outside",
-                     "cancelled" => "cancelled" }.freeze
-    REPEATS = { "daily" => "every day", "weekdays" => "weekdays", "weekly" => "every week" }.freeze
-    # A run later than this (the server was stopped or asleep) says it is
-    # late; a repeating task's missed time later than this is skipped.
-    GRACE_SECONDS = 3600
+    STATUS_WORDS = { "proposed" => "proposed", "cleansed" => "checked", "queued" => "queued", "running" => "running",
+                     "done" => "done", "failed" => "failed", "blocked" => "blocked from going outside" }.freeze
 
     # What the task works on, or what was proposed when it never got that far.
     def self.content(task) = task["content"] || task["proposed"] || {}
 
-    # What it is about: a research task's question, a todo task's text.
-    def self.question(task) = (content(task)["question"] || content(task)["text"]).to_s
+    # What it is about: a research task's question.
+    def self.question(task) = content(task)["question"].to_s
 
-    # "question (search terms: a / b, URL: …)"; a todo task's text.
+    # "question (search terms: a / b, URL: …)"
     def self.describe(content)
-      return content["text"].to_s if !content.key?("question") && content.key?("text")
       extra = []
       extra << "search terms: #{content["queries"].join(" / ")}" unless Array(content["queries"]).empty?
       extra << "URL: #{content["urls"].join(" ")}" unless Array(content["urls"]).empty?
       extra.empty? ? content["question"].to_s : "#{content["question"]} (#{extra.join(", ")})"
     end
-
-    # "#5 2026-12-13(Sun) 07:00 every day Say it is time to take out the trash (requested by Emma)"
-    def self.describe_scheduled(t)
-      parts = ["##{t["id"]}", Agent.stamp(t["due_at"]), REPEATS[t["repeat"]], question(t)].compact.join(" ")
-      t["requested_by"].to_s.empty? ? parts : "#{parts} (requested by #{t["requested_by"]})"
-    end
-
-    # ISO8601, seconds and offset optional (local time without an offset).
-    def self.parse_time(text)
-      m = text.to_s.strip.match(/\A(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d)(?::(\d\d)(?:\.\d+)?)?\s*(Z|[+-]\d\d:?\d\d)?\z/i)
-      raise ArgumentError, "at must be an ISO8601 date and time (e.g. 2026-12-13T07:00:00+09:00)" unless m
-      y, mo, d, h, mi, s = m.captures.first(6).map(&:to_i)
-      zone = m[7] && (m[7].upcase == "Z" ? "+00:00" : m[7].sub(/(\d\d)(\d\d)\z/, '\1:\2'))
-      Time.new(y, mo, d, h, mi, s, zone).localtime
-    rescue ArgumentError => e
-      raise if e.message.start_with?("at ")
-      raise ArgumentError, "at is not a valid date and time"
-    end
-
-    # The first time to run: a "weekdays" one set on a weekend moves to Monday.
-    def self.first_due(time, repeat) = repeat == "weekdays" && weekend?(time) ? next_due(time, repeat) : time
-
-    # The next time after `time`, at the same local clock time.
-    def self.next_due(time, repeat)
-      date = time.to_date + (repeat == "weekly" ? 7 : 1)
-      date += 1 while repeat == "weekdays" && (date.saturday? || date.sunday?)
-      Time.new(date.year, date.month, date.day, time.hour, time.min, time.sec)
-    end
-
-    def self.weekend?(time) = time.saturday? || time.sunday?
   end
 
-  # Where the inside's create_task and cancel_task land. An external
-  # research task is saved as proposed, cleansed (Privacy::Cleanser) and,
-  # unless blocked, queued as a research job and shown in the chat as
-  # "Researching: …" (the task as it went out). A todo task is saved as
-  # scheduled, as it was asked, for the Router to hand out when its time
-  # comes.
+  # Where the inside's create_task lands. An external research task is
+  # saved as proposed, cleansed (Privacy::Cleanser) and, unless blocked,
+  # queued as a research job and shown in the chat as "Researching: …"
+  # (the task as it went out).
   class TaskDesk
-    MAX_SCHEDULED = 20
-    MAX_TEXT_CHARS = 200
-
     # on_queued: called after a task is queued (wakes the research worker).
     attr_writer :on_queued
 
-    def initialize(db:, cleanser: nil, hub: nil, logger: nil, on_queued: -> {}, clock: -> { Time.now })
+    def initialize(db:, cleanser: nil, hub: nil, logger: nil, on_queued: -> {})
       @db = db
       @cleanser = cleanser
       @hub = hub
       @logger = logger
       @on_queued = on_queued
-      @clock = clock
-    end
-
-    # Waiting tasks, soonest first.
-    def scheduled = @db.scheduled_tasks.sort_by { [Time.iso8601(_1["due_at"]), _1["id"]] }
-
-    # A todo task to run at `at` (ISO8601), once or repeating. Raises
-    # ArgumentError with what is wrong. Returns the saved task.
-    def schedule(text:, at:, repeat: nil, origin:, requested_by: nil, origin_job_id: nil)
-      text = text.to_s.gsub(/\s+/, " ").strip
-      repeat = repeat.to_s.strip.downcase
-      repeat = nil if repeat.empty? || repeat == "none"
-      raise ArgumentError, "text is empty" if text.empty?
-      raise ArgumentError, "text can be at most #{MAX_TEXT_CHARS} characters" if text.length > MAX_TEXT_CHARS
-      raise ArgumentError, "repeat must be one of #{Tasks::REPEATS.keys.join(" / ")}" if repeat && !Tasks::REPEATS.key?(repeat)
-      due = Tasks.parse_time(at)
-      raise ArgumentError, "#{Agent.stamp(due.iso8601)} has already passed" if due <= @clock.call
-      raise ArgumentError, "There can be at most #{MAX_SCHEDULED} scheduled tasks. Cancel one first" if scheduled.size >= MAX_SCHEDULED
-      content = { "text" => text }
-      @db.add_task(scope: "internal", kind: "todo", proposed: content, content: content, origin: origin, requested_by: requested_by,
-                   origin_job_id: origin_job_id, status: "scheduled", due_at: Tasks.first_due(due, repeat).iso8601, repeat: repeat,
-                   tell: "tell")
-    end
-
-    # Cancels a scheduled task. Raises ArgumentError when it is not waiting.
-    def cancel(id)
-      task = @db.task(id)
-      raise ArgumentError, "There is no scheduled task ##{id} (see status)" unless task && @db.cancel_task(id)
-      task
     end
 
     # content: {question, queries, urls}. url_sources: {url => message id},

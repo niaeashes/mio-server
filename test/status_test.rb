@@ -8,9 +8,7 @@ class StatusTest < Minitest::Test
     @dir = Dir.mktmpdir
     @documents = Mio::Documents.new(File.join(@dir, "documents"))
     @now = Time.now
-    @desk = Mio::TaskDesk.new(db: @db, clock: -> { @now })
-    @items = Mio::Heartbeat::Items.new(File.join(@dir, "hb.md"))
-    @tools = Mio::Tools.new(db: @db, documents: @documents, task_desk: @desk, heartbeat_items: @items)
+    @tools = Mio::Tools.new(db: @db, documents: @documents, task_desk: Mio::TaskDesk.new(db: @db))
   end
 
   def teardown = FileUtils.rm_rf(@dir)
@@ -52,12 +50,10 @@ class StatusTest < Minitest::Test
     task("Sakura Elementary School event", status: "blocked", blocked_reason: "it contains the private term \"sakura elementary school\"", finished_at: (@now - 60).iso8601(3))
     task("Last year's thing", status: "done", finished_at: (@now - 2 * 86_400).iso8601(3)) # more than 24 hours ago
     name = @documents.write(task_id: 2, question: "Elementary school winter break", markdown: "# Length of winter break\n## Conclusion\nThe body text", sources: [])
-    @desk.schedule(at: (@now + 3600).iso8601, text: "Say it is time to take out the trash", repeat: "daily", requested_by: "Emma",
-                   origin: "chat")
-    @items.add("Tell me if it rains")
 
     out = @tools.call("status", {})
-    jobs, tasks, scheduled, docs, heartbeat = out.split("\n\n")
+    jobs, tasks, docs, rest = out.split("\n\n")
+    assert_nil rest
     assert_match(/\A# Job history \(3, newest first\)\n- #3 verdict queued queued at .*\n/, jobs)
     assert_match(/- #2 research failed .* \(3m 10s\) error: RuntimeError: x+…$/, jobs)
     refute_includes jobs, "x" * 81 # errors are short
@@ -71,11 +67,6 @@ class StatusTest < Minitest::Test
 
     assert_match(/\A# Documents.*content is not shown here.*\n- #{name} unchecked \d+\/\d+ \d\d:\d\d "Length of winter break"\z/, docs)
     refute_includes out, "The body text"
-
-    # Waiting tasks are listed apart, with the ids cancel_task takes; not as in progress.
-    assert_match(/\A# Scheduled tasks.*\n- #5 .* every day Say it is time to take out the trash \(requested by Emma\)\z/, scheduled)
-    refute_includes tasks, "trash"
-    assert_equal "# Heartbeat checklist (the numbers are for edit_heartbeat's remove)\n1. Tell me if it rains", heartbeat
   end
 
   def test_quarantined_titles_are_not_shown

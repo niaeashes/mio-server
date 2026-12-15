@@ -138,30 +138,31 @@ class AgentTest < Minitest::Test
   end
 
   def test_replies_keep_what_their_job_did_and_the_history_shows_it
-    tools = Mio::Tools.new(db: @db, heartbeat_items: Mio::Heartbeat::Items.new(File.join(Dir.mktmpdir, "hb.md")))
+    cleanser = Mio::Privacy::Cleanser.new(rules: Mio::Privacy::Rules.new, llm: FakeLLM.new(answer('{"verdict":"ok"}')))
+    tools = Mio::Tools.new(db: @db, task_desk: Mio::TaskDesk.new(db: @db, cleanser: cleanser))
     a = Mio::Agent.new(db: @db, llm: nil, tools: tools, persona: persona, config: default_config)
-    ask = enqueue("Let me know if it looks like rain")
-    llm = FakeLLM.new(tool_call("read_history", {}), tool_call("edit_heartbeat", { "add" => "Report if rain looks likely" }),
-                         answer("Added it!"))
+    ask = enqueue("Will it rain tomorrow?")
+    llm = FakeLLM.new(tool_call("read_history", {}), tool_call("create_task", { "question" => "Rain forecast for Tokyo tomorrow" }),
+                         answer("I'll look into it!"))
     a.instance_variable_set(:@llm, llm)
     worker = Mio::Worker.new(db: @db, agent_factory: ->(_) { a }, hub: Mio::Hub.new, persona: persona, logger: Logger.new(File::NULL))
     worker.send(:run, @db.claim_job)
-    reply = @db.messages.last
+    reply = @db.messages.select { _1["kind"] == "chat" }.last
     actions = JSON.parse(reply["actions"])
-    assert_equal ["edit_heartbeat"], actions.map { _1["name"] } # read_history is not kept
-    assert_equal({ "add" => "Report if rain looks likely" }, actions[0]["arguments"])
-    assert_match(/Added/, actions[0]["result"])
+    assert_equal ["create_task"], actions.map { _1["name"] } # read_history is not kept
+    assert_equal({ "question" => "Rain forecast for Tokyo tomorrow" }, actions[0]["arguments"])
+    assert_match(/Created research task/, actions[0]["result"])
 
     # The next job sees the call, its result, then the reply.
     thanks = enqueue("Thanks")
     build = -> { a.send(:initial_state, thanks)["messages"] }
     msgs = build.call
     assert_equal %w[user assistant tool assistant user], msgs.map { _1["role"] }
-    assert_equal "edit_heartbeat", msgs[1]["tool_calls"][0]["function"]["name"]
+    assert_equal "create_task", msgs[1]["tool_calls"][0]["function"]["name"]
     assert_equal actions[0]["id"], msgs[1]["tool_calls"][0]["id"]
     assert_equal actions[0]["id"], msgs[2]["tool_call_id"]
     assert_equal actions[0]["result"], msgs[2]["content"]
-    assert_equal "Added it!", msgs[3]["content"]
+    assert_equal "I'll look into it!", msgs[3]["content"]
     assert_equal JSON.generate(msgs[0..3]), JSON.generate(build.call[0..3]) # same bytes every time
     assert_equal ask["id"], reply["reply_to"]
   end

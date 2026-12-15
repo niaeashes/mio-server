@@ -52,12 +52,6 @@ fetch:
   max_chars: 3000
   timeout: 60
 
-heartbeat:
-  interval: 7200                # seconds; 0 disables heartbeat (scheduled tasks still run)
-  quiet: "22:00-07:00"
-  idle_minutes: 30
-  path: data/heartbeat.md
-
 logs:
   keep_days: 14                 # log lines kept in the DB (shown in the app's Logs) are deleted after this
 

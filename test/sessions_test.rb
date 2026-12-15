@@ -28,7 +28,7 @@ class SessionsTest < Minitest::Test
     m
   end
 
-  # Runs the job of a family message (or a heartbeat) through the worker;
+  # Runs the job of a family message (or another job) through the worker;
   # returns the fake model, which recorded what it was sent.
   def run_job(job, *answers)
     llm = FakeLLM.new(*answers)
@@ -59,11 +59,11 @@ class SessionsTest < Minitest::Test
     job = chat_job(c)
     assert_equal s2, @sessions.for_job(job)
     assert_equal s2, @sessions.for_job(@db.job(job["id"]))
-    @db.enqueue(0, input: Mio::Prompts.heartbeat("- Check the schedule"), tell: "tell_if")
+    @db.enqueue(0, input: "(Not a message from the user.) Check the schedule", tell: "tell_if")
     hb = @db.claim_job
     s3 = @sessions.for_job(hb)
     assert_equal ["reply", nil], @db.session(s3).values_at("kind", "start_message_id")
-    assert_equal s2, @db.latest_chat_session["id"] # a heartbeat does not end the chat session
+    assert_equal s2, @db.latest_chat_session["id"] # a job answering no message does not end the chat session
   end
 
   def test_the_first_chat_session_of_an_older_database_keeps_the_window
@@ -87,8 +87,8 @@ class SessionsTest < Minitest::Test
     assert_includes latest, "join_previous_session"
     assert_includes latest, "I'm home"
 
-    # A heartbeat is a session of its own, with the latest chat session as its preface.
-    @db.enqueue(0, input: Mio::Prompts.heartbeat("- Check the schedule"), tell: "tell_if")
+    # A job answering no message is a session of its own, with the latest chat session as its preface.
+    @db.enqueue(0, input: "(Not a message from the user.) Check the schedule", tell: "tell_if")
     hb = run_job(@db.claim_job, answer("NOTHING_TO_SAY"))
     contents = hb.requests.first[:messages].map { _1["content"].to_s }
     assert(contents.any? { _1.include?("I'm home") })

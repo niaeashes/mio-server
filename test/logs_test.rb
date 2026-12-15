@@ -106,8 +106,8 @@ class LogsTest < Minitest::Test
     assert_includes texts, "message #{msg["id"]} from Emma: Morning"
     assert_includes texts, "reply: Morning!"
 
-    # A heartbeat with nothing to say: its input is not logged, its silence is.
-    @db.enqueue(0, input: Mio::Prompts.heartbeat("- Check the schedule"), tell: "tell_if")
+    # A job that answers no message, with nothing to say: its input is not logged, its silence is.
+    @db.enqueue(0, input: "(Not a message from the user.) Check the schedule", tell: "tell_if")
     hb = @db.claim_job
     quiet = Mio::Agent.new(db: @db, llm: FakeLLM.new(answer("NOTHING_TO_SAY")), tools: Mio::Tools.new(db: @db),
                            persona: persona, config: default_config, logger: @log)
@@ -128,9 +128,9 @@ class LogsTest < Minitest::Test
     @db.enqueue(msg["id"])
     chat = @db.claim_job
     chat_session = sessions.for_job(chat)
-    task = @db.add_task(scope: "internal", kind: "todo", proposed: { "text" => "Take an umbrella" }, content: { "text" => "Take an umbrella" },
-                        origin: "chat", status: "scheduled", due_at: "2026-01-01T09:00:00+09:00", tell: "tell")
-    @db.dispatch_task(task["id"], payload: { "due_at" => task["due_at"], "late_minutes" => 0 }, mindset: "assistant", input: "x")
+    task = @db.add_task(scope: "external", kind: "research", proposed: { "question" => "Take an umbrella" },
+                        content: { "question" => "Take an umbrella" }, origin: "chat", tell: "tell")
+    @db.enqueue(0, mindset: "assistant", input: "x", payload: { "task_id" => task["id"] })
     scheduled = @db.claim_job
     task_session = sessions.for_job(scheduled)
     @log.info("boot")

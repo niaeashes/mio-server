@@ -16,19 +16,14 @@ module Mio
                        "kind: research looks something up on the Web now; the result does not come back here, it arrives separately later. " \
                        "A research task's content is sent outside, so write it in sentences that make sense without the conversation, " \
                        "and leave out anything that could identify the user (names, addresses, school names, workplaces, contact details, etc.) and the user's private circumstances. " \
-                       "Do not use it for what you can answer from your own knowledge. " \
-                       "kind: todo does something at a set time (at), once or repeating; the user is always told then. " \
-                       "Use todo only when the user asks for something at a set time.",
+                       "Do not use it for what you can answer from your own knowledge.",
           parameters: {
             type: "object",
             properties: {
-              kind: { type: "string", enum: %w[research todo], description: "research (research on the Web, now) or todo (something to do at a set time). Defaults to research" },
+              kind: { type: "string", enum: %w[research], description: "research (research on the Web, now). Defaults to research" },
               question: { type: "string", description: "research: what to find out. One sentence that makes sense without the conversation. Use absolute dates. Examples: \"Weather forecast for Tokyo on December 14, 2026\", \"Typical length of elementary school winter break\"" },
               queries: { type: "array", items: { type: "string" }, description: "research: candidate search terms (up to 3)" },
               urls: { type: "array", items: { type: "string" }, description: "research: URLs the user pasted in the message being answered or in the visible conversation that need reading (optional)" },
-              text: { type: "string", description: "todo: what to do at that time. Write the action, not the message. Examples: \"Look up the weather and report it\", \"Say it is time to take out the trash\"" },
-              at: { type: "string", description: "todo: when to do it. An absolute ISO8601 time (e.g. 2026-12-13T07:00:00+09:00). Work out \"tomorrow morning\" and the like from when the message was received" },
-              repeat: { type: "string", enum: %w[daily weekdays weekly], description: "todo: repeat (every day / weekdays / every week). Leave out for a one-off" },
             },
           },
         },
@@ -38,8 +33,8 @@ module Mio
         function: {
           name: "status",
           description: "Shows the current state in one go (read only): the job history (last 10, with time taken and speed), tasks (in progress, and those finished in the last 24 hours), " \
-                       "scheduled tasks (with their #id), recent documents (name and location only; no content), and the heartbeat checklist (numbered). " \
-                       "Use it before saying whether research or a request is in progress, finished or registered, and before cancelling a task or removing a checklist item.",
+                       "and recent documents (name and location only; no content). " \
+                       "Use it before saying whether research or a request is in progress, finished or registered.",
           parameters: { type: "object", properties: {} },
         },
       },
@@ -79,34 +74,6 @@ module Mio
                        "Use it only when the latest message starts with a note about the previous session and the current topic continues it (when \"that thing earlier\", \"it\" and the like refer to that session). " \
                        "Only the session just before can be joined, and only once. For anything earlier, read with read_history / search_history.",
           parameters: { type: "object", properties: {} },
-        },
-      },
-      {
-        type: "function",
-        function: {
-          name: "edit_heartbeat",
-          description: "Adds or removes items in the heartbeat checklist (reviewed every few hours; if there is something to tell, the user is contacted). " \
-                       "See the list and numbers with status. Use only when the user asks.",
-          parameters: {
-            type: "object",
-            properties: {
-              add: { type: "string", description: "The item to add. One sentence: what to watch, and when to report. Example: \"If rain looks likely in Tokyo, say so in the morning\"" },
-              remove: { type: "integer", description: "The number of the item to remove (as shown by status)" },
-            },
-          },
-        },
-      },
-      {
-        type: "function",
-        function: {
-          name: "cancel_task",
-          description: "Cancels a scheduled task, so it no longer runs (a repeating one stops for good). See the tasks and their #id with status. " \
-                       "Use only when the user says it is no longer needed.",
-          parameters: {
-            type: "object",
-            properties: { id: { type: "integer", description: "The task's id (the number after # in status)" } },
-            required: ["id"],
-          },
         },
       },
       {
@@ -199,7 +166,6 @@ module Mio
 
     STATUS = {
       "read_history" => "Rereading earlier conversation", "search_history" => "Searching earlier conversation",
-      "edit_heartbeat" => "Updating the heartbeat", "cancel_task" => "Cancelling a task",
       "create_task" => "Registering a task", "status" => "Checking the records",
       "join_previous_session" => "Recalling earlier conversation", "propose_mindset" => "Writing a proposal",
       "request_credential" => "Asking for a key", "propose_toolset" => "Writing a proposal",
@@ -221,8 +187,7 @@ module Mio
     NO_LIMIT = 2**62 # "before" when there is no visible window (tests, direct calls)
 
     # history_max_chars caps what read_history / search_history return.
-    # heartbeat_items: a Heartbeat::Items, for edit_heartbeat.
-    # task_desk: a TaskDesk, for create_task, cancel_task and status.
+    # task_desk: a TaskDesk, for create_task.
     # documents: a Documents, for status.
     # sessions: a Sessions, for join_previous_session.
     # mindsets: a Mindsets::Store, for propose_mindset, create_task and status.
@@ -230,7 +195,7 @@ module Mio
     # hub: where the form in the chat is published.
     # toolsets: an HTTPToolset::Store, for propose_toolset and status.
     # practices_dir: where the practices are (Practices).
-    def initialize(db:, assistant_name: nil, history_max_chars: 3000, heartbeat_items: nil, task_desk: nil,
+    def initialize(db:, assistant_name: nil, history_max_chars: 3000, task_desk: nil,
                    documents: nil, sessions: nil, mindsets: nil, credentials: nil, hub: nil, toolsets: nil,
                    practices_dir: Practices::DIR)
       @db = db
@@ -240,7 +205,6 @@ module Mio
       @credentials = credentials
       @hub = hub
       @sessions = sessions
-      @heartbeat_items = heartbeat_items
       @task_desk = task_desk
       @documents = documents
       @assistant_name = assistant_name
@@ -257,8 +221,8 @@ module Mio
 
     # context[:before]: id of the oldest turn the model can already see. The
     # history tools only return what lies before it.
-    # context[:speaker]: who sent the message being answered (edit_heartbeat
-    # and create_task note it). context[:mindset] / [:origin] / [:tell] / [:job_id] /
+    # context[:speaker]: who sent the message being answered (create_task
+    # notes it). context[:mindset] / [:origin] / [:tell] / [:job_id] /
     # [:message_id]: the job; a tool outside definitions(mindset) is
     # refused, and some only work in chat (from_family?). context[:tainted]:
     # untrusted material came into the job (Mindsets). context[:session]:
@@ -272,9 +236,7 @@ module Mio
       case name
       when "read_history" then read_history(args["before_id"], args["n"], before: context[:before])
       when "search_history" then search_history(args["query"].to_s, before: context[:before])
-      when "edit_heartbeat" then edit_heartbeat(args["add"], args["remove"], context)
       when "create_task" then create_task(args, context)
-      when "cancel_task" then cancel_task(args["id"], context)
       when "status" then status
       when "join_previous_session" then join_previous_session(context)
       when "propose_mindset" then propose_mindset(args, context)
@@ -288,14 +250,12 @@ module Mio
     end
 
     def status
-      Status.new(db: @db, documents: @documents, task_desk: @task_desk, heartbeat_items: @heartbeat_items, mindsets: @mindsets,
-                 credentials: @credentials, toolsets: @toolsets).text
+      Status.new(db: @db, documents: @documents, mindsets: @mindsets, credentials: @credentials, toolsets: @toolsets).text
     end
 
     # Whether the job answers a family message (context[:message_id]; a
-    # call without a job counts as one): only then may the schedules,
-    # mindsets and credentials be changed. A heartbeat or a task whose time
-    # has come must not rewrite what wakes it.
+    # call without a job counts as one): only then may mindsets and
+    # credentials be changed.
     def self.from_family?(context) = context.fetch(:message_id, 1).to_i.positive?
 
     def read_history(before_id, n, before: nil)
@@ -328,30 +288,6 @@ module Mio
       "##{m["id"]} #{Agent.stamp(m["created_at"])} #{who}: #{text}"
     end
 
-    # Only from a family message: a heartbeat must not rewrite its own
-    # checklist. Each added item notes who asked, so the heartbeat knows whom
-    # it concerns.
-    def edit_heartbeat(add, remove, context = {})
-      return "Error: the heartbeat is not available" unless @heartbeat_items
-      add = add.to_s.strip
-      remove = remove.to_s[/\d+/]&.to_i
-      return NOTHING_TO_EDIT if add.empty? && !remove
-      return "Error: the checklist can be changed only when replying to the user" unless self.class.from_family?(context)
-      done = []
-      done << "Removed: #{@heartbeat_items.remove(remove)}" if remove
-      unless add.empty?
-        add = "#{add} (requested by #{context[:speaker]})" if context[:speaker] && !context[:speaker].empty?
-        done << "Added: #{@heartbeat_items.add(add)}"
-      end
-      done << RENUMBERED if remove
-      done.join("\n")
-    rescue ArgumentError => e
-      "Error: #{e.message}"
-    end
-
-    NOTHING_TO_EDIT = "Error: give add or remove (see the list and numbers with status)"
-    RENUMBERED = "(The numbers have changed. To remove more, check the numbers again with status.)"
-
     # Chat jobs only: other jobs are sessions of their own (Sessions). The
     # definition is offered to them too, refused here, so that every
     # untainted job sends the same tool list.
@@ -367,35 +303,11 @@ module Mio
       return "Error: tasks are not available" unless @task_desk
       kind = args["kind"].to_s.strip
       kind = "research" if kind.empty?
-      return "Error: kind must be research or todo" unless Tasks::KINDS.key?(kind)
+      return "Error: kind must be research" unless Tasks::KINDS.key?(kind)
       if context[:job_id] && @db.tasks_for_job(context[:job_id]) >= MAX_TASKS_PER_JOB
         return "Error: at most #{MAX_TASKS_PER_JOB} tasks can be created in one reply"
       end
-      kind == "todo" ? todo_task(args, context) : research_task(args, context)
-    end
-
-    # Only from a family message, like edit_heartbeat: a heartbeat or a
-    # task's job must not schedule what wakes it.
-    # Cancels a scheduled task (Tasks); the family sees it in status.
-    def cancel_task(id, context = {})
-      return "Error: tasks are not available" unless @task_desk
-      return "Error: a task can be cancelled only when replying to the user" unless self.class.from_family?(context)
-      id = id.to_s[/\d+/]&.to_i or return "Error: give the task's id (see status)"
-      "Cancelled: #{Tasks.describe_scheduled(@task_desk.cancel(id))}"
-    rescue ArgumentError => e
-      "Error: #{e.message}"
-    end
-
-    # A todo task, scheduled for `at` (TaskDesk#schedule). Only from a
-    # family message (see cancel_task).
-    def todo_task(args, context)
-      return "Error: a todo task can be created only when replying to the user" unless self.class.from_family?(context)
-      %w[question queries urls].each { return "Error: #{_1} is for research; a todo task takes text, at and repeat" if args.key?(_1) }
-      task = @task_desk.schedule(text: args["text"], at: args["at"], repeat: args["repeat"], origin: context[:origin] || "chat",
-                                 requested_by: context[:speaker].to_s.empty? ? nil : context[:speaker], origin_job_id: context[:job_id])
-      "Scheduled: #{Tasks.describe_scheduled(task)}"
-    rescue ArgumentError => e
-      "Error: #{e.message}"
+      research_task(args, context)
     end
 
     # An external research task. The desk cleanses it before anything
@@ -404,7 +316,6 @@ module Mio
     # visible window (url_sources); only a chat job answers a family
     # message, so the others may give none.
     def research_task(args, context)
-      %w[text at repeat].each { return "Error: #{_1} is for todo; research runs now and takes question, queries and urls" if args.key?(_1) }
       question = args["question"].to_s.gsub(/\s+/, " ").strip
       return "Error: question is empty" if question.empty?
       return "Error: question can be at most #{MAX_QUESTION_CHARS} characters" if question.length > MAX_QUESTION_CHARS
@@ -429,9 +340,9 @@ module Mio
           "The result does not come back here; it will be reported separately later. Tell the user briefly that you will look into it."
       end
     end
-    private :todo_task, :research_task
+    private :research_task
 
-    # Only from a family message, like edit_heartbeat. Writes a proposal; it
+    # Only from a family message. Writes a proposal; it
     # does nothing until a family member approves it (Mindsets::Store).
     def propose_mindset(args, context = {})
       return "Error: mindsets are not available" unless @mindsets
@@ -507,7 +418,7 @@ module Mio
       "Error: #{e.message}"
     end
 
-    # Only from a family message, like edit_heartbeat: a tainted job never
+    # Only from a family message, like propose_mindset: a tainted job never
     # gets it, so nothing from outside can make Mio ask for a key. What is
     # asked for, and where its value may go, is the slot's (Credentials).
     def request_credential(name, context = {})

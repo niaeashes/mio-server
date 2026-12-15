@@ -71,7 +71,7 @@ module Mio
 
     def initialize(values = {}, logger: nil, env: ENV)
       values = normalize_map(values, "")
-      reject_unknown(values, %w[llms agent research documents mindsets toolsets credentials search fetch heartbeat logs auth db persona time_zone], "")
+      reject_unknown(values, %w[llms agent research documents mindsets toolsets credentials search fetch logs auth db persona time_zone], "")
       # Without llms: an OpenAI-compatible API on this machine, which may see everything.
       llms = normalize_map(values.fetch("llms", { "local" => { "url" => "http://127.0.0.1:11434/v1", "model" => "muse-glimmer:30b-mlx",
                                                                 "timeout" => 900, "data" => "private" } }), "llms")
@@ -164,12 +164,6 @@ module Mio
         raise Error, "fetch.runtime: must be docker or podman, got #{runtime.inspect}"
       end
 
-      @heartbeat = section(values, "heartbeat", { "interval" => 7200, "quiet" => "22:00-07:00", "idle_minutes" => 30,
-                                                "path" => "data/heartbeat.md" })
-      @heartbeat["quiet"] = string(@heartbeat, "quiet", "heartbeat.quiet") || ""
-      @heartbeat["path"] = string(@heartbeat, "path", "heartbeat.path") || ""
-      numbers(@heartbeat, "heartbeat", { "interval" => :integer, "idle_minutes" => :integer })
-
       @logs = section(values, "logs", { "keep_days" => 14 })
       numbers(@logs, "logs", { "keep_days" => :integer })
       raise Error, "logs.keep_days: must be at least 1" if @logs["keep_days"] < 1
@@ -224,10 +218,6 @@ module Mio
     def reply_target_chars = @agent["reply_chars"]
     # Minutes of silence after which a family message starts a new chat session (Sessions).
     def session_gap_minutes = @agent["session_gap_minutes"]
-    def heartbeat_interval = @heartbeat["interval"]
-    def heartbeat_quiet = @heartbeat["quiet"]
-    def heartbeat_idle_minutes = @heartbeat["idle_minutes"]
-    def heartbeat_path = project_path(@heartbeat["path"])
     # Days the log lines kept in the DB (see Logs) are kept.
     def log_keep_days = @logs["keep_days"]
     # Where the sign-in page is served (the server URL the app uses). Always set.

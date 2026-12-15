@@ -36,7 +36,7 @@ module Mio
         reply_to    INTEGER,                  -- a reply: the family message it answers in the chat
         status      TEXT NOT NULL,            -- queued / running / done / failed
         state       TEXT,                     -- JSON checkpoint of the agent loop; cleared when the job ends
-        payload     TEXT,                     -- JSON {task_id} of the task it is for; a task's time: also due_at, late_minutes
+        payload     TEXT,                     -- JSON {task_id} of the task it is for
         session     INTEGER,                  -- the session it runs in (sessions.id); set when it starts; NULL in older jobs
         error       TEXT,
         created_at  TEXT NOT NULL,
@@ -96,22 +96,18 @@ module Mio
       -- goes out; cleansed first) / internal (stays in the house).
       -- proposed is what the model wrote; content is what the task works
       -- on (external: after cleansing), NULL until then and when blocked.
-      -- A task with a time waits for due_at as scheduled; the Router hands
-      -- it out then (Router#dispatch).
       CREATE TABLE IF NOT EXISTS tasks (
         id             INTEGER PRIMARY KEY AUTOINCREMENT,
         scope          TEXT NOT NULL,
-        kind           TEXT NOT NULL,         -- research / todo
+        kind           TEXT NOT NULL,         -- research
         proposed       TEXT NOT NULL,         -- JSON
-        content        TEXT,                  -- JSON; todo: {text}
+        content        TEXT,                  -- JSON
         requested_by   TEXT,
-        origin         TEXT NOT NULL,         -- the Mindset of the job that asked for it: chat / heartbeat / assistant
+        origin         TEXT NOT NULL,         -- what asked for it: chat / report
         origin_job_id  INTEGER,
         reply_to       INTEGER,               -- chat: the family message that asked
         url_sources    TEXT,                  -- JSON {url => message id it was pasted in}; stays inside
-        status         TEXT NOT NULL,         -- scheduled / proposed / cleansed / queued / running / done / failed / blocked / cancelled
-        due_at         TEXT,                  -- scheduled: the next time to run (ISO8601); NULL: at once
-        repeat         TEXT,                  -- daily / weekdays / weekly (Tasks::REPEATS); NULL: once
+        status         TEXT NOT NULL,         -- proposed / cleansed / queued / running / done / failed / blocked
         tell           TEXT,                  -- tell (always tell the family) / tell_if (only when there is something to tell)
         blocked_reason TEXT,
         document       TEXT,                  -- the result's file name (see Documents)
@@ -213,7 +209,6 @@ module Mio
       add_column("jobs", "answer_as", "TEXT NOT NULL DEFAULT 'reply'")
       add_column("jobs", "tell", "TEXT NOT NULL DEFAULT 'tell'")
       add_column("jobs", "reply_to", "INTEGER")
-      # ... and before reminder jobs.
       add_column("jobs", "payload", "TEXT")
       # ... and before replies kept what their job did.
       add_column("messages", "actions", "TEXT")
@@ -237,11 +232,8 @@ module Mio
       # ... and before tasks were routed to a Mindset.
       add_column("tasks", "mindset", "TEXT")
       migrate_research_cards(logger)
-      # ... and before tasks had a time.
-      add_column("tasks", "due_at", "TEXT")
-      add_column("tasks", "repeat", "TEXT")
+      # ... and before tasks said how the family is told.
       add_column("tasks", "tell", "TEXT")
-      migrate_reminders(logger)
       migrate_job_kinds if columns("jobs").include?("legacy_kind")
       # allowed_urls, if an old database has it, is no longer read: a task's
       # URLs are looked up in the messages it answers (url_source).
@@ -284,8 +276,8 @@ module Mio
     # [from, before), followed by the reply to it, as [[user, reply...], ...].
     # Acks and errors are UI-only. Grouping by thread keeps roles alternating
     # even when several messages were sent before the first reply arrived.
-    # Assistant chat messages that answer nothing (a heartbeat or reminder
-    # speaking up) are turns of their own, [[assistant]], in id order.
+    # Assistant chat messages that answer nothing (a report speaking up)
+    # are turns of their own, [[assistant]], in id order.
     # With limit, only the last `limit` user turns (and the unanswering
     # messages after the first of them).
     def history_turns(before:, from: 0, limit: nil)
@@ -323,10 +315,6 @@ module Mio
 
     # An id greater than every message's, for a prompt that is not stored.
     def next_message_id = sync { @db.get_first_value("SELECT COALESCE(MAX(id), 0) + 1 FROM messages") }
-
-    def last_user_message_at
-      sync { @db.get_first_value("SELECT created_at FROM messages WHERE role = 'user' AND kind = 'chat' ORDER BY id DESC LIMIT 1") }
-    end
 
     # Number of turns (user chat messages) before the given id, and when the
     # oldest of them was sent.
@@ -480,12 +468,6 @@ module Mio
       sync { @db.get_first_value("SELECT COUNT(*) FROM jobs WHERE status IN ('queued', 'running') #{side_filter(true)}") }
     end
 
-    # Any of the inside's jobs waiting or running. The outside runs on its
-    # own and does not count.
-    def busy?
-      sync { !@db.execute("SELECT 1 FROM jobs WHERE status IN ('queued', 'running') #{side_filter(false)} LIMIT 1").empty? }
-    end
-
     # --- logs ---------------------------------------------------------------
 
     def add_log(level:, text:, job_id: nil, session: nil)
@@ -597,72 +579,22 @@ module Mio
     # A task moves on through Tasks; see there.
 
     # url_sources: {url => message id}, where each URL of the task was pasted.
-    # A scheduled task (status: "scheduled") has its content from the start
-    # and waits for due_at.
     def add_task(scope:, kind:, proposed:, origin:, requested_by: nil, origin_job_id: nil, reply_to: nil, url_sources: nil,
-                 content: nil, status: "proposed", due_at: nil, repeat: nil, tell: nil)
+                 content: nil, status: "proposed", tell: nil)
       sources = url_sources && !url_sources.empty? ? JSON.generate(url_sources) : nil
       values = [scope, kind, JSON.generate(proposed), content && JSON.generate(content), requested_by, origin, origin_job_id, reply_to,
-                sources, status, due_at, repeat, tell, now]
+                sources, status, tell, now]
       sync do
         @db.execute(<<~SQL, values)
           INSERT INTO tasks (scope, kind, proposed, content, requested_by, origin, origin_job_id, reply_to, url_sources, status,
-                             due_at, repeat, tell, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                             tell, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         SQL
         task_row(@db.execute("SELECT * FROM tasks WHERE id = ?", [@db.last_insert_row_id]).first)
       end
     end
 
     def task(id) = sync { task_row(@db.execute("SELECT * FROM tasks WHERE id = ?", [id]).first) }
-
-    # Tasks waiting for their time, by id (kind: only that kind).
-    def scheduled_tasks(kind: nil)
-      sql = "SELECT * FROM tasks WHERE status = 'scheduled' #{"AND kind = ?" if kind} ORDER BY id"
-      sync { @db.execute(sql, kind ? [kind] : []).map { task_row(_1) } }
-    end
-
-    # scheduled -> cancelled; false when it is no longer waiting.
-    def cancel_task(id)
-      sync do
-        @db.execute("UPDATE tasks SET status = 'cancelled', finished_at = ? WHERE id = ? AND status = 'scheduled'", [now, id])
-        @db.changes == 1
-      end
-    end
-
-    # Hands out a scheduled task whose time has come, in one transaction,
-    # so it never runs twice: queues its job (unless payload is nil: a
-    # skipped time) and either moves it on to next_due_at (repeating; it
-    # stays scheduled) or makes it queued (once). Returns the job's id, or
-    # nil when nothing was queued (skipped, or no longer scheduled).
-    # mindset: the one the Router chose; the job runs it, the task records
-    # it. spec: the job's input and the rest (insert_job).
-    def dispatch_task(id, payload:, mindset:, next_due_at: nil, **spec)
-      sync do
-        job_id = nil
-        @db.transaction do
-          if next_due_at
-            @db.execute("UPDATE tasks SET due_at = ?, mindset = COALESCE(?, mindset) WHERE id = ? AND status = 'scheduled'",
-                        [next_due_at, mindset, id])
-          else
-            @db.execute("UPDATE tasks SET status = 'queued', mindset = ? WHERE id = ? AND status = 'scheduled'", [mindset, id])
-          end
-          job_id = insert_job(0, mindset, payload.merge("task_id" => id), spec) if payload && @db.changes == 1
-        end
-        job_id
-      end
-    end
-
-    # A one-off scheduled task's run: queued -> running, then -> done /
-    # failed. A repeating one stays scheduled, so neither touches it.
-    def start_scheduled_run(id) = sync { @db.execute("UPDATE tasks SET status = 'running' WHERE id = ? AND status = 'queued'", [id]) }
-
-    def end_scheduled_run(id, status:, error: nil)
-      sync do
-        @db.execute("UPDATE tasks SET status = ?, error = ?, finished_at = ? WHERE id = ? AND status IN ('queued', 'running')",
-                    [status, error, now, id])
-      end
-    end
 
     # proposed -> cleansed, with what the task will work on.
     def cleanse_task(id, content)
@@ -709,8 +641,7 @@ module Mio
     end
 
     ACTIVE_TASK = %w[proposed cleansed queued running].freeze
-    # Scheduled tasks are neither: they wait (status lists them apart).
-    ENDED_TASK = %w[done failed blocked cancelled].freeze
+    ENDED_TASK = %w[done failed blocked].freeze
 
     # Tasks not ended yet, oldest first.
     def active_tasks(limit: 10)
@@ -986,51 +917,12 @@ module Mio
       logger&.info("moved #{rows.size} research cards to tasks (the old table is kept as research_cards_migrated)")
     end
 
-    # reminders (before tasks had a time) become todo tasks: a pending one
-    # scheduled, a finished one done. A reminder job still waiting (or
-    # interrupted) gets a one-off task of its own, from what its payload
-    # says (Worker#adopt then gives it its input). The old table is kept,
-    # renamed, out of the way.
-    def migrate_reminders(logger)
-      return unless @db.get_first_value("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'reminders'")
-      rows = @db.execute("SELECT * FROM reminders ORDER BY id")
-      jobs = if columns("jobs").include?("legacy_kind")
-               @db.execute("SELECT * FROM jobs WHERE legacy_kind = 'reminder' AND status IN ('queued', 'running') ORDER BY id")
-             else
-               []
-             end
-      @db.transaction do
-        rows.each do |r|
-          migrated_todo(r["text"], requested_by: r["requested_by"], status: r["done_at"] ? "done" : "scheduled", due_at: r["due_at"],
-                        repeat: r["repeat"], created_at: r["created_at"], finished_at: r["done_at"])
-        end
-        jobs.each do |j|
-          p = j["payload"] ? JSON.parse(j["payload"]) : {}
-          id = migrated_todo(p["text"].to_s, requested_by: p["requested_by"], status: "queued", due_at: p["due_at"], repeat: nil,
-                             created_at: j["created_at"], finished_at: nil)
-          payload = { "task_id" => id, "due_at" => p["due_at"], "late_minutes" => p["late_minutes"].to_i }
-          @db.execute("UPDATE jobs SET payload = ? WHERE id = ?", [JSON.generate(payload), j["id"]])
-        end
-        @db.execute("ALTER TABLE reminders RENAME TO reminders_migrated")
-      end
-      logger&.info("moved #{rows.size} reminders to tasks (the old table is kept as reminders_migrated)")
-    end
-
     # Jobs that named a kind: research runs outside and leaves a document;
     # a chat job replies to its message. The others waiting have no input
     # yet (Worker#adopt).
     def migrate_job_kinds
       @db.execute("UPDATE jobs SET mindset = 'research', answer_as = 'document' WHERE legacy_kind = 'research' AND mindset = 'assistant'")
       @db.execute("UPDATE jobs SET reply_to = message_id WHERE message_id > 0 AND reply_to IS NULL")
-    end
-
-    def migrated_todo(text, requested_by:, status:, due_at:, repeat:, created_at:, finished_at:)
-      content = JSON.generate({ "text" => text })
-      @db.execute(<<~SQL, [content, content, requested_by, status, due_at, repeat, created_at, finished_at])
-        INSERT INTO tasks (scope, kind, proposed, content, requested_by, origin, status, due_at, repeat, tell, mindset, created_at, finished_at)
-        VALUES ('internal', 'todo', ?, ?, ?, 'chat', ?, ?, ?, 'tell', 'assistant', ?, ?)
-      SQL
-      @db.last_insert_row_id
     end
 
     def row(h) = h && h.select { |k, _| k.is_a?(String) }

@@ -7,13 +7,13 @@ class MindsetsTest < Minitest::Test
   def names(defs) = defs.map { _1.dig(:function, :name) }
 
   def test_every_built_in_tool_is_in_exactly_one_toolset
-    all = [M::RECORDS, M::SESSION, M::SCHEDULES, M::TASKS, M::MINDSETS, M::CREDENTIALS, M::FETCH].flat_map(&:tools)
+    all = [M::RECORDS, M::SESSION, M::TASKS, M::MINDSETS, M::CREDENTIALS, M::FETCH].flat_map(&:tools)
     assert_equal names(M.catalog).sort, all.sort
     assert_equal all.uniq, all
   end
 
   # Built in: the assistant (the simplest one that works), research and the
-  # router. What a job is (heartbeat, inspect, ...) is its cause, not a Mindset.
+  # router. What a job is (inspect, report, ...) is its cause, not a Mindset.
   def test_the_built_in_mindsets
     assert_equal Mio::Tools::DEFINITIONS, M::ASSISTANT.definitions
     assert_equal %w[status read_history search_history], names(M::ASSISTANT.definitions(tainted: true))
@@ -54,7 +54,7 @@ class MindsetsTest < Minitest::Test
     # and the job may still read it.
     mail = M::Toolset.new(name: "mail", tools: %w[read_mail], egress: :internal, private_input: true, untrusted_output: true, effect: :read)
     m = M::Mindset.new(name: "m", toolsets: [M::RECORDS, M::TASKS, mail])
-    assert_equal %w[status read_history search_history create_task cancel_task read_mail], m.tool_names
+    assert_equal %w[status read_history search_history create_task read_mail], m.tool_names
     assert_equal %w[status read_history search_history read_mail], m.tool_names(tainted: true)
     refute m.allowed?("create_task", tainted: true)
     # Beside a place outside (external), it is refused outright.
@@ -83,7 +83,6 @@ class MindsetsTest < Minitest::Test
     db = Mio::DB.new(":memory:")
     tools = Mio::Tools.new(db: db)
     assert_equal %w[status read_history search_history], names(tools.definitions("assistant", tainted: true))
-    assert_equal "Error: edit_heartbeat cannot be used now", tools.call("edit_heartbeat", { "add" => "x" }, { tainted: true })
     assert_equal "Error: create_task cannot be used now", tools.call("create_task", { "question" => "x" }, { tainted: true })
   end
 end

@@ -24,8 +24,7 @@ class ResearchTest < Minitest::Test
   def desk(llm = checker, cleanser: self.cleanser(llm)) = Mio::TaskDesk.new(db: @db, cleanser: cleanser, hub: @hub,
                                                                             on_queued: -> { @queued += 1 })
 
-  def tools(desk = self.desk) = Mio::Tools.new(db: @db, task_desk: desk, documents: documents,
-                                               heartbeat_items: Mio::Heartbeat::Items.new(File.join(@dir, "hb.md")))
+  def tools(desk = self.desk) = Mio::Tools.new(db: @db, task_desk: desk, documents: documents)
 
   # The researcher with web search (the tavily practice followed).
   def research(llm, search: FakeSearch.new([]), fetcher: FakeFetcher.new, report_chars: 600, mindset: SEARCHING_RESEARCH)
@@ -290,12 +289,12 @@ class ResearchTest < Minitest::Test
        https://pasted.example/ https://early.example/ https://later.example/].each do |url|
       assert_includes t.create_task({ "question" => "q", "urls" => [url] }, chat), "URLs the user pasted", url
     end
-    # A heartbeat or assistant job answers no family message: no urls at all.
-    [{ cause: "heartbeat", message_id: 0 }, { mindset: "assistant", message_id: 0 }, {}].each do |ctx|
+    # A job that answers no family message: no urls at all.
+    [{ message_id: 0 }, { mindset: "assistant", message_id: 0 }, {}].each do |ctx|
       assert_includes t.create_task({ "question" => "q", "urls" => ["https://pasted.example/a"] }, ctx), "urls cannot be given", ctx.inspect
     end
     assert_includes t.create_task({ "question" => "q", "queries" => %w[a b c d] }, chat), "at most 3"
-    assert_includes t.create_task({ "question" => "q", "kind" => "mail" }, chat), "must be research or todo"
+    assert_includes t.create_task({ "question" => "q", "kind" => "mail" }, chat), "must be research"
     assert_nil @db.task(1)
     # Normalized on both sides: the host's case and the fragment do not matter.
     urls = '["https://PASTED.example/a", "https://here.example/b"]'
@@ -362,13 +361,11 @@ class ResearchTest < Minitest::Test
     assert_equal ["assistant", 1, "verdict", { "task_id" => 1 }], job.values_at("mindset", "tainted", "answer_as", "payload")
     assert_includes job["input"], "## Findings\n- 10% chance of rain" # what it took in is on record
     before = @db.messages.size
-    inspector = FakeLLM.new(tool_call("create_task", { "kind" => "todo", "at" => "2099-01-01T07:00", "text" => "x" }),
-                               tool_call("create_task", { "question" => "More" }),
+    inspector = FakeLLM.new(tool_call("create_task", { "question" => "More" }),
                                tool_call("request_research", { "question" => "More" }), # the old name
-                               tool_call("edit_heartbeat", { "add" => "x" }),
                                answer("CHECKED"))
     worker(agent(inspector, t)).send(:run, job)
-    assert_equal 5, inspector.requests.size # no rewrite
+    assert_equal 3, inspector.requests.size # no rewrite
     names = inspector.requests.first[:tools].map { _1.dig(:function, :name) }
     assert_equal %w[status read_history search_history], names
     prompt = inspector.requests.first[:messages].last["content"]
@@ -376,10 +373,6 @@ class ResearchTest < Minitest::Test
     assert_includes prompt, "## Findings\n- 10% chance of rain" # the whole document
     assert_includes inspector.requests[1][:messages].last["content"], "create_task cannot be used now"
     assert_includes inspector.requests[2][:messages].last["content"], "create_task cannot be used now"
-    assert_includes inspector.requests[3][:messages].last["content"], "create_task cannot be used now"
-    assert_includes inspector.requests[4][:messages].last["content"], "edit_heartbeat cannot be used now"
-    assert_empty @db.scheduled_tasks
-    refute File.exist?(File.join(@dir, "hb.md"))
     assert_equal 1, @db.tasks_for_job(1) + @db.tasks_for_job(job["id"]) # no chain
     assert_equal before, @db.messages.size # it says nothing
     assert_equal ["done", "checked"], [@db.job(job["id"])["status"], documents.locate(name)]
@@ -527,14 +520,15 @@ class ResearchTest < Minitest::Test
     end
   end
 
-  def test_heartbeat_task_report_may_stay_silent
-    @db.enqueue(0, input: Mio::Prompts.heartbeat("- Tell me if it rains"), tell: "tell_if")
+  # A job told only when there is something to tell asks for research told the same way.
+  def test_a_task_from_a_job_that_may_stay_silent_may_stay_silent_too
+    @db.enqueue(0, input: "(Not a message from the user.) Tell them only if it rains.", tell: "tell_if")
     t = tools
     hb = Mio::Agent.new(db: @db, llm: FakeLLM.new(tool_call("create_task", { "question" => "Tomorrow's weather in Tokyo" }),
                                                         answer(Mio::Prompts::NOTHING_TO_SAY)),
                         tools: t, persona: persona, config: @cfg)
     worker(hb).send(:run, @db.claim_job(outside: false))
-    assert_equal ["heartbeat", nil, "tell_if"], @db.task(1).values_at("origin", "reply_to", "tell")
+    assert_equal ["report", nil, "tell_if"], @db.task(1).values_at("origin", "reply_to", "tell")
     research_worker(FakeLLM.new(answer("Sunny"))).run(@db.claim_job(outside: true))
     inspect_document("CHECKED", t)
     reporter = FakeLLM.new(answer(Mio::Prompts::NOTHING_TO_SAY))

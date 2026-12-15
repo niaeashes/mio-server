@@ -18,16 +18,16 @@ module Mio
     # 2: /api/mindsets; 3: /api/credentials, credential_request / credential_note messages; 4: /api/toolsets;
     # 5: tasks carry due_at / repeat / tell, kind todo, status scheduled / cancelled; /api/status has no reminders
     # (they are tasks); jobs carry mindset (the Mindset each went to) and answer_as (reply / verdict / document);
-    # kind stays, as it was
-    API_VERSION = 5
+    # kind stays, as it was; 6: no heartbeat (/api/status has no heartbeat) and no todo tasks (tasks no longer carry
+    # due_at / repeat; no status scheduled / cancelled)
+    API_VERSION = 6
     MIN_APP_API = 1
 
     MAX_MESSAGE_CHARS = 4000
 
     TASKS = 100
     JOBS = 30
-    TASK_KEYS = %w[id scope kind status requested_by origin blocked_reason error document mindset created_at finished_at due_at repeat
-                   tell].freeze
+    TASK_KEYS = %w[id scope kind status requested_by origin blocked_reason error document mindset created_at finished_at tell].freeze
     JOB_KEYS = %w[id mindset answer_as status error created_at started_at finished_at session inferences input_tokens output_tokens
                   generation_ms].freeze
     LOGS = 200
@@ -47,13 +47,12 @@ module Mio
       "referrer-policy" => "no-referrer",
     }.freeze
 
-    # heartbeat_items: a Heartbeat::Items (for /api/status).
     # sessions: a Sessions (for /api/logs). clock: now, for the usage's month.
     # usage_links: [{"llm", "url"}], each endpoint's own usage page
     # (llms.<name>.usage, checked to be http(s) by Config).
     # auth: an Auth (required). mindsets: a Mindsets::Store. credentials: a
     # Credentials::Store. toolsets: an HTTPToolset::Store.
-    def initialize(db:, hub:, worker:, persona:, auth:, documents: nil, heartbeat_items: nil, sessions: nil,
+    def initialize(db:, hub:, worker:, persona:, auth:, documents: nil, sessions: nil,
                    clock: -> { Time.now }, usage_links: [], logger: nil, mindsets: nil, credentials: nil, toolsets: nil)
       @db = db
       @toolsets = toolsets
@@ -68,7 +67,6 @@ module Mio
       @worker = worker
       @persona = persona
       @documents = documents
-      @heartbeat_items = heartbeat_items
     end
 
     def call(env)
@@ -184,8 +182,8 @@ module Mio
     end
 
     # What the app shows of a task: what it works on (or what was proposed,
-    # when it never got that far; a todo task's text as its question), and
-    # its document's title. url_sources stays inside.
+    # when it never got that far), and its document's title. url_sources
+    # stays inside.
     def self.task_json(t, document_titles = {})
       content = Tasks.content(t)
       t.slice(*TASK_KEYS).merge("question" => Tasks.question(t), "queries" => Array(content["queries"]),
@@ -203,22 +201,14 @@ module Mio
     def status_json
       {
         jobs: @db.recent_jobs(limit: JOBS).map { |j| j.slice(*JOB_KEYS).merge("kind" => old_job_kind(j)) },
-        heartbeat: @heartbeat_items ? @heartbeat_items.list : [],
         usage: usage_json
       }
     end
 
-    # A job's kind, as apps before API 4 read it: chat / heartbeat /
-    # reminder / report / research.
+    # A job's kind, as apps before API 4 read it: chat / report / research.
     def old_job_kind(j)
       return "chat" if j["message_id"].to_i.positive?
-      return "research" unless Mindsets::INSIDE.key?(j["mindset"])
-      return "report" if j["answer_as"] == "verdict"
-      task = (id = DB.task_id(j["payload"] && JSON.parse(j["payload"]))) && @db.task(id)
-      return "heartbeat" unless task
-      task["kind"] == "todo" ? "reminder" : "report"
-    rescue JSON::ParserError
-      "heartbeat"
+      Mindsets::INSIDE.key?(j["mindset"]) ? "report" : "research"
     end
 
     # What the models cost, from the inferences recorded: this month (local
