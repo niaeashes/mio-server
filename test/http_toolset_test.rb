@@ -153,7 +153,6 @@ class HTTPToolsetTest < Minitest::Test
     assert web.handles?("forecast", mindset)
     assert_equal "1. Tokyo\n   https://open.example/a\n   see https://other.example/b", web.call("forecast", {}, mindset:, state:)
     assert_equal ["https://open.example/a"], state["allowed"]
-    assert_equal "Tokyo", state["titles"]["https://open.example/a"]
     assert_includes web.call("web_fetch", { "url" => "https://other.example/b" }, mindset:, state:), "cannot be fetched"
     assert_includes web.call("web_fetch", { "url" => "https://open.example/a" }, mindset:, state:), "This is the body."
     assert_equal ["https://open.example/a"], fetcher.urls

@@ -22,27 +22,26 @@ module Mio
         session_id   INTEGER NOT NULL,          -- the session (a number; see Sessions)
         seq          INTEGER NOT NULL,          -- its place in the session, from 1
         role         TEXT NOT NULL,             -- user / assistant / tool (never system)
-        origin       TEXT NOT NULL,             -- family (a family member wrote it) / model (the model answered it) / system (the server put it there: a job's input, an event delivered as fetch_events, a tool call cut off)
-        content      TEXT,                      -- user: as written (the time is added when sent); assistant: what the model said; tool: the result
+        content      TEXT,                      -- user: as written (the time is added when sent); assistant: what the model said ('' when nothing); tool: the result
         tool_calls   TEXT,                      -- assistant: JSON [{id, function: {name, arguments}}]
         tool_call_id TEXT,                      -- tool: the call it answers
         name         TEXT,                      -- tool: the tool's name
-        speaker      TEXT,                      -- family: "user:<id>"
+        speaker      TEXT,                      -- a family message: "user:<id>"
         speaker_name TEXT,
         user_id      INTEGER,
         job_id       INTEGER,                   -- the job that wrote it (NULL: a family message)
-        said         INTEGER NOT NULL DEFAULT 0, -- 1: part of the conversation (a family message, or what Mio said to them); what the history tools read and search
         created_at   TEXT NOT NULL,
         UNIQUE (session_id, seq)
       );
-      CREATE INDEX IF NOT EXISTS records_said ON records(said, id);
-      -- Full-text index over what was said. trigram works for Japanese, which
-      -- has no spaces; terms shorter than 3 characters fall back to LIKE (see
-      -- search_records).
+      -- Full-text index over what may be said (user and assistant records
+      -- with content; searches keep to the conversation, see CONVERSATION).
+      -- trigram works for Japanese, which has no spaces; terms shorter than 3
+      -- characters fall back to LIKE (see search_records).
       CREATE VIRTUAL TABLE IF NOT EXISTS records_fts USING fts5(
         content, content='records', content_rowid='id', tokenize='trigram'
       );
-      CREATE TRIGGER IF NOT EXISTS records_fts_insert AFTER INSERT ON records WHEN new.said = 1 BEGIN
+      CREATE TRIGGER IF NOT EXISTS records_fts_insert AFTER INSERT ON records
+      WHEN new.role IN ('user', 'assistant') AND COALESCE(new.content, '') != '' BEGIN
         INSERT INTO records_fts (rowid, content) VALUES (new.id, new.content);
       END;
       -- What happened in the house that the chat should hear of (see
@@ -69,8 +68,8 @@ module Mio
         tell        TEXT NOT NULL DEFAULT 'tell', -- no longer used
         reply_to    INTEGER,                  -- no longer used
         status      TEXT NOT NULL,            -- queued / running / done / failed; a chat also waiting (for its next input), and failed is not its end (Chats)
-        state       TEXT,                     -- JSON: what the job may open on the Web, and the titles it saw (WebTools); cleared when the job ends
-        payload     TEXT,                     -- JSON {task_id} of the task it is for; {task_id, document} for the check of that document
+        state       TEXT,                     -- JSON: what the job may open on the Web (WebTools); cleared when the job ends
+        payload     TEXT,                     -- JSON {task_id} of the task it is for
         session     INTEGER,                  -- the session it runs in (a number; see Sessions); a chat's is set when it is made
         continues   INTEGER,                  -- the chat: the session before, joined with join_previous_session; the model sees that one first
         window_start INTEGER,                 -- the chat: the first record sent to the model (Agent#window)
@@ -120,11 +119,10 @@ module Mio
         proposed       TEXT NOT NULL,         -- JSON
         content        TEXT,                  -- JSON
         requested_by   TEXT,
-        origin         TEXT NOT NULL,         -- what asked for it: chat / report
-        origin_job_id  INTEGER,
-        reply_to       INTEGER,               -- chat: the family message (records.id) it was asked after
+        origin_job_id  INTEGER,               -- the chat job it was asked in
+        reply_to       INTEGER,               -- the family message (records.id) it was asked after
         url_sources    TEXT,                  -- JSON {url => records.id of the family message it was pasted in}; stays inside
-        status         TEXT NOT NULL,         -- proposed / cleansed / queued / running (until its result is checked) / done / failed / blocked
+        status         TEXT NOT NULL,         -- proposed / cleansed / queued / running / done / failed / blocked
         blocked_reason TEXT,
         document       TEXT,                  -- the result's file name (see Documents)
         mindset        TEXT,                  -- the Mindset it ran with, chosen when it starts (Router)
@@ -222,18 +220,17 @@ module Mio
     # --- records (see Records) ----------------------------------------------
 
     # Appends one record at the end of its session. tool_calls: [{id,
-    # function: {name, arguments}}]. said: whether it is part of the
-    # conversation (Records.said?).
-    def add_record(session_id:, role:, origin:, content: nil, tool_calls: nil, tool_call_id: nil, name: nil, speaker: nil,
-                   speaker_name: nil, user_id: nil, job_id: nil, said: false)
+    # function: {name, arguments}}].
+    def add_record(session_id:, role:, content: nil, tool_calls: nil, tool_call_id: nil, name: nil, speaker: nil,
+                   speaker_name: nil, user_id: nil, job_id: nil)
       calls = tool_calls && !tool_calls.empty? ? JSON.generate(tool_calls) : nil
       sync do
         @db.transaction do
           seq = @db.get_first_value("SELECT COALESCE(MAX(seq), 0) + 1 FROM records WHERE session_id = ?", [session_id])
-          @db.execute(<<~SQL, [session_id, seq, role, origin, content, calls, tool_call_id, name, speaker, speaker_name, user_id, job_id, said ? 1 : 0, now])
-            INSERT INTO records (session_id, seq, role, origin, content, tool_calls, tool_call_id, name, speaker, speaker_name, user_id,
-                                 job_id, said, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          @db.execute(<<~SQL, [session_id, seq, role, content, calls, tool_call_id, name, speaker, speaker_name, user_id, job_id, now])
+            INSERT INTO records (session_id, seq, role, content, tool_calls, tool_call_id, name, speaker, speaker_name, user_id,
+                                 job_id, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           SQL
         end
         record_row(@db.execute("SELECT * FROM records WHERE id = ?", [@db.last_insert_row_id]).first)
@@ -280,14 +277,14 @@ module Mio
       sync { record_row(@db.execute("SELECT * FROM records WHERE session_id = ? ORDER BY id DESC LIMIT 1", [session_id]).first) }
     end
 
-    # The latest / first record of the session that was said (a family
-    # message, or what Mio said); family: only family messages.
+    # The latest / first record of the session that was said (see SAID);
+    # family: only family messages.
     def last_said(session_id, family: false)
-      sync { record_row(@db.execute("SELECT * FROM records WHERE session_id = ? AND said = 1 #{FAMILY if family} ORDER BY id DESC LIMIT 1", [session_id]).first) }
+      sync { record_row(@db.execute("SELECT * FROM records WHERE session_id = ? AND #{SAID} #{FAMILY if family} ORDER BY id DESC LIMIT 1", [session_id]).first) }
     end
 
     def first_said(session_id, family: false)
-      sync { record_row(@db.execute("SELECT * FROM records WHERE session_id = ? AND said = 1 #{FAMILY if family} ORDER BY id LIMIT 1", [session_id]).first) }
+      sync { record_row(@db.execute("SELECT * FROM records WHERE session_id = ? AND #{SAID} #{FAMILY if family} ORDER BY id LIMIT 1", [session_id]).first) }
     end
 
     # Whether a family message came into the session after record `id`.
@@ -301,11 +298,21 @@ module Mio
     def said_records(before:, from: 0, limit: nil)
       sync do
         if limit
-          first = @db.execute("SELECT id FROM records WHERE said = 1 #{FAMILY} AND id >= ? AND id < ? ORDER BY id DESC LIMIT 1 OFFSET ?",
+          first = @db.execute("SELECT id FROM records WHERE #{SAID} #{FAMILY} AND id >= ? AND id < ? ORDER BY id DESC LIMIT 1 OFFSET ?",
                               [from, before, limit - 1]).first
           from = first["id"] if first
         end
-        @db.execute("SELECT * FROM records WHERE said = 1 AND id >= ? AND id < ? ORDER BY id", [from, before]).map { record_row(_1) }
+        @db.execute("SELECT * FROM records WHERE #{SAID} AND id >= ? AND id < ? ORDER BY id", [from, before]).map { record_row(_1) }
+      end
+    end
+
+    # What was said around record `id`: up to `before` records up to it (it
+    # included), and up to `after` records after it, in id order.
+    def said_around(id, before:, after:)
+      sync do
+        earlier = @db.execute("SELECT * FROM records WHERE #{SAID} AND id <= ? ORDER BY id DESC LIMIT ?", [id, before]).reverse
+        later = @db.execute("SELECT * FROM records WHERE #{SAID} AND id > ? ORDER BY id LIMIT ?", [id, after])
+        (earlier + later).map { record_row(_1) }
       end
     end
 
@@ -313,7 +320,7 @@ module Mio
     # oldest of them was written.
     def said_summary(before:)
       sync do
-        r = @db.execute("SELECT COUNT(*) AS n, MIN(created_at) AS oldest FROM records WHERE said = 1 #{FAMILY} AND id < ?", [before]).first
+        r = @db.execute("SELECT COUNT(*) AS n, MIN(created_at) AS oldest FROM records WHERE #{SAID} #{FAMILY} AND id < ?", [before]).first
         { count: r["n"], oldest_at: r["oldest"] }
       end
     end
@@ -337,7 +344,7 @@ module Mio
         @db.execute(<<~SQL, [*params, before, limit]).map { record_row(_1.except("score")) }
           SELECT * FROM (
             SELECT r.*, (#{conds.join(" + ")}) AS score FROM records r
-            WHERE r.said = 1 AND r.id < ?
+            WHERE #{SAID} AND r.id < ?
           ) WHERE score > 0
           ORDER BY score DESC, id DESC LIMIT ?
         SQL
@@ -671,15 +678,15 @@ module Mio
     # A task moves on through Tasks; see there.
 
     # url_sources: {url => message id}, where each URL of the task was pasted.
-    def add_task(scope:, proposed:, origin:, requested_by: nil, origin_job_id: nil, reply_to: nil, url_sources: nil,
+    def add_task(scope:, proposed:, requested_by: nil, origin_job_id: nil, reply_to: nil, url_sources: nil,
                  content: nil, status: "proposed")
       sources = url_sources && !url_sources.empty? ? JSON.generate(url_sources) : nil
-      values = [scope, JSON.generate(proposed), content && JSON.generate(content), requested_by, origin, origin_job_id, reply_to,
+      values = [scope, JSON.generate(proposed), content && JSON.generate(content), requested_by, origin_job_id, reply_to,
                 sources, status, now]
       sync do
         @db.execute(<<~SQL, values)
-          INSERT INTO tasks (scope, proposed, content, requested_by, origin, origin_job_id, reply_to, url_sources, status, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          INSERT INTO tasks (scope, proposed, content, requested_by, origin_job_id, reply_to, url_sources, status, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         SQL
         task_row(@db.execute("SELECT * FROM tasks WHERE id = ?", [@db.last_insert_row_id]).first)
       end
@@ -719,24 +726,8 @@ module Mio
       sync { @db.get_first_value("SELECT COUNT(*) FROM tasks WHERE origin_job_id = ? AND created_at >= ?", [job_id, since]) }
     end
 
-    # The task's result, written by its job (write_document).
-    def set_task_document(id, name) = sync { @db.execute("UPDATE tasks SET document = ? WHERE id = ?", [name, id]) }
-
-    # A task's job is done, and the job that comes next (next_job: mindset,
-    # payload and spec; see insert_job) is queued, in one transaction, so it
-    # comes exactly once.
-    def finish_job_then(job_id, next_job)
-      sync do
-        @db.transaction do
-          @db.execute("UPDATE jobs SET status = 'done', finished_at = ?, state = NULL WHERE id = ?", [now, job_id])
-          spec = next_job.dup
-          insert_job(spec.delete(:mindset), spec.delete(:payload), spec)
-        end
-      end
-    end
-
-    # Ends the task (done / failed); with job_id, its job too (it
-    # failed with the task).
+    # Ends the task (done / failed); with job_id, its job too (it ends with
+    # the task).
     def end_task(task_id, status:, error: nil, job_id: nil)
       sync do
         @db.transaction do
@@ -775,6 +766,14 @@ module Mio
 
     # A job's task.
     def self.task_id(payload) = payload.is_a?(Hash) ? payload["task_id"] : nil
+
+    # The latest job of a task (the one that ran it), or nil.
+    def task_job(task_id)
+      sync do
+        r = @db.execute("SELECT * FROM jobs WHERE json_extract(payload, '$.task_id') = ? ORDER BY id DESC LIMIT 1", [task_id]).first
+        r && job_row(r)
+      end
+    end
 
     # --- credentials (see Credentials) ------------------------------------
 
@@ -826,7 +825,7 @@ module Mio
     # the house.
     def speaker_names
       sync do
-        spoken = @db.execute("SELECT DISTINCT speaker_name FROM records WHERE role = 'user' AND origin = 'family'").map { _1["speaker_name"] }
+        spoken = @db.execute("SELECT DISTINCT speaker_name FROM records WHERE 1 #{FAMILY}").map { _1["speaker_name"] }
         users = @db.execute("SELECT name FROM users").map { _1["name"] }
         (spoken + users).compact.uniq
       end
@@ -954,7 +953,7 @@ module Mio
       sync do
         @db.execute(<<~SQL, [[from, message_id].min, message_id, pattern])
           SELECT id, content FROM records
-          WHERE said = 1 #{FAMILY} AND id BETWEEN ? AND ? AND content LIKE ? ESCAPE '\\'
+          WHERE 1 #{FAMILY} AND id BETWEEN ? AND ? AND content LIKE ? ESCAPE '\\'
           ORDER BY id DESC
         SQL
            .find { URLs.extract(_1["content"]).include?(url) }&.fetch("id")
@@ -963,14 +962,17 @@ module Mio
 
     private
 
-    # Family messages only.
-    FAMILY = "AND role = 'user' AND origin = 'family'"
-
     # The chat's jobs: those with the chat Mindset (Mindsets::CHAT), and the
     # sessions they run in.
     CHAT_JOB = "mindset = 'chat'"
     CHAT_SESSIONS = "SELECT session FROM jobs WHERE #{CHAT_JOB} AND session IS NOT NULL"
-    private_constant :CHAT_JOB, :CHAT_SESSIONS
+    # What was said: in the chat, a family message (user) or what Mio said
+    # (assistant), with content. Any other record is not part of the
+    # conversation (a tool call with nothing said, a result, another job's).
+    SAID = "(session_id IN (#{CHAT_SESSIONS}) AND role IN ('user', 'assistant') AND COALESCE(content, '') != '')"
+    # Family messages only: the chat's user records.
+    FAMILY = "AND session_id IN (#{CHAT_SESSIONS}) AND role = 'user'"
+    private_constant :CHAT_JOB, :CHAT_SESSIONS, :SAID, :FAMILY
 
     def quoted(list) = list.map { "'#{_1}'" }.join(", ")
 
@@ -987,7 +989,6 @@ module Mio
       r = row(h)
       return nil unless r
       r["tool_calls"] = r["tool_calls"] && JSON.parse(r["tool_calls"])
-      r["said"] = r["said"] == 1
       r
     end
 

@@ -34,20 +34,35 @@ module TestHelpers
     end
   end
 
-  # The tavily toolset, as its practice defines it (web search is no longer built in).
-  TAVILY = Mio::Practices.find("tavily").toolset
+  # The tavily toolset as a family would add it (web search is not built in).
+  TAVILY_DEFINITION = YAML.safe_load_file(File.join(__dir__, "fixtures", "tavily.yml"))
+  TAVILY = Mio::HTTPToolset.new(TAVILY_DEFINITION)
 
-  # The Mindset the tavily practice proposes: web search and page reading.
-  WEB_SEARCH_SPEC = Mio::Practices.find("tavily").mindsets.first
-  WEB_SEARCH = Mio::Mindsets::Mindset.new(name: "web-search", prompt: WEB_SEARCH_SPEC["prompt"],
-                                          description: WEB_SEARCH_SPEC["description"],
+  WEB_SEARCH_PROMPT = <<~MD.strip
+    Look into the task's question on the Web with the tools you have, and write what you found.
+    - Between Conclusion and Sources, write these two sections:
+
+    ## Findings
+    - (Bullet points)
+    ## Caveats
+    - (What could not be found out. If none, "None")
+  MD
+  WEB_SEARCH_DESCRIPTION = "Looks into a question on the Web and writes what it found"
+  # A Mindset with web search and page reading.
+  WEB_SEARCH = Mio::Mindsets::Mindset.new(name: "web-search", prompt: WEB_SEARCH_PROMPT, description: WEB_SEARCH_DESCRIPTION,
                                           toolsets: [TAVILY.toolset, Mio::Mindsets::FETCH])
   # The same without web search: page reading only.
-  WEB_READING = Mio::Mindsets::Mindset.new(name: "web-reading", prompt: WEB_SEARCH_SPEC["prompt"],
-                                           description: WEB_SEARCH_SPEC["description"], toolsets: [Mio::Mindsets::FETCH])
+  WEB_READING = Mio::Mindsets::Mindset.new(name: "web-reading", prompt: WEB_SEARCH_PROMPT, description: WEB_SEARCH_DESCRIPTION,
+                                           toolsets: [Mio::Mindsets::FETCH])
 
-  # The family's Mindsets as a Worker sees them: these are active.
-  ActiveMindsets = Struct.new(:active_all)
+  # A Mindset with the tools only a family message may use, which no
+  # Mindset has now (asking for a credential, proposing a toolset).
+  SETUP = Mio::Mindsets::Mindset.new(name: "setup", toolsets: [Mio::Mindsets::CREDENTIALS, Mio::Mindsets::PROPOSALS])
+
+  # The Mindsets as a Worker sees them (Mindsets::Store#all, #get).
+  StoreOf = Struct.new(:all) do
+    def get(name) = all.find { _1.name == name }
+  end
 
   # Stands in for the Agent: gives the Mindset a job runs with (and the job)
   # to a block.
@@ -60,25 +75,22 @@ module TestHelpers
   # (by default a search with no results and a fetcher), or, with
   # `factory`, handed to it (mindset => anything; it may raise). By default
   # the family has the web search Mindset.
-  def outside_worker(db:, documents:, llm: nil, factory: nil, web: nil, tools: nil, mindsets: ActiveMindsets.new([WEB_SEARCH]),
+  def outside_worker(db:, llm: nil, factory: nil, web: nil, tools: nil, mindsets: StoreOf.new([WEB_SEARCH]),
                      logger: Logger.new(File::NULL), sessions: nil, clock: -> { Time.now }, **kw)
     agent_factory =
       if factory
         ->(*) { RunWith.new { |m, _| factory.call(m) } }
       else
         web ||= Mio::WebTools.new(http: { "tavily" => FakeSearch.new([]) }, fetcher: FakeFetcher.new)
-        tools ||= Mio::Tools.new(db: db, documents: documents)
+        tools ||= Mio::Tools.new(db: db)
         lambda do |on_status, on_record|
           Mio::Agent.new(db: db, llm: llm, tools: tools, persona: Mio::Persona.new(""), config: Mio::Config.new(config_values),
                          logger: logger, web: web, on_status: on_status, on_record: on_record, sessions: sessions, clock: clock)
         end
       end
-    Mio::Worker.new(db: db, agent_factory: agent_factory, hub: Mio::Hub.new, logger: logger, documents: documents, mindsets: mindsets,
+    Mio::Worker.new(db: db, agent_factory: agent_factory, hub: Mio::Hub.new, logger: logger, mindsets: mindsets,
                     sessions: sessions, **kw)
   end
-
-  # What a task's job does when it is done: writes its result.
-  def write_document(markdown, sources: []) = tool_call("write_document", { "markdown" => markdown, "sources" => sources })
 
   # Stands in for the tavily toolset's client (HTTPToolset::Client).
   class FakeSearch
@@ -143,7 +155,7 @@ module TestHelpers
 
   # What Mio said in the same session as `rec`, as if the chat had answered.
   def mio_said(db, rec, text)
-    db.add_record(session_id: rec["session_id"], role: "assistant", origin: "model", content: text, said: true)
+    db.add_record(session_id: rec["session_id"], role: "assistant", content: text)
   end
 
   # A family message and the answer to it; the message's record.

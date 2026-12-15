@@ -129,22 +129,18 @@ class InferencesTest < Minitest::Test
   end
 
   def test_every_stage_of_a_round_is_recorded
-    dir = Dir.mktmpdir
     llm = ->(*answers) { Mio::Inferences::Meter.new(FakeLLM.new(*answers), db: @db, name: "local") }
     cleanser = Mio::Privacy::Cleanser.new(rules: Mio::Privacy::Rules.new, llm: llm.(answer('{"verdict":"ok"}')))
-    documents = Mio::Documents.new(dir)
     tools = Mio::Tools.new(db: @db, task_desk: Mio::TaskDesk.new(db: @db, cleanser: cleanser))
     say(chats_for(@db), "Look it up")
     chat = @db.claim_job
     agent = Mio::Agent.new(db: @db, llm: llm.(tool_call("create_task", { "question" => "q" }), answer("a")),
                            tools: tools, persona: persona, config: default_config)
     agent.run(chat)
-    model = llm.(write_document("Got it"), answer("Done"))
+    model = llm.(tool_call("web_fetch", { "url" => "https://x.example/" }), answer("Done"))
     outside = @db.claim_job
-    outside_worker(db: @db, documents: documents, mindsets: ActiveMindsets.new([WEB_READING]), llm: model).run(outside)
+    outside_worker(db: @db, mindsets: StoreOf.new([WEB_READING]), llm: model).run(outside)
     got = @db.inferences.map { _1.values_at("job_id", "stage") }
     assert_equal [[chat["id"], "tools"], [chat["id"], "cleanse"], [chat["id"], "tools"], [outside["id"], "tools"], [outside["id"], "tools"]], got
-  ensure
-    FileUtils.rm_rf(dir)
   end
 end

@@ -1,0 +1,32 @@
+# An HTTP toolset as a family would add it: web search by Tavily.
+name: tavily
+description: Web search by Tavily
+origin: https://api.tavily.com
+credential:
+  purpose: Web search (Tavily API key)
+  header: Authorization
+  scheme: Bearer
+traits:
+  private_input: false
+  effect: read
+tools:
+  - name: web_search
+    description: Searches the Web and returns a list of titles, URLs and summaries.
+    parameters:
+      type: object
+      properties:
+        query: { type: string, description: Search terms }
+      required: [query]
+    request:
+      method: POST
+      path: /search
+      json:
+        query: "{{args.query}}"
+        max_results: 5
+        search_depth: basic
+    response:
+      items: results
+      fields:
+        title: { from: title, kind: title }
+        url: { from: url, kind: url }
+        content: { from: content, max_chars: 300 }

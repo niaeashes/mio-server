@@ -8,28 +8,23 @@ module Mio
   # a tool call as a card (a form for a credential, a task registered) is
   # the app's work. What is sent to a model is chosen from it (Agent).
   #
-  # origin: who put it there: family (a family member wrote it), model (the
-  # model answered it), system (the server: a job's input, an event
-  # delivered as fetch_events, a tool call cut off by a crash).
+  # The conversation is what was said in the chat: a family message (the
+  # chat's user records), or what Mio said (the chat's assistant records
+  # with content, tool calls or not). Nothing else is said: a result, an
+  # answer with nothing in it, another job's records (DB::SAID).
   module Records
-    # Part of the conversation: a family message, or what Mio said to them
-    # (an answer without tool calls, not silent). The history tools read and
-    # search these; a chat's life is counted from the last of them.
-    def self.said?(role:, origin:, content: nil, tool_calls: nil)
-      return origin == "family" if role == "user"
-      role == "assistant" && origin == "model" && Array(tool_calls).empty? && !content.to_s.strip.empty? && !silent?(content)
-    end
-
-    # The model chose to say nothing (Prompts::NOTHING_TO_SAY): kept as it
-    # is, not shown.
+    # The model chose to say nothing (Prompts::NOTHING_TO_SAY): the same as
+    # saying nothing, so it is kept as empty content.
     def self.silent?(content) = content.to_s.include?(Prompts::NOTHING_TO_SAY)
 
-    KEYS = %w[id session_id seq role origin content tool_calls tool_call_id name speaker_name user_id job_id created_at].freeze
+    # Whether a record of the chat was said (the same as DB::SAID, for one
+    # already read).
+    def self.said_in_chat?(r) = %w[user assistant].include?(r["role"]) && !r["content"].to_s.strip.empty?
 
-    # A record as the API gives it; silent: an answer not to be shown.
-    def self.json(r)
-      r.slice(*KEYS).merge("silent" => r["role"] == "assistant" && Array(r["tool_calls"]).empty? && silent?(r["content"]))
-    end
+    KEYS = %w[id session_id seq role content tool_calls tool_call_id name speaker_name user_id job_id created_at].freeze
+
+    # A record as the API gives it.
+    def self.json(r) = r.slice(*KEYS)
   end
 
   # The family's chat: one Chat Job that lives on, in one chat session.
@@ -81,8 +76,8 @@ module Mio
     def post_message(content, speaker: nil, speaker_name: nil, user_id: nil)
       rec = @mutex.synchronize do
         job = open
-        r = @db.add_record(session_id: job["session"], role: "user", origin: "family", content: content, speaker: speaker,
-                           speaker_name: speaker_name, user_id: user_id, said: true)
+        r = @db.add_record(session_id: job["session"], role: "user", content: content, speaker: speaker,
+                           speaker_name: speaker_name, user_id: user_id)
         @db.wake_job(job["id"])
         r
       end

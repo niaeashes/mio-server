@@ -1,9 +1,9 @@
 module Mio
   # Runs jobs, one at a time, on a thread of its own. Every job has a
   # priority (jobs.priority): high (the family's chat), middle (a task's
-  # jobs: its work and the check of its result), low (reserved: scheduled
-  # work). A worker takes the priorities it is given (mio.yml workers), the
-  # highest waiting first, oldest first within one.
+  # job), low (reserved: scheduled work). A worker takes the priorities it
+  # is given (mio.yml workers), the highest waiting first, oldest first
+  # within one.
   #
   # A worker that also takes lower priorities gives a lower job up when one
   # of a higher priority comes: it claims that job first, then interrupts
@@ -12,11 +12,10 @@ module Mio
   # the new one. The job given up resumes from where it was: its records.
   #
   # Every job runs the same way: with its Mindset, by the Agent. The
-  # Mindset is the boundary; the job only follows it. A task's job has its
-  # Mindset chosen when it starts (mindset_for); what it is to do is in its
-  # input, and it leaves its result with a tool (write_document). Then the
-  # check of the result is queued (its input: the document; it judges with
-  # judge_document), and the task ends with what that left.
+  # Mindset is the boundary; the job only follows it. The chat's is named
+  # where it is made; every other job has its Mindset chosen by the Router
+  # when it starts (mindset_for). What it is to do is in its input; the
+  # task ends with it.
   #
   # A chat job (Chats) is run until it has answered everything it was given,
   # then waits (running -> waiting) and lets the thread go: a waiting chat
@@ -34,20 +33,17 @@ module Mio
     attr_writer :pool
 
     # takes: the priorities it runs, the highest first.
-    # documents: where tasks' results are (Documents); an inspect job moves
-    # its document.
     # sessions: decides the session each job runs in (Sessions).
     # chats: the family's chat (Chats): whether a chat has input left, how
     # it stands (status), where a task's end is told.
     # agent_factory: call(on_status, on_record) => an Agent.
-    # mindsets: a Mindsets::Store (the family's Mindsets, candidates for a task).
-    # router: a Router, choosing a task's Mindset; without one, the first candidate.
-    def initialize(db:, agent_factory:, hub:, logger:, documents: nil, sessions: nil, chats: nil, takes: PRIORITIES,
+    # mindsets: a Mindsets::Store (the candidates for a job).
+    # router: a Router, choosing a job's Mindset; without one, the first candidate.
+    def initialize(db:, agent_factory:, hub:, logger:, sessions: nil, chats: nil, takes: PRIORITIES,
                    mindsets: nil, router: nil, name: "worker")
       @db = db
       @sessions = sessions || Sessions.new(db: db)
       @chats = chats
-      @documents = documents
       @agent_factory = agent_factory
       @mindsets = mindsets
       @router = router
@@ -141,36 +137,31 @@ module Mio
 
     # Runs the job with its Mindset. A chat waits for its next input when
     # done; a failed one is failed (the family sees it in the status) until
-    # new input wakes it. A task's job, done, hands the task on
-    # (task_job_done); when it fails, the task fails with it. What fails in
-    # handing it on fails neither: the job is left running, and runs again
-    # (from its records) after a restart.
+    # new input wakes it. A task's job, done, ends its task (finish); when
+    # it fails, the task fails with it. What fails in ending it fails
+    # neither: the job is left running, and runs again (from its records)
+    # after a restart.
     def run_job(job)
       chat = chat?(job)
       task_id = DB.task_id(job["payload"])
       task = nil
-      check = job.dig("payload", "document")
       mark = chat && @db.last_record(job["session"])&.dig("id").to_i
       begin
         task = task_id && @db.task(task_id)
         raise "task #{task_id} not found" if task_id && !task&.dig("content")
-        @logger.info("job #{job["id"]} start (#{chat ? "chat" : task ? "task #{task_id}#{" check" if check}" : "job"}, " \
+        @logger.info("job #{job["id"]} start (#{chat ? "chat" : task ? "task #{task_id}" : "job"}, " \
                      "#{job["mindset"].to_s.empty? ? "mindset to be chosen" : job["mindset"]})")
-        @db.start_task(task_id) if task && !check
+        @db.start_task(task_id) if task
         @current = "Thinking"
         publish_status
         mindset = mindset_for(job, task)
-        if mindset.name == Mindsets::FAKE_OUTSIDE.name
-          stand_in(task)
-        else
-          on_record = ->(r) { @chats&.publish(r) }
-          @agent_factory.call(->(text) { @current = text; publish_status }, on_record).run(job, mindset)
-        end
+        on_record = ->(r) { @chats&.publish(r) }
+        @agent_factory.call(->(text) { @current = text; publish_status }, on_record).run(job, mindset)
         rest(job) if chat
       rescue StandardError => e
         @logger.error("job #{job["id"]} failed: #{e.class}: #{e.message}\n#{e.backtrace&.first(5)&.join("\n")}")
         if task
-          error = check ? "its result could not be checked" : "#{e.class}: #{e.message}"
+          error = e.is_a?(NoMindset) ? e.message : "#{e.class}: #{e.message}"
           end_task(task_id, "failed", error: error, job_id: job["id"])
         else
           @db.finish_job(job["id"], status: "failed", error: "#{e.class}: #{e.message}")
@@ -192,86 +183,40 @@ module Mio
     # The family's chat: its job runs with the chat Mindset (Chats).
     def chat?(job) = job["mindset"] == Mindsets::CHAT.name
 
-    # A job that is not the chat is done; for a task, what comes next.
+    # A job that is not the chat is done; a task's ends its task.
     def finish(job, task)
       if task
-        task_job_done(job, task)
+        end_task(task["id"], "done", job_id: job["id"])
       else
         @db.finish_job(job["id"], status: "done")
       end
       (@pool || self).wake
     end
 
-    # The task's job ended: without a result the task fails; with one, its
-    # check is queued (a result moved out of unchecked/ by hand needs none).
-    # The check ended: the task ends with where it put the result.
-    def task_job_done(job, task)
-      task = @db.task(task["id"])
-      if (doc = job.dig("payload", "document"))
-        @db.finish_job(job["id"], status: "done")
-        case @documents.locate(doc)
-        when "checked" then end_task(task["id"], "done")
-        when "quarantine" then end_task(task["id"], "failed", error: "its result did not pass the safety check")
-        when nil then end_task(task["id"], "failed", error: "its result is no longer there")
-        else end_task(task["id"], "failed", error: "its result could not be checked")
-        end
-        @logger.info("job #{job["id"]} done: #{doc} is #{@documents.locate(doc) || "gone"}")
-      elsif task["document"].nil?
-        end_task(task["id"], "failed", error: "it ended without writing its result", job_id: job["id"])
-      elsif (input = Prompts.check_input(task, @documents))
-        @db.finish_job_then(job["id"], { mindset: Mindsets::CHECK.name, payload: { "task_id" => task["id"], "document" => task["document"] },
-                                         input: input, tainted: true })
-        @logger.info("job #{job["id"]} done: #{task["document"]} waits for its check")
-      else
-        @db.finish_job(job["id"], status: "done")
-        end_task(task["id"], "done")
-      end
-    end
+    # No Mindset can carry the job out: it fails with this message.
+    class NoMindset < StandardError; end
 
-    # The Mindset the job runs with: the one it names (built in, or the
-    # family's active one). A task's job names none until it starts: then
-    # the candidates are the family's active Mindsets that do not touch the
-    # family's data, checked again now, and last FAKE_OUTSIDE, for when none
-    # of them can do it; the Router picks, and the task and the job record
-    # it (a job resumed after a crash keeps the one its task recorded). A
-    # task's own job may also write its result (DOCUMENT).
+    # The Mindset the job runs with: the chat's, named; any other job's, the
+    # one it was given when it started (a job resumed after a crash keeps
+    # the one its task recorded), or else chosen now by the Router among
+    # the Store's Mindsets, checked again now; the task and the job record
+    # it.
     def mindset_for(job, task)
+      return Mindsets::CHAT if chat?(job)
       name = job["mindset"].to_s
       name = task["mindset"].to_s if name.empty? && task
-      m = if name.empty?
-            choose(job, task)
-          else
-            Mindsets.built_in(name) || Array(@mindsets&.active_all).find { _1.name == name } || raise("mindset #{name} is not active")
-          end
-      return m unless task && !job.dig("payload", "document") && !m.toolsets.include?(Mindsets::DOCUMENT)
-      Mindsets::Mindset.new(**m.to_h, toolsets: [*m.toolsets, Mindsets::DOCUMENT])
+      return choose(job, task) if name.empty?
+      @mindsets&.get(name) or raise NoMindset, "its Mindset #{name} is no longer there or cannot be used"
     end
 
     def choose(job, task)
-      raise "job #{job["id"]} names no Mindset" unless task
-      others = Array(@mindsets&.active_all).reject { Mindsets::PRESETS.key?(_1.name) || _1.private_input? }
-      candidates = [*others, Mindsets::FAKE_OUTSIDE]
+      raise "job #{job["id"]} has no task to choose a Mindset for" unless task
+      candidates = Array(@mindsets&.all)
       m = @router ? @router.choose(Tasks.content(task), candidates) : candidates.first
+      raise NoMindset, "no Mindset can carry it out" unless m
       @db.set_task_mindset(task["id"], m.name)
       @db.set_job_mindset(job["id"], m.name)
       m
-    end
-
-    # FAKE_OUTSIDE: no model, no tool. The result says the task could not
-    # be carried out because no Mindset can do it yet.
-    def stand_in(task)
-      question = Tasks.question(task).gsub(/\s+/, " ").strip
-      markdown = <<~MD.strip
-        # #{question}
-
-        ## Conclusion
-        This could not be carried out: no Mindset that can do it is set up yet.
-
-        ## Caveats
-        - Nothing was looked up. A Mindset for this kind of task (and the toolsets it needs) has to be designed and approved first.
-      MD
-      name = @documents.write(task_id: task["id"], question: question, markdown: markdown, sources: [])
-      @db.set_task_document(task["id"], name)
     end
 
     # The chat has answered everything: it waits, or is queued again when
@@ -292,7 +237,7 @@ module Mio
     # Ends the task (with job_id, its job too), and tells the chat.
     def end_task(task_id, status, error: nil, job_id: nil)
       @db.end_task(task_id, status: status, error: error, job_id: job_id)
-      @chats&.post_event(*Prompts.task_event(@db.task(task_id), @documents))
+      @chats&.post_event(*Prompts.task_event(@db.task(task_id)))
     end
   end
 

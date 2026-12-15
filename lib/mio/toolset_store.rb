@@ -4,8 +4,8 @@ require "time"
 
 module Mio
   class HTTPToolset
-    # The family's HTTP toolsets, as definition files (YAML, the form a
-    # practice's toolset has), read afresh every time:
+    # The family's HTTP toolsets, as definition files (YAML), read afresh
+    # every time:
     #   proposed/<name>.yml  written by propose_toolset; never used
     #   active/<name>.yml    approved by a family member in the app (or put
     #                        there by hand)

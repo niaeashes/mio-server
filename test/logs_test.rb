@@ -44,18 +44,16 @@ class LogsTest < Minitest::Test
     assert_equal ["later", "within the hour"], @db.logs.map { _1["text"] }
   end
 
-  # The chat, its task's outside job and the check are three LLM sessions;
-  # the outside job and the check name the chat's as their parent. The
-  # outside job's tool use is logged in its session.
+  # The chat and its task's outside job are two LLM sessions; the outside
+  # job names the chat's as its parent. The outside job's tool use is
+  # logged in its session.
   def test_each_llm_run_logs_in_its_own_session
-    dir = Dir.mktmpdir
     cleanser = Mio::Privacy::Cleanser.new(rules: Mio::Privacy::Rules.new, llm: FakeLLM.new(answer('{"verdict":"ok"}')))
-    documents = Mio::Documents.new(dir)
     sessions = Mio::Sessions.new(db: @db)
     chats = Mio::Chats.new(db: @db, sessions: sessions, logger: @log)
-    tools = Mio::Tools.new(db: @db, task_desk: Mio::TaskDesk.new(db: @db, cleanser: cleanser, logger: @log), documents: documents)
+    tools = Mio::Tools.new(db: @db, task_desk: Mio::TaskDesk.new(db: @db, cleanser: cleanser, logger: @log))
     worker = lambda do |llm|
-      Mio::Worker.new(db: @db, hub: Mio::Hub.new, logger: @log, documents: documents, sessions: sessions, chats: chats,
+      Mio::Worker.new(db: @db, hub: Mio::Hub.new, logger: @log, sessions: sessions, chats: chats,
                       agent_factory: ->(*) { Mio::Agent.new(db: @db, llm: llm, tools: tools, persona: persona, config: default_config, logger: @log, sessions: sessions) })
     end
     say(chats, "Look up tomorrow's weather")
@@ -66,33 +64,24 @@ class LogsTest < Minitest::Test
 
     task_job = @db.claim_job
     search = FakeSearch.new([{ title: "Weather", url: "https://ex.com/w", content: "Sunny" }])
-    outside = FakeLLM.new(tool_call("web_search", { "query" => "Tokyo weather" }), write_document("# Weather\n## Conclusion\nSunny"), answer("Done"))
-    outside_worker(db: @db, documents: documents, logger: @log, chats: chats, sessions: sessions, llm: outside,
+    outside = FakeLLM.new(tool_call("web_search", { "query" => "Tokyo weather" }), answer("Sunny"))
+    outside_worker(db: @db, logger: @log, chats: chats, sessions: sessions, llm: outside,
                    web: Mio::WebTools.new(http: { "tavily" => search }))
       .run(task_job)
     outside_session = @db.job(task_job["id"])["session"]
     assert_equal chat_session, sessions.parent(@db.job(task_job["id"]))
     refute @db.chat_session?(outside_session)
 
-    check = @db.claim_job # its document is checked
-    worker.(FakeLLM.new(tool_call("judge_document", { "verdict" => "checked" }), answer("Done"))).send(:run, check)
-    check_session = @db.job(check["id"])["session"]
-    assert_equal chat_session, sessions.parent(@db.job(check["id"]))
-    assert_equal 3, [chat_session, outside_session, check_session].uniq.size
-
     assert(@db.logs(session: chat_session).any? { _1["text"].start_with?("tool create_task") })
     outside_lines = @db.logs(session: outside_session).map { _1["text"] }
     assert(outside_lines.any? { _1.start_with?("tool web_search") })
-    assert(outside_lines.any? { _1.start_with?("job #{task_job["id"]} done: ") })
-    assert(@db.logs(session: check_session).any? { _1["text"].start_with?("tool judge_document") })
-    # The result is told to the chat, in its session: no session of its own.
+    assert(outside_lines.any? { _1.start_with?("job #{task_job["id"]} start (task ") })
+    # The task's end is told to the chat, in its session: no session of its own.
     told = @db.claim_job
     assert_equal chat["id"], told["id"]
-    worker.(FakeLLM.new(answer("Sunny!"))).send(:run, told)
-    assert(@db.logs(session: chat_session).any? { _1["text"] == "answer: Sunny!" })
+    worker.(FakeLLM.new(answer("Done!"))).send(:run, told)
+    assert(@db.logs(session: chat_session).any? { _1["text"] == "answer: Done!" })
     assert(@db.logs(session: chat_session).any? { _1["text"] == "job #{chat["id"]}: 1 event(s) delivered" })
-  ensure
-    FileUtils.rm_rf(dir)
   end
 
   def test_the_conversation_is_logged_message_and_answer
@@ -120,8 +109,8 @@ class LogsTest < Minitest::Test
     chat = @db.claim_job
     chat_session = sessions.for_job(chat)
     task = @db.add_task(scope: "external", proposed: { "question" => "Take an umbrella" },
-                        content: { "question" => "Take an umbrella" }, origin: "chat")
-    @db.enqueue(mindset: "check", input: "x", payload: { "task_id" => task["id"], "document" => "d.md" })
+                        content: { "question" => "Take an umbrella" })
+    @db.enqueue(mindset: "web-reading", input: "x", payload: { "task_id" => task["id"] })
     scheduled = @db.claim_job
     task_session = sessions.for_job(scheduled)
     @log.info("boot")

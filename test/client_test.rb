@@ -148,10 +148,10 @@ class ClientTest < Minitest::Test
         next
       end
       s = job["session"]
-      @db.add_record(session_id: s, role: "assistant", origin: "model", content: "",
+      @db.add_record(session_id: s, role: "assistant", content: "",
                      tool_calls: [{ "id" => "c", "function" => { "name" => "status", "arguments" => {} } }])
-      @db.add_record(session_id: s, role: "tool", origin: "model", content: "ok", tool_call_id: "c", name: "status")
-      @db.add_record(session_id: s, role: "assistant", origin: "model", content: text, said: true)
+      @db.add_record(session_id: s, role: "tool", content: "ok", tool_call_id: "c", name: "status")
+      @db.add_record(session_id: s, role: "assistant", content: text)
       @db.rest_job(job["id"])
     end
   end
@@ -162,7 +162,7 @@ class ClientTest < Minitest::Test
     refute error
     assert res["replied"]
     assert_equal "waiting", res["state"]
-    assert_equal ["Emma", "family"], res["record"].values_at("speaker_name", "origin")
+    assert_equal ["user", "Emma"], res["record"].values_at("role", "speaker_name")
     assert_equal [["assistant", ""], ["tool", "ok"], ["assistant", "Hello, Emma"]], res["records"].map { _1.values_at("role", "content") }
 
     # It failed: that is settled too, with the state.

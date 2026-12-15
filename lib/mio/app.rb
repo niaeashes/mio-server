@@ -19,8 +19,11 @@ module Mio
     # kept: apps below it are told to update.
     # 2: the chat is the record (GET /api/records, SSE record); messages and
     # their kinds are gone.
-    API_VERSION = 2
-    MIN_APP_API = 2
+    # 3: Mindsets are made, changed and removed by the family
+    # (/api/mindsets/<name>); there are no proposals of them any more. A
+    # record has no origin nor silent (see records_json), a task no origin.
+    API_VERSION = 3
+    MIN_APP_API = 3
 
     MAX_MESSAGE_CHARS = 4000
     RECORDS = 100
@@ -28,7 +31,7 @@ module Mio
 
     TASKS = 100
     JOBS = 30
-    TASK_KEYS = %w[id scope status requested_by origin blocked_reason error document mindset created_at finished_at].freeze
+    TASK_KEYS = %w[id scope status requested_by blocked_reason error document mindset created_at finished_at].freeze
     JOB_KEYS = %w[id mindset priority status error created_at started_at finished_at session inferences input_tokens output_tokens
                   generation_ms].freeze
     LOGS = 200
@@ -108,8 +111,9 @@ module Mio
       # call and result (Records). The app draws it: a tool call as a card
       # (create_task: a task registered; request_credential: a form, as for
       # any credential GET /api/credentials says was asked for), an event
-      # (fetch_events) as what happened (a checked document: a link to it);
-      # silent answers are not shown.
+      # (fetch_events) as what happened. An answer with no content (also
+      # one that chose to say nothing) is not shown; a family message is a
+      # user record, what Mio said an assistant record with content.
       in ["GET", "/api/records"] then json(records_json(req.params))
       in ["POST", "/api/messages"] then post_message(req, me)
       in ["GET", "/api/events"] then events
@@ -127,20 +131,22 @@ module Mio
         state, name = req.path_info.match(%r{\A/api/documents/([a-z]+)/([^/]+)\z}).captures
         doc = @documents&.read(state, Rack::Utils.unescape_path(name))
         doc ? json(document: doc) : json({ error: "not found" }, 404)
-      # Mindsets: Mio proposes, a signed-in family member approves (moves it
-      # to active/), declines or retires it. Each carries what follows from
-      # its toolsets (side, traits) or why it cannot be used (error).
-      in ["GET", "/api/mindsets"] then json(mindsets: @mindsets ? @mindsets.list : [])
-      in ["GET", %r{\A/api/mindsets/([a-z]+)/([^/]+)\z}]
-        state, name = req.path_info.match(%r{\A/api/mindsets/([a-z]+)/([^/]+)\z}).captures
-        m = @mindsets&.read(state, name)
+      # Mindsets (all but the built-in chat and router): a signed-in family
+      # member makes, changes and removes them. Each carries what follows
+      # from its toolsets (side, traits) or why it cannot be used (error);
+      # one read alone carries its prompt. The list also says what a Mindset
+      # may name: its toolsets and llms. A change that does not pass the
+      # checks is refused (422, with why) and nothing is written.
+      in ["GET", "/api/mindsets"] then json(mindsets_json)
+      in ["POST", "/api/mindsets"] then save_mindset(req, nil, me)
+      in ["GET", %r{\A/api/mindsets/([^/]+)\z}]
+        m = @mindsets&.read(mindset_name(req))
         m ? json(mindset: m) : json({ error: "not found" }, 404)
-      in ["POST", %r{\A/api/mindsets/proposed/([^/]+)/approve\z}]
-        approve_mindset(req.path_info[%r{\A/api/mindsets/proposed/([^/]+)/approve\z}, 1], me)
-      in ["DELETE", %r{\A/api/mindsets/([a-z]+)/([^/]+)\z}]
-        state, name = req.path_info.match(%r{\A/api/mindsets/([a-z]+)/([^/]+)\z}).captures
-        if @mindsets&.remove(state, name)
-          @logger&.info("mindset #{name} (#{state}) removed by user #{me[:user_id]}")
+      in ["PUT", %r{\A/api/mindsets/([^/]+)\z}] then save_mindset(req, mindset_name(req), me)
+      in ["DELETE", %r{\A/api/mindsets/([^/]+)\z}]
+        name = mindset_name(req)
+        if @mindsets&.remove(name)
+          @logger&.info("mindset #{name} removed by user #{me[:user_id]}")
           [204, {}, []]
         else
           json({ error: "not found" }, 404)
@@ -321,12 +327,31 @@ module Mio
       json({ error: e.message }, 422)
     end
 
-    # Checked again as it is moved; 422 with why, when it does not pass.
-    def approve_mindset(name, me)
-      return json({ error: "not found" }, 404) unless @mindsets&.read("proposed", name)
-      @mindsets.approve(name, by: me[:name])
-      @logger&.info("mindset #{name} approved by user #{me[:user_id]}")
-      json(mindset: @mindsets.read("active", name))
+    def mindset_name(req) = Rack::Utils.unescape_path(req.path_info[%r{\A/api/mindsets/([^/]+)\z}, 1]).dup.force_encoding(Encoding::UTF_8)
+
+    def mindsets_json
+      return { mindsets: [], toolsets: [], llms: [] } unless @mindsets
+      { mindsets: @mindsets.list, toolsets: @mindsets.definable_names, llms: @mindsets.llm_names }
+    end
+
+    # POST {name, description, prompt, toolsets?, llm?, max_tool_steps?,
+    # timeout_seconds?} makes one (201); PUT the same without name replaces
+    # what it is (a field left out is unset). 422 with why, when it does
+    # not pass or the name is taken.
+    def save_mindset(req, name, me)
+      return json({ error: "not found" }, 404) unless @mindsets
+      body = (JSON.parse(req.body.read) rescue nil)
+      return json({ error: "bad request" }, 400) unless body.is_a?(Hash)
+      if name
+        return json({ error: "name: it is in the path" }, 422) if body.key?("name") && body["name"] != name
+        m = @mindsets.update(name, body.except("name"), by: me[:name]) or return json({ error: "not found" }, 404)
+        @logger&.info("mindset #{name} changed by user #{me[:user_id]}")
+        json(mindset: m)
+      else
+        m = @mindsets.create(body["name"], body.except("name"), by: me[:name])
+        @logger&.info("mindset #{m["name"]} made by user #{me[:user_id]}")
+        json({ mindset: m }, 201)
+      end
     rescue ArgumentError => e
       json({ error: e.message }, 422)
     end
