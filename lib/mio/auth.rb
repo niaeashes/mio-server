@@ -46,10 +46,22 @@ module Mio
     # Crockford-like: no 0/O, 1/I/L, so a code read aloud is typed right.
     INVITE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789".chars.freeze
 
+    # Tokens issued without a passkey (issue_token) start with this, so they
+    # can be told apart and refused while debugging is off.
+    CLIENT_TOKEN_PREFIX = "mioclient_"
+    # Client tokens are a back door for debugging (bin/client), not a
+    # setting: the server accepts them only while it runs with DEBUG=1.
+    DEBUG_ENV = "DEBUG"
+
+    def self.client_tokens?(env = ENV) = env[DEBUG_ENV] == "1"
+
     # origin: auth.origin (https://host, or http://localhost[:port]); required.
-    def initialize(db:, origin:, clock: -> { Time.now })
+    # client_tokens: the tokens of issue_token are accepted (off by default;
+    # DEBUG=1 only).
+    def initialize(db:, origin:, clock: -> { Time.now }, client_tokens: false)
       raise ArgumentError, "auth.origin is required" if origin.to_s.empty?
       @db = db
+      @client_tokens = client_tokens
       @origin = origin
       @clock = clock
       @pending = {}
@@ -59,6 +71,8 @@ module Mio
     end
 
     attr_reader :origin
+
+    def client_tokens? = @client_tokens
 
     # The relying party (tests sign with WebAuthn::FakeClient against it).
     attr_reader :rp
@@ -148,9 +162,19 @@ module Mio
       { "token" => token, "user" => @db.user(entry["user_id"]) }
     end
 
+    # A new bearer token of the user, without a passkey, for debugging: only
+    # from this Mac (bin/client, with the DB at hand). The server accepts it
+    # only while it runs with DEBUG=1.
+    def issue_token(user_id, device: nil)
+      token = CLIENT_TOKEN_PREFIX + random_token
+      @db.add_auth_token(user_id: user_id, token_hash: digest(token), device: device_name(device))
+      token
+    end
+
     # The user a bearer token belongs to ({"id", "name"}), or nil.
     def user_for(token)
       return nil if token.to_s.empty?
+      return nil if token.start_with?(CLIENT_TOKEN_PREFIX) && !@client_tokens
       row = @db.auth_token(digest(token), since: (@clock.call - TOKEN_IDLE_DAYS * 86_400).iso8601(3)) or return nil
       @db.touch_auth_token(row["id"]) if Time.iso8601(row["last_used_at"]) < @clock.call - TOUCH_SECONDS
       { "id" => row["user_id"], "name" => row["user_name"] }
