@@ -67,7 +67,7 @@ class TasksTest < Minitest::Test
   # Asks for a task from the chat; returns it.
   def ask_task(question = "q")
     chat("Look it up")
-    run_inside(tool_call("create_task", { "question" => question }), answer("a"))
+    run_inside(tool_call("status", {}), tool_call("create_task", { "question" => question }), answer("a"))
     @db.task(1)
   end
 
@@ -241,20 +241,41 @@ class TasksTest < Minitest::Test
     assert_includes t.create_task({ "question" => "q", "urls" => ["https://later.example/"] }, { message_id: later["id"] }), "Created task"
   end
 
+  # The chat registers a task only after checking with status, in the same
+  # reply, what Mio can do: one no Mindset fits would fail after the user
+  # was told it is under way.
+  def test_the_chat_checks_with_status_before_a_task
+    chat("Look up tomorrow's weather in Tokyo")
+    run_inside(tool_call("create_task", { "question" => "q" }), tool_call("status", {}),
+               tool_call("create_task", { "question" => "q" }), answer("On it"))
+    results = @db.session_records([@chats.current["session"]]).select { _1["role"] == "tool" }.map { _1["content"] }
+    assert_match(/\AError: not registered.*load_skill can-mio-do-this.*status/, results[0])
+    assert_includes results[2], "Created task #1"
+    assert_equal 1, @db.tasks.size
+    # A later reply checks again: what Mio can do may have changed.
+    sleep 0.002 # the next input comes later
+    chat("And the day after?")
+    run_inside(tool_call("create_task", { "question" => "q2" }), answer("Let me check"))
+    assert_equal 1, @db.tasks.size
+    # Only the chat is held to it; a call outside a job is not.
+    assert_includes tools.create_task({ "question" => "q3" }, { message_id: 7 }), "Created task"
+  end
+
   # --- the whole round ---------------------------------------------------------
 
   def test_chat_task_report
     chat("Look up tomorrow's weather in Tokyo https://w.example/tenki")
     session = @chats.current["session"]
     t = tools
-    inside = run_inside(tool_call("create_task", { "question" => "Weather in Tokyo on December 14, 2026", "urls" => ["https://w.example/tenki"] }),
+    inside = run_inside(tool_call("status", {}),
+                        tool_call("create_task", { "question" => "Weather in Tokyo on December 14, 2026", "urls" => ["https://w.example/tenki"] }),
                         answer("On it, looking it up!"), tools: t)
-    # Everything is in the record: the call (the app shows it as a task registered), its result, the answer.
+    # Everything is in the record: the calls (the app shows a task registered), their results, the answer.
     records = @db.session_records([session])
-    assert_equal %w[user assistant tool assistant], records.map { _1["role"] }
-    assert_equal "create_task", records[1]["tool_calls"][0]["function"]["name"]
-    assert_includes records[2]["content"], "Created task #1"
-    assert_equal "On it, looking it up!", records[3]["content"]
+    assert_equal %w[user assistant tool assistant tool assistant], records.map { _1["role"] }
+    assert_equal "create_task", records[3]["tool_calls"][0]["function"]["name"]
+    assert_includes records[4]["content"], "Created task #1"
+    assert_equal "On it, looking it up!", records[5]["content"]
 
     # Meanwhile the user keeps talking: the inside takes the chat, never the task.
     chat("Thanks")

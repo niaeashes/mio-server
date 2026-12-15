@@ -59,7 +59,7 @@ class LogsTest < Minitest::Test
     chat = @db.claim_job
     chat_session = chat["session"] # made with it
     assert @db.chat_session?(chat_session)
-    worker.(FakeLLM.new(tool_call("create_task", { "question" => "Tomorrow's weather in Tokyo" }), answer("a"))).send(:run, chat)
+    worker.(FakeLLM.new(tool_call("status", {}), tool_call("create_task", { "question" => "Tomorrow's weather in Tokyo" }), answer("a"))).send(:run, chat)
 
     task_job = @db.claim_job
     search = FakeSearch.new([{ title: "Weather", url: "https://ex.com/w", content: "Sunny" }])

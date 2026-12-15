@@ -21,6 +21,7 @@ class MindsetsTest < Minitest::Test
     assert_equal "inside", M::CHAT.side
     assert_empty M::ROUTER.definitions # it only names one
     assert_equal %w[chat router], M::BUILT_IN.map(&:name)
+    assert_includes M::CHAT_PROMPT, "load_skill can-mio-do-this and follow it, starting with status"
     assert_same M::ROUTER, M.built_in("router")
     assert_nil M.built_in("assistant") # the Store's, like any other
     assert_nil M.built_in("report") # a cause, not a Mindset

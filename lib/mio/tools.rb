@@ -18,7 +18,8 @@ module Mio
           description: "Registers a task: work another Mindset carries out, such as looking something up on the Web or setting something up. " \
                        "Its result does not come back here; it arrives later as an event. " \
                        "Write it in sentences that make sense without the conversation. " \
-                       "Do not use it for what you can answer from your own knowledge.",
+                       "Do not use it for what you can answer from your own knowledge. " \
+                       "In the chat, check first with status (as the skill can-mio-do-this says) that a Mindset can carry it out.",
           parameters: {
             type: "object",
             properties: {
@@ -168,7 +169,7 @@ module Mio
         type: "function",
         function: {
           name: "load_skill",
-          description: "Reads a skill: how to handle a situation, in steps. When one fits, read it and follow it before answering. The skills:\n" +
+          description: "Reads a skill: how to handle a situation, in steps. When one fits, read it before answering, and follow its steps in order. The skills:\n" +
                        Skills.list.map { "- #{_1}: #{_2}" }.join("\n"),
           parameters: {
             type: "object",
@@ -393,6 +394,13 @@ module Mio
       # answers many).
       if context[:job_id] && @db.tasks_since(context[:job_id], context[:input_at] || "") >= MAX_TASKS_PER_JOB
         return "Error: at most #{MAX_TASKS_PER_JOB} tasks can be created in one reply"
+      end
+      # The chat registers only what it has checked a Mindset can carry out:
+      # a task no Mindset fits fails later, after the user was told it is
+      # under way.
+      if context[:job_id] && self.class.chat?(context) && !@db.called_since?(context[:job_id], "status", context[:input_at] || "")
+        return "Error: not registered. First find out whether Mio can do this: load_skill can-mio-do-this and follow it, " \
+               "starting with status. Do not tell the user it is under way."
       end
       new_task(args, context)
     end
