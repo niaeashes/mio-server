@@ -135,17 +135,15 @@ class InferencesTest < Minitest::Test
     documents = Mio::Documents.new(dir)
     tools = Mio::Tools.new(db: @db, task_desk: Mio::TaskDesk.new(db: @db, cleanser: cleanser))
     say(chats_for(@db), "Look it up")
-    chat = @db.claim_job(outside: false)
+    chat = @db.claim_job
     agent = Mio::Agent.new(db: @db, llm: llm.(tool_call("create_task", { "question" => "q" }), answer("a")),
                            tools: tools, persona: persona, config: default_config)
     agent.run(chat)
-    outside = llm.(answer("Got it"))
-    research = @db.claim_job(outside: true)
-    outside_worker(db: @db, documents: documents, mindsets: ActiveMindsets.new([READING_RESEARCH]),
-                   factory: ->(m) { Mio::Research.new(llm: outside, http: {}, fetcher: nil, max_tool_steps: 1, report_chars: 600, mindset: m) })
-      .run(research)
+    model = llm.(write_document("Got it"), answer("Done"))
+    outside = @db.claim_job
+    outside_worker(db: @db, documents: documents, mindsets: ActiveMindsets.new([WEB_READING]), llm: model).run(outside)
     got = @db.inferences.map { _1.values_at("job_id", "stage") }
-    assert_equal [[chat["id"], "tools"], [chat["id"], "cleanse"], [chat["id"], "tools"], [research["id"], "research"]], got
+    assert_equal [[chat["id"], "tools"], [chat["id"], "cleanse"], [chat["id"], "tools"], [outside["id"], "tools"], [outside["id"], "tools"]], got
   ensure
     FileUtils.rm_rf(dir)
   end

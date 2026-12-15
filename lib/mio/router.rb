@@ -1,23 +1,18 @@
 module Mio
-  # Hands out jobs: for each job, it chooses the Mindset the job goes to,
-  # among the candidates the code gives. Nothing else decides a job's
-  # Mindset, except for the family's chat, which always runs Mindsets::CHAT
-  # (Chats).
-  #
-  # The jobs it is given: the check of a document from outside; an outside
-  # task, when its job starts (Worker). For now every inside job's
-  # only candidate is Mindsets::ASSISTANT. A task's result goes to the chat
-  # as an event (Chats#post_event), not as a job.
+  # Chooses the Mindset a task's job runs with, when it starts (Worker),
+  # among the candidates the code gives: the family's active Mindsets that
+  # do not touch the family's data, and the stand-in. Every other job names
+  # its own (the chat: Mindsets::CHAT; the check: Mindsets::CHECK).
   #
   # choose: picks among the candidates (mindsets/router.md). It may only
-  # pick one of them; for an outside task, the active Mindsets that run
-  # outside, which already passed every check. Whatever it picks, the job
-  # can do no more than that Mindset allows; a wrong pick costs quality,
-  # not a boundary. An answer that names no candidate, or a failed call,
-  # leaves the first (the default). With one candidate it asks nothing.
+  # pick one of them, and they already passed every check. Whatever it
+  # picks, the job can do no more than that Mindset allows; a wrong pick
+  # costs quality, not a boundary. An answer that names no candidate, or a
+  # failed call, leaves the first (the default). With one candidate it asks
+  # nothing.
   class Router
     # llm: an endpoint, or a callable giving the one for a Mindset (its own,
-    # else the side's). mindsets: a Mindsets::Store, whose router (if the
+    # else agent.llm). mindsets: a Mindsets::Store, whose router (if the
     # family replaced the preset) is used.
     def initialize(llm:, mindsets: nil, logger: nil)
       @llm = llm
@@ -27,32 +22,16 @@ module Mio
 
     def mindset = @mindsets&.effective("router") || Mindsets::ROUTER
 
-    # The Mindsets an inside job may go to, the default first.
-    def self.candidates = [Mindsets::ASSISTANT]
-
-    # The Mindset an inside job goes to. card: what the job is about
-    # ({question}), for choosing.
-    def assign(card = {}) = choose(card, self.class.candidates)
-
-    # The job that checks a task's document from outside before the inside
-    # may trust it: its input is the document, untrusted, so it starts
-    # tainted; its answer is a verdict on the document (Worker). nil when the
-    # document is no longer in unchecked/.
-    def inspect_job(task, documents)
-      input = Prompts.inspect_document(task, documents) or return nil
-      { mindset: assign({ "question" => Tasks.question(task) }).name, input: input, tainted: true, answer_as: "verdict" }
-    end
-
-    # candidates: [Mindset], the default first. Returns one of them; with
-    # one only, asks nothing.
-    def choose(card, candidates)
+    # task: {question, urls}. candidates: [Mindset], the default first.
+    # Returns one of them; with one only, asks nothing.
+    def choose(task, candidates)
       return candidates.first if candidates.size <= 1
       router = mindset
       llm = @llm.respond_to?(:chat) ? @llm : @llm.call(router)
       names = candidates.map(&:name)
       list = candidates.map { "- #{_1.name}: #{_1.description}" }.join("\n")
       messages = [{ "role" => "system", "content" => router.prompt },
-                  { "role" => "user", "content" => "#{Research.card_lines(card).join("\n")}\n\n# Candidates\n#{list}" }]
+                  { "role" => "user", "content" => "#{Tasks.lines(task).join("\n")}\n\n# Candidates\n#{list}" }]
       res = Inferences.with(stage: "route") { llm.chat(messages: messages, tools: nil, think: false) }
       text = OpenAICompatible.strip_thinking(res.dig("message", "content").to_s)
       name = text.scan(/[a-z][a-z0-9-]*/).find { names.include?(_1) }

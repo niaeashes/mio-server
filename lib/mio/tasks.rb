@@ -32,6 +32,17 @@ module Mio
     # What it is about: its question.
     def self.question(task) = content(task)["question"].to_s
 
+    # What of a task goes out: its question and urls, nothing else.
+    def self.outgoing(content) = content.to_h.transform_keys(&:to_s).slice("question", "urls")
+
+    # The task as models read it (its job, the Router).
+    def self.lines(content)
+      task = outgoing(content)
+      lines = ["# Task", "Question: #{task["question"]}"]
+      lines << "URL: #{task["urls"].join(" ")}" unless Array(task["urls"]).empty?
+      lines
+    end
+
     # "question (URL: …)"
     def self.describe(content)
       urls = Array(content["urls"])
@@ -39,10 +50,10 @@ module Mio
     end
   end
 
-  # Where the inside's create_task lands. An external task is saved as
-  # proposed, cleansed (Privacy::Cleanser) and, unless blocked, queued as an
-  # outside job (middle priority; a Worker runs it). What went out is in
-  # the call's result (the record), which the app shows.
+  # Where the chat's create_task lands. An external task is saved as
+  # proposed, cleansed (Privacy::Cleanser) and, unless blocked, queued as a
+  # job (middle priority; a Worker runs it) whose input is the task. What
+  # went out is in the call's result (the record), which the app shows.
   class TaskDesk
     # on_queued: called after a task is queued (wakes the workers).
     attr_writer :on_queued
@@ -65,9 +76,9 @@ module Mio
         @logger&.info("task #{task["id"]} blocked (#{verdict[:blocked]})")
         return @db.task(task["id"])
       end
-      @db.cleanse_task(task["id"], verdict[:card])
-      # Until its job starts: then the Worker chooses its Mindset (Router).
-      @db.queue_task(task["id"], mindset: Mindsets::FAKE_OUTSIDE.name)
+      @db.cleanse_task(task["id"], verdict[:content])
+      # Its Mindset is chosen when its job starts (Worker, Router).
+      @db.queue_task(task["id"], input: Prompts.task_input(verdict[:content]))
       @logger&.info("task #{task["id"]} queued")
       @on_queued.call
       @db.task(task["id"])

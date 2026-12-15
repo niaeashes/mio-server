@@ -33,7 +33,7 @@ class DocumentsTest < Minitest::Test
     assert_equal "unchecked", @documents.locate(name)
     doc = @documents.read("unchecked", name)
     assert_equal ["Weather", "unchecked"], doc.values_at("title", "state")
-    assert_equal [12, "research", "Weather in Tokyo", ["https://w.example/"], "2026-12-13T16:20:00+09:00"],
+    assert_equal [12, "task", "Weather in Tokyo", ["https://w.example/"], "2026-12-13T16:20:00+09:00"],
                  doc["meta"].values_at("task", "origin", "question", "sources", "created_at")
     assert doc["body"].start_with?("# Weather\n")
     refute_includes doc["body"], "---"

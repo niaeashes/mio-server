@@ -63,7 +63,7 @@ module Mio
     def initialize(values = {}, logger: nil, env: ENV)
       @logger = logger
       values = normalize_map(values, "")
-      values = drop_unknown(values, %w[llms agent research workers documents mindsets toolsets credentials fetch logs auth db persona time_zone], "")
+      values = drop_unknown(values, %w[llms agent workers private_terms documents mindsets toolsets credentials fetch logs auth db persona time_zone], "")
       # Without llms: an OpenAI-compatible API on this machine, which may see everything.
       llms = normalize_map(values.fetch("llms", { "local" => { "url" => "http://127.0.0.1:11434/v1", "model" => "muse-glimmer:30b-mlx",
                                                                 "timeout" => 900, "data" => "private" } }), "llms")
@@ -112,16 +112,6 @@ module Mio
       raise Error, "agent.session_gap_minutes: must be at least 1" if agent["session_gap_minutes"] < 1
       @agent = agent
 
-      # The outside (research): its own endpoint, chosen by name. Which one is
-      # the family's call; any endpoint in llms will do.
-      @research = section(values, "research", { "llm" => @agent_llm, "max_tool_steps" => 10, "report_chars" => 3000,
-                                               "private_terms" => "data/private_terms.txt" })
-      @research_llm = string(@research, "llm", "research.llm")
-      raise Error, "research.llm: unknown inference endpoint #{@research_llm.inspect}" unless @llms.key?(@research_llm)
-      numbers(@research, "research", { "max_tool_steps" => :integer, "report_chars" => :integer })
-      raise Error, "research.report_chars: must be at least 500" if @research["report_chars"] < 500
-      @research["private_terms"] = string(@research, "private_terms", "research.private_terms") || ""
-
       @workers = parse_workers(values.fetch("workers", [{ "takes" => DB::PRIORITIES }]))
 
       @documents = section(values, "documents", { "dir" => "data/documents" })
@@ -158,6 +148,7 @@ module Mio
       @auth = section(values, "auth", { "origin" => nil })
       @auth["origin"] = parse_auth_origin(string(@auth, "origin", "auth.origin"))
 
+      @private_terms_path = project_path(string(values, "private_terms", "private_terms", default: "data/private_terms.txt"))
       @db_path = project_path(string(values, "db", "db", default: "data/mio.sqlite3"))
       @persona_path = project_path(string(values, "persona", "persona", default: "persona.md"))
       @time_zone = string(values, "time_zone", "time_zone", default: "Asia/Tokyo")
@@ -174,9 +165,6 @@ module Mio
     # Every endpoint, in the file's order.
     def llms = @llms.values
     def agent_llm = @agent_llm
-    def research_llm = @research_llm
-    def research_max_tool_steps = @research["max_tool_steps"]
-    def research_report_chars = @research["report_chars"]
     # The workers to run (Worker): for each, the job priorities it takes,
     # the highest first.
     def workers = @workers
@@ -190,7 +178,7 @@ module Mio
     # The key credentials are encrypted with, unless MIO_CREDENTIALS_KEY is set (Credentials).
     def credentials_key_path = project_path(@credentials["key_file"])
     # Words that must never leave the house (Privacy::Rules).
-    def private_terms_path = project_path(@research["private_terms"])
+    attr_reader :private_terms_path
     def container_runtime = @fetch["runtime"]
     def fetcher_image = @fetch["image"]
     def fetch_max_chars = @fetch["max_chars"]

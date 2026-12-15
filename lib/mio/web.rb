@@ -5,7 +5,7 @@ require "securerandom"
 module Mio
   # The way out to the Web that is built in, besides the HTTP toolsets the
   # family approved.
-  # Only the outside (Research) holds them.
+  # Only WebTools holds them.
 
   # Runs fetcher/ (Python + trafilatura) in a throwaway container. No env vars
   # or volumes are passed in, so the container never sees the Tavily key.

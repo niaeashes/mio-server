@@ -20,26 +20,27 @@ class WorkerTest < Minitest::Test
   def queue_task(question = "Weather in Tokyo")
     task = @db.add_task(scope: "external", proposed: { "question" => question }, origin: "chat")
     @db.cleanse_task(task["id"], { "question" => question, "urls" => [] })
-    @db.queue_task(task["id"], mindset: Mio::Mindsets::FAKE_OUTSIDE.name)
+    @db.queue_task(task["id"], input: Mio::Prompts.task_input({ "question" => question }))
     task["id"]
   end
 
-  # Stands in for the Agent: answers every job (the chat takes its events
-  # too), and says which it ran.
-  class FakeAgent
-    def initialize(db, ran) = (@db, @ran = db, ran)
+  # Runs the chat as a stand-in (it answers and takes its events) and any
+  # other job with the Agent on `llm`; says which it ran.
+  class Runner
+    def initialize(db, ran, agent) = (@db, @ran, @agent = db, ran, agent)
 
-    def run(job)
+    def run(job, mindset)
       @ran << job["id"]
-      @db.take_events(job["session"]) if job["mindset"] == "chat"
-      @db.add_record(session_id: job["session"], role: "assistant", origin: "model", content: "CHECKED", said: true)
-      "CHECKED"
+      return @agent.run(job, mindset) unless mindset.name == "chat"
+      @db.take_events(job["session"])
+      @db.add_record(session_id: job["session"], role: "assistant", origin: "model", content: "Hello", said: true)
     end
   end
 
   # A model whose first call hangs until it is interrupted; the calls after
-  # answer at once.
+  # answer at once: the task's job writes its result, the check judges it.
   class HangingLLM
+    include TestHelpers
     attr_reader :calls
 
     def initialize(entered) = (@entered, @calls = entered, 0)
@@ -50,17 +51,18 @@ class WorkerTest < Minitest::Test
         @entered << true
         sleep
       end
-      answer("# Weather\n## Conclusion\nSunny")
+      [write_document("# Weather\n## Conclusion\nSunny"), answer("Done"),
+       tool_call("judge_document", { "verdict" => "checked" }), answer("Done")][@calls - 2] or raise "no more"
     end
-
-    def answer(text) = { "message" => { "content" => text } }
   end
 
-  def worker(takes, ran: [], llm: nil)
-    factory = ->(m) { Mio::Research.new(llm: Mio::Inferences::Meter.new(llm, db: @db, name: "local"), http: {}, fetcher: nil, max_tool_steps: 1, report_chars: 600, mindset: m) }
-    w = Mio::Worker.new(db: @db, agent_factory: ->(*) { FakeAgent.new(@db, ran) }, hub: Mio::Hub.new, logger: Logger.new(File::NULL),
-                        documents: @documents, chats: @chats, takes: takes, research_factory: factory,
-                        mindsets: ActiveMindsets.new([READING_RESEARCH]))
+  def worker(takes, ran: [], llm: FakeLLM.new)
+    agent = lambda do
+      Mio::Agent.new(db: @db, llm: Mio::Inferences::Meter.new(llm, db: @db, name: "local"), tools: Mio::Tools.new(db: @db, documents: @documents),
+                     persona: Mio::Persona.new(""), config: default_config)
+    end
+    w = Mio::Worker.new(db: @db, agent_factory: ->(*) { Runner.new(@db, ran, agent.call) }, hub: Mio::Hub.new, logger: Logger.new(File::NULL),
+                        documents: @documents, chats: @chats, takes: takes, mindsets: ActiveMindsets.new([WEB_READING]))
     (@workers ||= []) << w
     w
   end
@@ -100,11 +102,11 @@ class WorkerTest < Minitest::Test
     wait_until { ran.include?(chat["id"]) }
     # Then the task's job again, its check after it, and the task is done.
     wait_until { @db.task(id)["status"] == "done" }
-    assert_equal 2, llm.calls
+    assert_equal 5, llm.calls
     assert_equal "done", @db.job(1)["status"]
-    assert_equal chat["id"], ran.first # before the task's job ended
+    assert_equal [1, chat["id"], 1], ran.first(3) # given up for the chat, then run again
     assert_equal "checked", @documents.locate(@db.task(id)["document"])
-    assert_equal 1, @db.inferences(job_id: 1).size # the call given up is not recorded
+    assert_equal 2, @db.inferences(job_id: 1).size # the call given up is not recorded
   end
 
   # A worker for the chat only leaves tasks to the others, and nothing cuts in.

@@ -10,10 +10,10 @@ module Mio
   # The inference clients return each call's numbers in the response as
   # "stats" (see .stats). Meter wraps a client and writes them down, with
   # the job and the stage that the code around the call set with
-  # Inferences.with (per thread: the inside and the outside have their own).
+  # Inferences.with (per thread: each worker has its own).
   # The workers also put the job's session there, for the log (Logs).
   module Inferences
-    STAGES = %w[tools cleanse route research].freeze
+    STAGES = %w[tools cleanse route].freeze
 
     def self.context = Thread.current[:mio_inference] || {}
 

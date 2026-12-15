@@ -43,12 +43,12 @@ toolset:
 # Mindsets that should use the toolset once it is active. One that does
 # not exist yet is proposed as written here (description, toolsets, prompt).
 mindsets:
-  - name: research
+  - name: web-search
     add_toolsets: [tavily]
-    description: Looks into a question on the Web and writes a research note
+    description: Looks into a question on the Web and writes what it found
     toolsets: [fetch]
     prompt: |
-      Look into the "Question" on the card with the tools you have, and write a research note.
+      Look into the task's question on the Web with the tools you have, and write what you found.
       - Do not settle on a single source; if you can, confirm with two or more. But do not dig too deep.
       - Between Conclusion and Sources, write these two sections:
 
@@ -57,8 +57,8 @@ mindsets:
       ## Caveats
       - (How old the information is, disagreements between sources, what could not be found out. If none, "None")
 ---
-Tavily is a search API made for AI agents. With it, the researcher can search the Web instead of reading only the pages a family member pasted.
+Tavily is a search API made for AI agents. With it, a task can search the Web instead of reading only the pages a family member pasted.
 
 - The API key: sign up at tavily.com and copy the key from the dashboard (it starts with "tvly-"). The free plan has a monthly limit on searches.
 - The key is sent only to https://api.tavily.com, in the Authorization header.
-- What goes out: the search terms the researcher writes for a task, which come from a cleansed task card. Nothing of the conversation goes out.
+- What goes out: the search terms written for a task, which come from the task after it was cleansed. Nothing of the conversation goes out.

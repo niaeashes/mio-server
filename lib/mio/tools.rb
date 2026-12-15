@@ -3,8 +3,9 @@ require_relative "urls"
 
 module Mio
   # The tools offered to the inside model (the one that holds the family's
-  # data). Nothing here talks to the Web: web_search / web_fetch belong to
-  # Research, the outside, and the inside asks for them with create_task.
+  # data, and the jobs of tasks). Nothing here talks to the Web: that is
+  # WebTools, which only a task's Mindset has; the chat hands work to it
+  # with create_task.
   # Each returns plain text for a "tool" message.
   class Tools
     DEFINITIONS = [
@@ -12,15 +13,15 @@ module Mio
         type: "function",
         function: {
           name: "create_task",
-          description: "Registers a task (something to be done). " \
-                       "The task is worked on outside, on the Web, now; the result does not come back here, it arrives separately later as an event. " \
-                       "A task's content is sent outside, so write it in sentences that make sense without the conversation, " \
+          description: "Registers a task: something to be done outside the home, such as looking something up on the Web. " \
+                       "Its result does not come back here; it arrives later as an event. " \
+                       "The task is sent outside, so write it in sentences that make sense without the conversation, " \
                        "and leave out anything that could identify the user (names, addresses, school names, workplaces, contact details, etc.) and the user's private circumstances. " \
                        "Do not use it for what you can answer from your own knowledge.",
           parameters: {
             type: "object",
             properties: {
-              question: { type: "string", description: "What to find out. One sentence that makes sense without the conversation. Use absolute dates. Examples: \"Weather forecast for Tokyo on December 14, 2026\", \"Typical length of elementary school winter break\"" },
+              question: { type: "string", description: "What the task is to find out or do. One sentence that makes sense without the conversation. Use absolute dates. Examples: \"Weather forecast for Tokyo on December 14, 2026\", \"Typical length of elementary school winter break\"" },
               urls: { type: "array", items: { type: "string" }, description: "URLs the user pasted in the message being answered or in the visible conversation that need reading (optional)" },
             },
           },
@@ -33,7 +34,7 @@ module Mio
           description: "Shows the current state in one go (read only): how many jobs are running, queued and failed in the last 24 hours, " \
                        "tasks (in progress, and those finished in the last 24 hours), how many checked documents there are, " \
                        "mindsets, toolsets (with the credential each uses) and how many credentials are set. " \
-                       "Use it before saying whether research or a request is in progress, finished or registered.",
+                       "Use it before saying whether a task is registered, under way or finished.",
           parameters: { type: "object", properties: {} },
         },
       },
@@ -156,6 +157,34 @@ module Mio
       {
         type: "function",
         function: {
+          name: "write_document",
+          description: "Writes the task's result as a document, as your input says. It is checked before the family sees it. " \
+                       "Calling it again replaces what you wrote.",
+          parameters: {
+            type: "object",
+            properties: {
+              markdown: { type: "string", description: "The document in Markdown: a title line starting with \"# \", then \"## Conclusion\", then the rest" },
+              sources: { type: "array", items: { type: "string" }, description: "The URLs you used (1-5)" },
+            },
+            required: %w[markdown],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "judge_document",
+          description: "Gives your judgement on the document you were given to check: checked (plain information) or quarantine (unsafe).",
+          parameters: {
+            type: "object",
+            properties: { verdict: { type: "string", enum: %w[checked quarantine], description: "checked or quarantine" } },
+            required: %w[verdict],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
           name: "request_credential",
           description: "Asks the family to enter a credential (an API key or the like) that a tool needs. A form appears in the chat; " \
                        "the value goes from the app straight to the server, only ever to the place it is for, and you never see it. " \
@@ -178,7 +207,8 @@ module Mio
       "join_previous_session" => "Recalling earlier conversation", "propose_mindset" => "Writing a proposal",
       "request_credential" => "Asking for a key", "propose_toolset" => "Writing a proposal",
       "find_practices" => "Looking for a way to set it up", "follow_practice" => "Setting it up",
-      "fetch_events" => "Checking what happened",
+      "fetch_events" => "Checking what happened", "write_document" => "Writing the result",
+      "judge_document" => "Checking a result",
     }.freeze
 
     MAX_QUESTION_CHARS = 200
@@ -215,13 +245,15 @@ module Mio
       @history_max_chars = history_max_chars
     end
 
-    # The tools a job going to this inside Mindset may use, narrowed by
-    # taint. A job started from untrusted input (inspect) is tainted from
-    # the start: it may look, but may not change anything nor start another
-    # task (no chains of tasks).
-    def definitions(mindset = Mindsets::ASSISTANT.name, tainted: false) = Mindsets.inside(mindset).definitions(tainted:)
+    # The tools a job with this Mindset (or the built-in one of this name)
+    # may use, narrowed by taint. A job started from untrusted input is
+    # tainted from the start: it may look, but may not change anything nor
+    # start another task (no chains of tasks).
+    def definitions(mindset = Mindsets::ASSISTANT, tainted: false) = self.class.mindset(mindset).definitions(tainted:)
 
-    def allowed?(name, mindset, tainted: false) = Mindsets.inside(mindset).allowed?(name, tainted:)
+    def allowed?(name, mindset, tainted: false) = self.class.mindset(mindset).allowed?(name, tainted:)
+
+    def self.mindset(m) = m.is_a?(Mindsets::Mindset) ? m : (Mindsets.built_in(m) or raise ArgumentError, "mindset #{m} is unknown")
 
     # context[:before]: id of the oldest record the model can already see.
     # The history tools only return what lies before it.
@@ -239,7 +271,7 @@ module Mio
       args = JSON.parse(args) if args.is_a?(String)
       args ||= {}
       return "Error: unknown tool #{name}" unless DEFINITIONS.any? { _1.dig(:function, :name) == name }
-      return "Error: #{name} cannot be used now" unless allowed?(name, context[:mindset] || Mindsets::ASSISTANT.name, tainted: context[:tainted])
+      return "Error: #{name} cannot be used now" unless allowed?(name, context[:mindset] || Mindsets::ASSISTANT, tainted: context[:tainted])
       case name
       when "read_history" then read_history(args["before_id"], args["n"], before: context[:before])
       when "search_history" then search_history(args["query"].to_s, before: context[:before])
@@ -252,9 +284,39 @@ module Mio
       when "find_practices" then find_practices(args["need"].to_s)
       when "follow_practice" then follow_practice(args["name"].to_s.strip, context)
       when "request_credential" then request_credential(args["name"].to_s.strip, context)
+      when "write_document" then write_document(args, context)
+      when "judge_document" then judge_document(args, context)
       end
     rescue JSON::ParserError
       "Error: the arguments cannot be read as JSON"
+    end
+
+    # A task's result: a note (WebTools.note: only URLs the job could open)
+    # in unchecked/, kept as the task's document. context[:task_id]: the
+    # job's task; [:web_state]: what it could open.
+    def write_document(args, context)
+      task = context[:task_id] && @db.task(context[:task_id])
+      return "Error: this job has no task to write a result for" unless task && @documents
+      return "Error: this task's result is already being checked" if context[:document]
+      note = WebTools.note(args["markdown"].to_s, sources: list_arg(args["sources"]), question: Tasks.question(task),
+                                                  state: context[:web_state] || WebTools.state)
+      name = @documents.write(task_id: task["id"], question: Tasks.question(task), markdown: note["markdown"], sources: note["sources"])
+      @db.set_task_document(task["id"], name)
+      "Written (#{note["markdown"].length} characters#{", sources: #{note["sources"].join(" ")}" unless note["sources"].empty?}). " \
+        "It is checked before the family sees it. If it is complete, you are done."
+    rescue ArgumentError => e
+      "Error: #{e.message}"
+    end
+
+    # The check of a task's result: the document it was given
+    # (context[:document]) goes to checked/ or quarantine/.
+    def judge_document(args, context)
+      name = context[:document] or return "Error: this job has no document to judge"
+      verdict = args["verdict"].to_s.strip.downcase
+      return "Error: verdict must be checked or quarantine" unless %w[checked quarantine].include?(verdict)
+      return "Error: the document is no longer waiting for its check" unless @documents&.locate(name) == "unchecked"
+      @documents.move(name, verdict)
+      "Judged #{verdict}."
     end
 
     def status
@@ -350,11 +412,11 @@ module Mio
         reply_to: context[:message_id].to_i.positive? ? context[:message_id] : nil, url_sources: sources,
       )
       if task["status"] == "blocked"
-        "This cannot be researched because it contains something that must not go outside (#{task["blocked_reason"]}). " \
-          "Tell the user it could not be researched because it contained something that must not go outside."
+        "This task cannot be sent out because it contains something that must not go outside (#{task["blocked_reason"]}). " \
+          "Tell the user it could not be done because it contained something that must not go outside."
       else
         "Created task ##{task["id"]}. What went outside:\n#{Tasks.describe(task["content"])}\n" \
-          "The result does not come back here; it will be reported separately later. Tell the user briefly that you will look into it."
+          "The result does not come back here; it comes later as an event. Tell the user briefly that it is under way."
       end
     end
     private :external_task

@@ -2,13 +2,13 @@ require "json"
 require "uri"
 
 module Mio
-  # Cleansing of external tasks (a task's question / urls: the "card"
-  # here), done inside before anything goes out.
+  # Cleansing of external tasks (a task's question / urls: what goes
+  # out), done inside before anything goes out.
   module Privacy
-    CARD_FIELDS = %w[question urls].freeze
+    FIELDS = %w[question urls].freeze
 
     # The fixed rules: the last line of defence, applied to every field of
-    # the card (URLs also percent-decoded, query and fragment included).
+    # the task (URLs also percent-decoded, query and fragment included).
     class Rules
       PATTERNS = {
         "an email address" => /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/,
@@ -36,10 +36,10 @@ module Mio
         (@terms + from_file + speakers).map { normalize(_1) }.reject(&:empty?).uniq
       end
 
-      # nil when the card may go out, else why not.
-      def check(card)
+      # nil when the task may go out, else why not.
+      def check(task)
         list = terms
-        texts(card).each do |text|
+        texts(task).each do |text|
           t = normalize(text)
           hit = list.find { t.include?(_1) }
           return "it contains the private term \"#{hit}\"" if hit
@@ -51,9 +51,9 @@ module Mio
 
       private
 
-      def texts(card)
-        urls = Array(card["urls"]).flat_map { [_1, (URI.decode_www_form_component(_1) rescue _1)] }
-        [card["question"].to_s, *urls]
+      def texts(task)
+        urls = Array(task["urls"]).flat_map { [_1, (URI.decode_www_form_component(_1) rescue _1)] }
+        [task["question"].to_s, *urls]
       end
 
       # Full-width letters and digits, and the many dashes, the plain way.
@@ -61,18 +61,17 @@ module Mio
       def normalize(text) = text.to_s.unicode_normalize(:nfkc).downcase.tr(DASHES, "-").gsub(/(?<=\d)ー(?=\d)/, "-")
     end
 
-    # Rules, then the inside model: it judges whether the card
-    # identifies the family or tells of private matters, generalizes what it
-    # can, and blocks what it cannot. A rewritten card goes through the rules
-    # again. Anything unclear blocks: nothing leaves on doubt.
+    # Rules, then the inside model: it judges whether the task identifies
+    # the family or tells of private matters, generalizes what it can, and
+    # blocks what it cannot. A rewritten task goes through the rules again. Anything unclear blocks: nothing leaves on doubt.
     class Cleanser
       PROMPT = <<~MD
-        You check the "research cards" that a home assistant sends out to Web search.
-        Judge whether the text of the card could identify the user, or contains the user's private circumstances.
+        A home assistant hands tasks to helpers outside the home, for example to look something up on the Web. You check each task before it goes out.
+        Judge whether the task could identify the user, or contains the user's private circumstances.
         - Things that could identify someone: names of people, names of pets, addresses and place names more precise than a city or town, names of organizations such as schools, workplaces or classes, phone numbers, email addresses, account names, and numbers such as booking numbers.
         - Private circumstances: the user's illnesses or health, money, relationships, plans and the like, written so that they are clearly a particular person's circumstances.
-        - If it can still be researched once put in general terms, fix it (e.g. "Emma's school event" -> "an elementary school event", "Dad's medication for his chronic illness" -> "common medications for high blood pressure"). Do not change the meaning of what is being asked. Keep the card's language.
-        - If fixing it would make the research pointless, mark it blocked.
+        - If the task can still be done once put in general terms, fix it (e.g. "Emma's school event" -> "an elementary school event", "Dad's medication for his chronic illness" -> "common medications for high blood pressure"). Do not change the meaning of what is being asked. Keep the task's language.
+        - If fixing it would make the task pointless, mark it blocked.
         - You may remove urls, but do not rewrite them or add any.
         - If there is no problem, ok.
         Output only the following JSON:
@@ -85,26 +84,26 @@ module Mio
         @logger = logger
       end
 
-      # => { card: {question, urls}, blocked: nil or reason }
-      def check(card)
-        card = card.slice(*CARD_FIELDS)
-        if (reason = @rules.check(card))
-          return { card: card, blocked: reason }
+      # task: {question, urls}. => { content: what may go out, blocked: nil or reason }
+      def check(task)
+        task = task.slice(*FIELDS)
+        if (reason = @rules.check(task))
+          return { content: task, blocked: reason }
         end
-        verdict = ask(card)
+        verdict = ask(task)
         case verdict["verdict"]
-        when "ok" then { card: card, blocked: nil }
+        when "ok" then { content: task, blocked: nil }
         when "fixed"
-          fixed = fixed_card(card, verdict)
-          return { card: card, blocked: "the fixed card could not be read" } unless fixed
+          fixed = fixed_task(task, verdict)
+          return { content: task, blocked: "the fixed task could not be read" } unless fixed
           reason = @rules.check(fixed)
-          { card: fixed, blocked: reason && "even after fixing, #{reason}" }
-        when "blocked" then { card: card, blocked: verdict["reason"].to_s.strip.then { _1.empty? ? "it could identify the user" : _1 } }
-        else { card: card, blocked: "the check's result could not be read" }
+          { content: fixed, blocked: reason && "even after fixing, #{reason}" }
+        when "blocked" then { content: task, blocked: verdict["reason"].to_s.strip.then { _1.empty? ? "it could identify the user" : _1 } }
+        else { content: task, blocked: "the check's result could not be read" }
         end
       rescue StandardError => e
         @logger&.error("cleanse: #{e.class}: #{e.message}")
-        { card: card, blocked: "the check failed" }
+        { content: task, blocked: "the check failed" }
       end
 
       # The JSON object in the model's answer; {} when there is none.
@@ -121,19 +120,19 @@ module Mio
 
       private
 
-      def ask(card)
+      def ask(task)
         messages = [{ "role" => "system", "content" => PROMPT },
-                    { "role" => "user", "content" => "# Research card\n#{JSON.generate(card)}" }]
+                    { "role" => "user", "content" => "# Task\n#{JSON.generate(task)}" }]
         res = Inferences.with(stage: "cleanse") { @llm.chat(messages: messages, tools: nil, think: false) }
         verdict = self.class.parse(res.dig("message", "content"))
         @logger&.info("cleanse: #{verdict["verdict"].inspect} #{verdict["reason"]}")
         verdict
       end
 
-      def fixed_card(card, verdict)
+      def fixed_task(task, verdict)
         question = verdict["question"].to_s.gsub(/\s+/, " ").strip
         return nil if question.empty? || question.length > Tools::MAX_QUESTION_CHARS
-        urls = Array(verdict["urls"]).map(&:to_s) & card["urls"].to_a # may drop, never add
+        urls = Array(verdict["urls"]).map(&:to_s) & task["urls"].to_a # may drop, never add
         { "question" => question, "urls" => urls }
       end
     end

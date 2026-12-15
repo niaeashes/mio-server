@@ -62,16 +62,15 @@ module Mio
       CREATE TABLE IF NOT EXISTS jobs (
         id          INTEGER PRIMARY KEY AUTOINCREMENT,
         message_id  INTEGER NOT NULL,         -- no longer used (0); kept for older DBs
-        mindset     TEXT NOT NULL,            -- the Mindset it went to, decided by whoever made it (chat for the family's chat; else the Router): inside (Mindsets::INSIDE) or outside (research, a family Mindset)
-        input       TEXT,                     -- what it takes in, when it is not a chat (Prompts); its session's first record. NULL for outside jobs (their task's card)
+        mindset     TEXT NOT NULL,            -- the Mindset it runs with (Mindsets), decided by whoever made it; '' for a task's job until it starts (the Router chooses then)
+        input       TEXT,                     -- what it takes in and is to do, when it is not a chat (Prompts); its session's first record
         tainted     INTEGER NOT NULL DEFAULT 0, -- 1: its input is untrusted (a document from outside): it starts tainted
-        answer_as   TEXT NOT NULL DEFAULT 'reply', -- what its answer is for: reply (the chat) / verdict (on its task's document) / document (its task's result, outside)
         priority    TEXT NOT NULL DEFAULT 'middle', -- high (the family's chat) / middle (tasks) / low (reserved: scheduled work); see Worker
         tell        TEXT NOT NULL DEFAULT 'tell', -- no longer used
         reply_to    INTEGER,                  -- no longer used
         status      TEXT NOT NULL,            -- queued / running / done / failed; a chat also waiting (for its next input), and failed is not its end (Chats)
-        state       TEXT,                     -- outside jobs: JSON checkpoint of the research loop; cleared when the job ends
-        payload     TEXT,                     -- JSON {task_id} of the task it is for
+        state       TEXT,                     -- JSON: what the job may open on the Web, and the titles it saw (WebTools); cleared when the job ends
+        payload     TEXT,                     -- JSON {task_id} of the task it is for; {task_id, document} for the check of that document
         session     INTEGER,                  -- the session it runs in (sessions.id); a chat's is set when it is made
         error       TEXT,
         created_at  TEXT NOT NULL,
@@ -101,10 +100,9 @@ module Mio
       -- Sessions). Jobs run in one, log lines and records belong to one.
       CREATE TABLE IF NOT EXISTS sessions (
         id               INTEGER PRIMARY KEY AUTOINCREMENT,
-        kind             TEXT NOT NULL,       -- chat, or what its job's answer is for (verdict), or the Mindset of an outside job (research ...)
         started_at       TEXT NOT NULL,
         start_message_id INTEGER,             -- no longer used
-        parent_id        INTEGER,             -- research / verdict: the session the task was asked in
+        parent_id        INTEGER,             -- a task's jobs: the session the task was asked in
         joined_into      INTEGER,             -- no longer used (older DBs: the session it was joined into)
         continues        INTEGER,             -- chat: the session before, joined with join_previous_session; the model sees that one first
         window_start     INTEGER              -- chat: the first record sent to the model (Agent#window)
@@ -254,7 +252,7 @@ module Mio
     def record(id) = sync { record_row(@db.execute("SELECT * FROM records WHERE id = ?", [id]).first) }
 
     # Records in id order: the latest `limit`, or those after `after`. Of
-    # one session, or (chat_only) of chat sessions only.
+    # one session, or (chat_only) of the chat's sessions only.
     def records(after: nil, session: nil, chat_only: false, limit: 100)
       conds = []
       params = []
@@ -262,7 +260,7 @@ module Mio
         conds << "session_id = ?"
         params << session
       end
-      conds << "session_id IN (SELECT id FROM sessions WHERE kind = 'chat')" if chat_only
+      conds << "session_id IN (#{CHAT_SESSIONS})" if chat_only
       if after
         conds << "id > ?"
         params << after
@@ -400,21 +398,20 @@ module Mio
     end
 
     # A queued job, marked running atomically. priorities: only jobs of
-    # these, the highest first (Worker); nil: any. outside: false takes only
-    # the inside's jobs (Mindsets::INSIDE), true only the outside's, nil any.
-    # Oldest first within one priority.
-    def claim_job(priorities: nil, outside: nil)
+    # these, the highest first (Worker); nil: any. Oldest first within one
+    # priority.
+    def claim_job(priorities: nil)
       by = priorities ? "AND priority IN (#{quoted(PRIORITIES & priorities)}) ORDER BY #{PRIORITY_RANK}, id" : "ORDER BY id"
       sync do
-        job = @db.execute("SELECT * FROM jobs WHERE status = 'queued' #{side_filter(outside)} #{by} LIMIT 1").first
+        job = @db.execute("SELECT * FROM jobs WHERE status = 'queued' #{by} LIMIT 1").first
         next nil unless job
         @db.execute("UPDATE jobs SET status = 'running', started_at = COALESCE(started_at, ?), error = NULL WHERE id = ?",
                     [now, job["id"]])
-        job_row(job.merge("status" => "running"))
+        job_row(@db.execute("SELECT * FROM jobs WHERE id = ?", [job["id"]]).first)
       end
     end
 
-    # An outside job's Mindset, once the Router has chosen it.
+    # A task's job's Mindset, once the Router has chosen it.
     def set_job_mindset(id, name) = sync { @db.execute("UPDATE jobs SET mindset = ? WHERE id = ?", [name, id]) }
 
     def save_job_state(id, state)
@@ -466,7 +463,7 @@ module Mio
     # failed), or nil.
     def latest_chat_job
       sync do
-        r = @db.execute("SELECT * FROM jobs WHERE mindset = 'chat' AND message_id = 0 AND status != 'done' ORDER BY id DESC LIMIT 1").first
+        r = @db.execute("SELECT * FROM jobs WHERE #{CHAT_JOB} AND status != 'done' ORDER BY id DESC LIMIT 1").first
         r && job_row(r)
       end
     end
@@ -475,7 +472,7 @@ module Mio
     # took over; a running one ends when it next rests).
     def end_chat_jobs(except:)
       sync do
-        @db.execute("UPDATE jobs SET status = 'done', finished_at = ? WHERE mindset = 'chat' AND status IN ('queued', 'waiting', 'failed') AND id != ?",
+        @db.execute("UPDATE jobs SET status = 'done', finished_at = ? WHERE #{CHAT_JOB} AND status IN ('queued', 'waiting', 'failed') AND id != ?",
                     [now, except])
       end
     end
@@ -563,12 +560,12 @@ module Mio
       end
     end
 
-    # The inside's queue.
-    def queued_count = sync { @db.get_first_value("SELECT COUNT(*) FROM jobs WHERE status = 'queued' #{side_filter(false)}") }
+    # Jobs waiting to run.
+    def queued_count = sync { @db.get_first_value("SELECT COUNT(*) FROM jobs WHERE status = 'queued'") }
 
-    # The outside's jobs (research) waiting or running.
-    def research_count
-      sync { @db.get_first_value("SELECT COUNT(*) FROM jobs WHERE status IN ('queued', 'running') #{side_filter(true)}") }
+    # Tasks' jobs waiting or running.
+    def task_job_count
+      sync { @db.get_first_value("SELECT COUNT(*) FROM jobs WHERE status IN ('queued', 'running') AND payload IS NOT NULL") }
     end
 
     # --- logs ---------------------------------------------------------------
@@ -607,9 +604,9 @@ module Mio
 
     # --- sessions (see Sessions) ------------------------------------------
 
-    def add_session(kind:, parent_id: nil)
+    def add_session(parent_id: nil)
       sync do
-        @db.execute("INSERT INTO sessions (kind, started_at, parent_id) VALUES (?, ?, ?)", [kind, now, parent_id])
+        @db.execute("INSERT INTO sessions (started_at, parent_id) VALUES (?, ?)", [now, parent_id])
         row(@db.execute("SELECT * FROM sessions WHERE id = ?", [@db.last_insert_row_id]).first)
       end
     end
@@ -622,7 +619,12 @@ module Mio
 
     # The chat session just before this one.
     def previous_chat_session(id)
-      sync { row(@db.execute("SELECT * FROM sessions WHERE kind = 'chat' AND id < ? ORDER BY id DESC LIMIT 1", [id]).first) }
+      sync { row(@db.execute("SELECT * FROM sessions WHERE id IN (#{CHAT_SESSIONS}) AND id < ? ORDER BY id DESC LIMIT 1", [id]).first) }
+    end
+
+    # Whether the chat runs in this session (a job with the chat Mindset).
+    def chat_session?(id)
+      sync { !@db.execute("SELECT 1 FROM jobs WHERE session = ? AND #{CHAT_JOB} LIMIT 1", [id]).empty? }
     end
 
     # The session that continues this one (joined it), or nil.
@@ -689,13 +691,14 @@ module Mio
       sync { @db.execute("UPDATE tasks SET status = 'blocked', blocked_reason = ?, finished_at = ? WHERE id = ? AND status = 'proposed'", [reason, now, id]) }
     end
 
-    # cleansed -> queued, with its job (running `mindset`) in the same transaction.
-    def queue_task(id, mindset:)
+    # cleansed -> queued, with its job in the same transaction: input says
+    # what it is to do; its Mindset is chosen when it starts (mindset '').
+    def queue_task(id, input:, mindset: "")
       sync do
         @db.transaction do
           @db.execute("UPDATE tasks SET status = 'queued' WHERE id = ? AND status = 'cleansed'", [id])
           raise ArgumentError, "task #{id} is not cleansed" unless @db.changes == 1
-          insert_job(mindset, { "task_id" => id }, answer_as: "document")
+          insert_job(mindset, { "task_id" => id }, input: input)
         end
       end
     end
@@ -710,24 +713,23 @@ module Mio
       sync { @db.get_first_value("SELECT COUNT(*) FROM tasks WHERE origin_job_id = ? AND created_at >= ?", [job_id, since]) }
     end
 
-    # The task's outside job wrote its document: the job is done, the task
-    # keeps running with its document until that is checked, and the check
-    # (next_job: its mindset, input and spec; see insert_job) is queued, in
-    # one transaction, so it comes exactly once.
-    def research_done(job_id, task_id, document:, next_job:)
+    # The task's result, written by its job (write_document).
+    def set_task_document(id, name) = sync { @db.execute("UPDATE tasks SET document = ? WHERE id = ?", [name, id]) }
+
+    # A task's job is done, and the job that comes next (next_job: mindset,
+    # payload and spec; see insert_job) is queued, in one transaction, so it
+    # comes exactly once.
+    def finish_job_then(job_id, next_job)
       sync do
         @db.transaction do
-          @db.execute("UPDATE tasks SET document = ? WHERE id = ?", [document, task_id])
           @db.execute("UPDATE jobs SET status = 'done', finished_at = ?, state = NULL WHERE id = ?", [now, job_id])
-          if next_job
-            spec = next_job.dup
-            insert_job(spec.delete(:mindset), { "task_id" => task_id }, spec)
-          end
+          spec = next_job.dup
+          insert_job(spec.delete(:mindset), spec.delete(:payload), spec)
         end
       end
     end
 
-    # Ends the task (done / failed); with job_id, its outside job too (it
+    # Ends the task (done / failed); with job_id, its job too (it
     # failed with the task).
     def end_task(task_id, status:, error: nil, job_id: nil)
       sync do
@@ -958,10 +960,10 @@ module Mio
     # Family messages only.
     FAMILY = "AND role = 'user' AND origin = 'family'"
 
-    def side_filter(outside)
-      return "" if outside.nil?
-      "AND mindset #{"NOT " if outside}IN (#{quoted(Mindsets::INSIDE.keys)})"
-    end
+    # The chat's jobs: those with the chat Mindset (Mindsets::CHAT), and the
+    # sessions they run in.
+    CHAT_JOB = "mindset = 'chat'"
+    CHAT_SESSIONS = "SELECT session FROM jobs WHERE #{CHAT_JOB} AND session IS NOT NULL"
 
     def quoted(list) = list.map { "'#{_1}'" }.join(", ")
 
@@ -994,18 +996,18 @@ module Mio
       r
     end
 
-    JOB_SPEC = %i[input tainted answer_as session priority].freeze
+    JOB_SPEC = %i[input tainted session priority].freeze
 
-    # Call inside sync. spec: input, tainted, answer_as, session, priority
-    # (default middle; see the jobs table). Returns the job's id.
+    # Call inside sync. spec: input, tainted, session, priority (default
+    # middle; see the jobs table). Returns the job's id.
     def insert_job(mindset, payload, spec = {})
       unknown = spec.keys - JOB_SPEC
       raise ArgumentError, "unknown job fields: #{unknown.join(", ")}" unless unknown.empty?
       priority = spec[:priority] || "middle"
       raise ArgumentError, "priority: #{priority} (#{PRIORITIES.join(" / ")})" unless PRIORITIES.include?(priority)
-      @db.execute(<<~SQL, [mindset, spec[:input], spec[:tainted] ? 1 : 0, spec[:answer_as] || "reply", priority, spec[:session], payload && JSON.generate(payload), now])
-        INSERT INTO jobs (message_id, mindset, input, tainted, answer_as, priority, session, status, payload, created_at)
-        VALUES (0, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)
+      @db.execute(<<~SQL, [mindset, spec[:input], spec[:tainted] ? 1 : 0, priority, spec[:session], payload && JSON.generate(payload), now])
+        INSERT INTO jobs (message_id, mindset, input, tainted, priority, session, status, payload, created_at)
+        VALUES (0, ?, ?, ?, ?, ?, 'queued', ?, ?)
       SQL
       @db.last_insert_row_id
     end

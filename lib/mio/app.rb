@@ -29,7 +29,7 @@ module Mio
     TASKS = 100
     JOBS = 30
     TASK_KEYS = %w[id scope status requested_by origin blocked_reason error document mindset created_at finished_at].freeze
-    JOB_KEYS = %w[id mindset answer_as status error created_at started_at finished_at session inferences input_tokens output_tokens
+    JOB_KEYS = %w[id mindset priority status error created_at started_at finished_at session inferences input_tokens output_tokens
                   generation_ms].freeze
     LOGS = 200
     MAX_LOGS = 1000
@@ -106,7 +106,7 @@ module Mio
         no_store(json(invite, 201))
       # The chat is the record: every family message, every answer, tool
       # call and result (Records). The app draws it: a tool call as a card
-      # (create_task: research started; request_credential: a form, as for
+      # (create_task: a task registered; request_credential: a form, as for
       # any credential GET /api/credentials says was asked for), an event
       # (fetch_events) as what happened (a checked document: a link to it);
       # silent answers are not shown.

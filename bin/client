@@ -48,7 +48,7 @@ module MioClient
       name: "get_records",
       description: "The chat's records (GET /api/records): the latest 100, or those after a record id. With " \
                    "wait_seconds, waits until at least one newer record than `after` arrives (for replies and " \
-                   "research results that come later, as events).",
+                   "task results that come later, as events).",
       inputSchema: {
         type: "object",
         properties: {

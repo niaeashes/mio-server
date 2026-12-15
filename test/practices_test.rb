@@ -64,18 +64,18 @@ class PracticesTest < Minitest::Test
 
     @credentials.set("tavily", "tvly-0123456789", by: "Emma")
     out = follow
-    # There is no researcher yet: the one the practice writes is proposed.
-    assert_includes out, "Just now: Proposed the new mindset research (fetch, tavily)."
-    proposal = @mindsets.read("proposed", "research")
+    # There is no web search Mindset yet: the one the practice writes is proposed.
+    assert_includes out, "Just now: Proposed the new mindset web-search (fetch, tavily)."
+    proposal = @mindsets.read("proposed", "web-search")
     assert_equal [%w[fetch tavily], "Emma", nil], proposal.values_at("toolsets", "proposed_by", "error")
-    assert_equal RESEARCH_SPEC["prompt"], proposal["prompt"]
-    assert_nil @mindsets.effective("research") # until it is approved
+    assert_equal WEB_SEARCH_SPEC["prompt"], proposal["prompt"]
+    assert_nil @mindsets.effective("web-search") # until it is approved
 
-    @mindsets.approve("research", by: "Ken")
+    @mindsets.approve("web-search", by: "Ken")
     out = follow
     assert_includes out, "Everything is set up."
     assert_includes tools.call("find_practices", { "need" => "web search" }), "(set up)"
-    assert_equal %w[web_fetch web_search], @mindsets.effective("research").definitions.map { _1.dig(:function, :name) }
+    assert_equal %w[web_fetch web_search], @mindsets.effective("web-search").definitions.map { _1.dig(:function, :name) }
   end
 
   def test_only_when_replying_to_the_family
@@ -85,25 +85,25 @@ class PracticesTest < Minitest::Test
     assert_empty @toolsets.list
   end
 
-  # --- the family's researcher, and presets the family replaces ---
+  # --- the family's outside Mindset, and presets the family replaces ---
 
-  def research_worker(router: nil, &factory)
+  def task_worker(router: nil, &factory)
     outside_worker(db: @db, factory: factory, documents: Mio::Documents.new(File.join(@dir, "documents")), mindsets: @mindsets,
                    router: router)
   end
 
-  def test_the_familys_researcher_runs_tasks
+  def test_the_familys_outside_mindset_runs_tasks
     @toolsets.propose(YAML.dump(P.find("tavily").definition))
     @toolsets.approve("tavily", by: "Ken")
-    @mindsets.propose(name: "research", description: "Researches with search", prompt: "Search, then read.", toolsets: %w[fetch tavily])
-    @mindsets.approve("research", by: "Ken")
+    @mindsets.propose(name: "web-search", description: "Looks things up with search", prompt: "Search, then read.", toolsets: %w[fetch tavily])
+    @mindsets.approve("web-search", by: "Ken")
     @db.add_task(scope: "external", proposed: {}, origin: "chat")
     @db.cleanse_task(1, { "question" => "q", "urls" => [] })
-    @db.queue_task(1, mindset: "research")
+    @db.queue_task(1, input: Mio::Prompts.task_input({ "question" => "q" }))
     used = []
-    research_worker { |m| used << m; raise "stop" }.run(@db.claim_job(outside: true))
+    task_worker { |m| used << m; raise "stop" }.run(@db.claim_job)
     assert_equal ["Search, then read."], used.map(&:prompt)
-    assert_equal "research", @db.task(1)["mindset"]
+    assert_equal "web-search", @db.task(1)["mindset"]
   end
 
   def test_a_replacement_keeps_the_side_and_falls_back_when_it_breaks

@@ -5,7 +5,7 @@ module Mio
   # entry at a time, as it happened: the family's messages, what the model
   # said, its tool calls and their results. Nothing is ever changed or taken
   # back. The chat in the app is drawn from it (GET /api/records): showing
-  # a tool call as a card (a form for a credential, research started) is
+  # a tool call as a card (a form for a credential, a task registered) is
   # the app's work. What is sent to a model is chosen from it (Agent).
   #
   # origin: who put it there: family (a family member wrote it), model (the
@@ -147,7 +147,7 @@ module Mio
     def open
       job = current
       return job if job
-      session = @db.add_session(kind: "chat")["id"]
+      session = @db.add_session["id"]
       id = @db.enqueue(mindset: Mindsets::CHAT.name, session: session, priority: "high")
       @db.end_chat_jobs(except: id)
       @logger&.info("chat job #{id} started in session #{session}")

@@ -35,7 +35,7 @@ class SessionsTest < Minitest::Test
   # model it used.
   def run_next(*answers)
     w = worker(*answers)
-    job = @db.claim_job(outside: false) or flunk("nothing queued")
+    job = @db.claim_job or flunk("nothing queued")
     w.send(:run, job)
     @llm
   end
@@ -43,7 +43,8 @@ class SessionsTest < Minitest::Test
   def test_a_chat_lives_on_and_is_cut_by_time
     first = say(@chats, "Good morning")
     job = @chats.current
-    assert_equal [first["session_id"], "queued", "chat"], [job["session"], job["status"], @db.session(job["session"])["kind"]]
+    assert_equal [first["session_id"], "queued", "chat"], job.values_at("session", "status", "mindset")
+    assert @db.chat_session?(job["session"])
     run_next(answer("Morning!"))
     assert_equal "waiting", @db.job(job["id"])["status"] # it waits; the thread is let go
 
@@ -60,11 +61,12 @@ class SessionsTest < Minitest::Test
     assert_equal job["session"], @db.previous_chat_session(third["session_id"])["id"]
 
     # A job that is not the chat is a session of its own, under the session the task was asked in.
-    @db.enqueue(mindset: "assistant", input: "Check this", answer_as: "verdict")
-    verdict = @db.claim_job(outside: false)
-    verdict = @db.claim_job(outside: false) while verdict["mindset"] == "chat"
+    @db.enqueue(mindset: "check", input: "Check this")
+    verdict = @db.claim_job
+    verdict = @db.claim_job while verdict["mindset"] == "chat"
     s = @sessions.for_job(verdict)
-    assert_equal ["verdict", nil], @db.session(s).values_at("kind", "parent_id")
+    assert_nil @db.session(s)["parent_id"]
+    refute @db.chat_session?(s)
     assert_equal s, @sessions.for_job(@db.job(verdict["id"])) # kept
   end
 
@@ -76,7 +78,7 @@ class SessionsTest < Minitest::Test
     @chats.post_event("task_finished", { "task" => 1, "status" => "done" })
     chat = @chats.current
     assert_equal "queued", chat["status"]
-    llm = run_next(answer("Your research is done."))
+    llm = run_next(answer("Your task is done."))
     assert_equal %w[assistant tool], @db.session_records([chat["session"]]).first(2).map { _1["role"] }
     assert_includes llm.requests.first[:messages].last["content"], "task_finished"
     hours_pass(2)
@@ -110,24 +112,24 @@ class SessionsTest < Minitest::Test
     @llm.define_singleton_method(:chat) { |**| say_later.call; raise "timeout" }
     late = -> { say(@chats, "Hello?") }
     @llm.define_singleton_method(:say_later) { late }
-    job = @db.claim_job(outside: false)
+    job = @db.claim_job
     w.send(:run, job)
     assert_equal "queued", @db.job(job["id"])["status"]
     @llm.define_singleton_method(:chat) { |**| raise "timeout" }
-    w.send(:run, @db.claim_job(outside: false))
+    w.send(:run, @db.claim_job)
     assert_equal "failed", @db.job(job["id"])["status"] # nothing new came: it stays failed
   end
 
   # Resting is one step: input that is there is never left waiting.
   def test_a_chat_with_input_left_does_not_rest
     say(@chats, "Hi")
-    job = @db.claim_job(outside: false)
+    job = @db.claim_job
     assert_equal "queued", @db.rest_chat(job["id"], job["session"]) # its session ends with a message
-    job = @db.claim_job(outside: false)
+    job = @db.claim_job
     mio_said(@db, @db.last_record(job["session"]), "Hello")
     @db.add_event("task_finished", { "task" => 1 })
     assert_equal "queued", @db.rest_chat(job["id"], job["session"]) # an event waits
-    job = @db.claim_job(outside: false)
+    job = @db.claim_job
     @db.take_events(job["session"])
     assert_equal "waiting", @db.rest_chat(job["id"], job["session"])
     assert_nil @db.rest_chat(job["id"], job["session"]) # not running
@@ -137,14 +139,14 @@ class SessionsTest < Minitest::Test
   # waking the chat, and events left when a chat ended.
   def test_nudge_gets_stranded_input_answered
     say(@chats, "Hi")
-    job = @db.claim_job(outside: false)
+    job = @db.claim_job
     @db.rest_job(job["id"]) # as if it rested before the message was written
     assert_equal "waiting", @db.job(job["id"])["status"]
     assert @chats.nudge
     assert_equal "queued", @db.job(job["id"])["status"]
     refute @chats.nudge # nothing more to do
 
-    @db.claim_job(outside: false)
+    @db.claim_job
     mio_said(@db, @db.last_record(job["session"]), "Hello")
     @db.rest_job(job["id"])
     hours_pass(2)

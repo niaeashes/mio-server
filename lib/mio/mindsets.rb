@@ -18,12 +18,17 @@ module Mio
   #   effect:           :read / :write (changes something of ours) /
   #                     :world (acts on the world outside)
   #   credentials:      the names of the Credentials::Slot it uses
+  #   result:           its tools leave the job's result (write_document,
+  #                     judge_document): usable however tainted, since what
+  #                     a tainted job leaves is untrusted anyway (a document
+  #                     waits in unchecked/ for its check)
   # create_task has no egress of its own: the task is the one way across,
-  # cleansed by the TaskDesk (Tasks), and the outside sees only its card.
+  # cleansed by the TaskDesk (Tasks), and the outside sees only the task.
   #
   # A Mindset is a prompt and the toolsets a job runs with; a job is one run
-  # of one Mindset (jobs.mindset), chosen by the Router. Whether it is
-  # inside or outside is not declared; it follows from the traits.
+  # of one Mindset (jobs.mindset) and follows it: the Mindset is the
+  # boundary, not the job. Whether it may touch the family's data is not
+  # declared; it follows from the traits.
   # - Static check (Mindset.new): private input, untrusted output and
   #   external egress together are refused.
   # - Taint (while a job runs): once untrusted material is in the context
@@ -37,25 +42,24 @@ module Mio
 
     # definitions: what the model sees of its tools, for a toolset whose
     # tools are not built in (an HTTP toolset); built-in ones are in catalog.
-    Toolset = Data.define(:name, :tools, :egress, :private_input, :untrusted_output, :effect, :credentials, :definitions) do
-      def initialize(name:, tools:, egress:, private_input:, untrusted_output:, effect:, credentials: [], definitions: [])
+    Toolset = Data.define(:name, :tools, :egress, :private_input, :untrusted_output, :effect, :credentials, :definitions, :result) do
+      def initialize(name:, tools:, egress:, private_input:, untrusted_output:, effect:, credentials: [], definitions: [], result: false)
         raise ArgumentError, "egress: #{egress}" unless EGRESS.include?(egress)
         raise ArgumentError, "effect: #{effect}" unless EFFECTS.include?(effect)
         super(name:, tools: tools.freeze, egress:, private_input:, untrusted_output:, effect:, credentials: credentials.freeze,
-              definitions: definitions.freeze)
+              definitions: definitions.freeze, result:)
       end
 
       # Usable after taint, in a mindset with (or without) private input.
-      def usable_tainted?(private_input) = effect == :read && (!private_input || egress != :external)
+      def usable_tainted?(private_input) = result || (effect == :read && (!private_input || egress != :external))
     end
 
-    # prompt: the system prompt of an outside Mindset (Research). An inside
-    # one's goes into the frame the Agent builds (SELF, it, the persona,
-    # RULES); nil: nothing of its own.
+    # prompt: what the Mindset is to do, in the frame the Agent builds around
+    # it; nil: nothing of its own.
     # untrusted_input: what the job starts from is untrusted (it is tainted
     # from the start).
     # llm: a name in mio.yml's llms; max_tool_steps, timeout_seconds: limits
-    # of one job. nil: what mio.yml sets for the side it runs on.
+    # of one job. nil: agent.llm, agent.max_tool_steps, no time limit.
     Mindset = Data.define(:name, :prompt, :toolsets, :untrusted_input, :llm, :max_tool_steps, :timeout_seconds, :description) do
       def initialize(name:, toolsets:, prompt: nil, untrusted_input: false, llm: nil, max_tool_steps: nil, timeout_seconds: nil,
                      description: nil)
@@ -105,9 +109,8 @@ module Mio
     end
 
     # Every built-in tool definition, in the order they are sent.
-    def self.catalog = Tools::DEFINITIONS + Research::TOOLS
+    def self.catalog = Tools::DEFINITIONS + WebTools::TOOLS
 
-    # --- inside ---
     RECORDS = Toolset.new(name: "records", tools: %w[status read_history search_history],
                           egress: :none, private_input: true, untrusted_output: false, effect: :read)
     # What happened in the house since (Chats#post_event); only the chat
@@ -126,7 +129,13 @@ module Mio
     # Puts a form in the chat; the family enters the value in the app.
     CREDENTIALS = Toolset.new(name: "credentials", tools: %w[request_credential],
                               egress: :none, private_input: false, untrusted_output: false, effect: :write)
-    # --- outside ---
+    # A task's result: written to unchecked/, where it waits for its check.
+    # Every Mindset a task's job runs with is given it (Worker).
+    DOCUMENT = Toolset.new(name: "document", tools: %w[write_document],
+                           egress: :none, private_input: false, untrusted_output: false, effect: :write, result: true)
+    # The check of a task's result: moves it to checked/ or quarantine/.
+    JUDGE = Toolset.new(name: "judge", tools: %w[judge_document],
+                        egress: :none, private_input: false, untrusted_output: false, effect: :write, result: true)
     # Reads a page in a throwaway container (Fetcher). Anything else the
     # outside uses (web search too) is an HTTP toolset the family approved.
     FETCH = Toolset.new(name: "fetch", tools: %w[web_fetch],
@@ -170,32 +179,33 @@ module Mio
     MD
     CHAT = Mindset.new(name: "chat", toolsets: [RECORDS, EVENTS, SESSION, TASKS], prompt: CHAT_PROMPT.strip,
                        description: "Replies to the family in the chat")
-    # The simplest one that works, there from the start: the persona's
-    # voice, with the conversation as context. The Router gives it any
-    # inside job no other Mindset is a candidate for. What only a reply to
-    # a family message may do (propose a Mindset, ask for a credential),
-    # the tools refuse to the other jobs (Tools.from_family?).
+    # The simplest one that works: with the conversation as context. No job
+    # is given it now. What only a reply to a family message may do
+    # (propose a Mindset, ask for a credential), the tools refuse to the
+    # other jobs (Tools.from_family?).
     ASSISTANT = Mindset.new(name: "assistant", toolsets: [RECORDS, SESSION, TASKS, MINDSETS, CREDENTIALS],
-                            description: "Works in the persona's voice, with the conversation as context")
+                            description: "Works with the conversation as context")
+    # The check of a task's result (Worker): reads it, untrusted, and judges
+    # it. No tool but the judgement; no family data.
+    CHECK = Mindset.new(name: "check", toolsets: [JUDGE], untrusted_input: true,
+                        prompt: "Check the document you are given, as its input says, and give your judgement with judge_document.",
+                        description: "Checks a task's result before the family sees it")
     # A task's Mindset when none of the family's can carry it out (or there
     # is none): a stand-in that runs no model and no tool, and writes that it
-    # could not be done (FakeOutside). For now; one day it should propose
-    # the Mindset the task needs instead.
+    # could not be done (Worker). For now; one day it should propose the
+    # Mindset the task needs instead.
     FAKE_OUTSIDE = Mindset.new(name: "fake-outside-assistant", toolsets: [],
                                description: "Stands in when no other Mindset can carry the task out: says it cannot be done yet")
     # Chooses the Mindset a job is handed to, when there is more than one (Router).
     ROUTER = shipped("router")
 
-    BUILT_IN = [CHAT, ASSISTANT, FAKE_OUTSIDE, ROUTER].freeze
-    # The Mindsets the inside's jobs run with (Agent), by name. A job with
-    # any other Mindset is a task's outside job (Worker).
-    INSIDE = [CHAT, ASSISTANT].to_h { [_1.name, _1] }.freeze
+    BUILT_IN = [CHAT, ASSISTANT, CHECK, FAKE_OUTSIDE, ROUTER].freeze
     # Shipped Mindsets the family may replace with their own of the same name.
     PRESETS = [ROUTER].to_h { [_1.name, _1] }.freeze
     # Every built-in toolset (a family's may not take their names).
-    TOOLSETS = [RECORDS, EVENTS, SESSION, TASKS, MINDSETS, CREDENTIALS, FETCH].freeze
+    TOOLSETS = [RECORDS, EVENTS, SESSION, TASKS, MINDSETS, CREDENTIALS, DOCUMENT, JUDGE, FETCH].freeze
 
-    # An inside Mindset by name (a job's mindset).
-    def self.inside(name) = INSIDE.fetch(name.to_s) { raise ArgumentError, "#{name} is not a Mindset of the inside" }
+    # A built-in Mindset by name, or nil.
+    def self.built_in(name) = BUILT_IN.find { _1.name == name.to_s }
   end
 end

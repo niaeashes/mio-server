@@ -142,7 +142,7 @@ class ClientTest < Minitest::Test
   # The chat answers, as the worker would: a tool call, its result, the answer; then it waits.
   def answer_as_the_worker(text, fail: false)
     lambda do
-      job = @db.claim_job(outside: false) or return
+      job = @db.claim_job or return
       if fail
         @db.finish_job(job["id"], status: "failed", error: "x")
         next
