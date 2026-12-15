@@ -13,13 +13,13 @@ class AgentTest < Minitest::Test
 
   # One user message and the reply to it.
   def turn(text, reply, speaker_name: "Emma")
-    u = @db.add_message(role: "user", content: text, speaker: "a@example.com", speaker_name: speaker_name)
+    u = @db.add_message(role: "user", content: text, speaker: "user:1", speaker_name: speaker_name)
     @db.add_message(role: "assistant", content: reply, reply_to: u["id"])
     u
   end
 
   def enqueue(text)
-    msg = @db.add_message(role: "user", content: text, speaker: "a@example.com")
+    msg = @db.add_message(role: "user", content: text, speaker: "user:1")
     @db.enqueue(msg["id"])
     msg
   end
@@ -167,7 +167,7 @@ class AgentTest < Minitest::Test
     assert_equal ask["id"], reply["reply_to"]
   end
 
-  def test_old_replies_without_actions_are_as_before
+  def test_replies_without_actions
     turn("Hi", "Hi!")
     a = agent(nil)
     assert_equal [{ "role" => "assistant", "content" => "Hi!" }], a.llm_messages(@db.messages.last)
@@ -178,7 +178,7 @@ class AgentTest < Minitest::Test
     cfg = Mio::Config.new(config_values(agent: { history_tokens: 100 }))
     u = @db.add_message(role: "user", content: "a")
     @db.add_message(role: "assistant", content: "b", reply_to: u["id"],
-                    actions: [{ "id" => "c", "name" => "request_research", "arguments" => {}, "result" => "a" * 1800 }])
+                    actions: [{ "id" => "c", "name" => "create_task", "arguments" => {}, "result" => "a" * 1800 }])
     start, turns = agent(nil, config: cfg).history_window({ "id" => 10_000 })
     assert_empty turns # 450 tokens of results > 2x the budget: cut
     assert_equal 10_000, start
@@ -245,19 +245,6 @@ class AgentTest < Minitest::Test
     assert_equal "Pochi!", agent(llm).run(@db.claim_job)
     assert_includes llm.requests[1][:messages].last["content"], "The dog's name is Pochi"
     assert_includes @statuses, "Searching earlier conversation"
-  end
-
-  def test_fts_backfills_an_existing_database
-    Dir.mktmpdir do |dir|
-      path = File.join(dir, "x.sqlite3")
-      db = Mio::DB.new(path)
-      db.add_message(role: "user", content: "I want to go to Hokkaido")
-      raw = SQLite3::Database.new(path)
-      raw.execute("DROP TABLE messages_fts") # as if created before the index existed
-      raw.close
-      db = Mio::DB.new(path)
-      assert_equal 1, db.search_messages(["Hokkaido"], before: 100, limit: 10).size
-    end
   end
 
   def test_an_empty_answer_still_replies

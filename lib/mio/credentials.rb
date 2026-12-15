@@ -202,7 +202,7 @@ module Mio
         self.class.plain(method, url, json: json, headers: { name => value }, timeout: timeout)
       end
 
-      # Without a credential (or with a key given the old way).
+      # Without a credential.
       def self.plain(method, url, json: nil, headers: {}, timeout: 60)
         uri = URI(url)
         raise Error, "only https: #{url}" unless uri.scheme == "https"

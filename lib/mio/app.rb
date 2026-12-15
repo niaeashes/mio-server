@@ -15,12 +15,7 @@ module Mio
     # rely on; fields, events and paths stay as they are once released, so
     # older apps keep working. MIN_APP_API goes up only when that cannot be
     # kept: apps below it are told to update.
-    # 2: /api/mindsets; 3: /api/credentials, credential_request / credential_note messages; 4: /api/toolsets;
-    # 5: tasks carry due_at / repeat / tell, kind todo, status scheduled / cancelled; /api/status has no reminders
-    # (they are tasks); jobs carry mindset (the Mindset each went to) and answer_as (reply / verdict / document);
-    # kind stays, as it was; 6: no heartbeat (/api/status has no heartbeat) and no todo tasks (tasks no longer carry
-    # due_at / repeat; no status scheduled / cancelled)
-    API_VERSION = 6
+    API_VERSION = 1
     MIN_APP_API = 1
 
     MAX_MESSAGE_CHARS = 4000
@@ -80,8 +75,7 @@ module Mio
 
       case [req.request_method, req.path_info]
       in ["GET", "/api/session"]
-        # auth is kept for apps that read it.
-        json(me: me, persona: { name: @persona.name, avatar: @persona.avatar }, auth: "passkey")
+        json(me: me, persona: { name: @persona.name, avatar: @persona.avatar })
       in ["DELETE", "/api/auth/token"]
         @auth.sign_out(Auth.bearer(env))
         @logger&.info("signed out: user #{me[:user_id]}")
@@ -200,15 +194,9 @@ module Mio
 
     def status_json
       {
-        jobs: @db.recent_jobs(limit: JOBS).map { |j| j.slice(*JOB_KEYS).merge("kind" => old_job_kind(j)) },
+        jobs: @db.recent_jobs(limit: JOBS).map { _1.slice(*JOB_KEYS) },
         usage: usage_json
       }
-    end
-
-    # A job's kind, as apps before API 4 read it: chat / report / research.
-    def old_job_kind(j)
-      return "chat" if j["message_id"].to_i.positive?
-      Mindsets::INSIDE.key?(j["mindset"]) ? "report" : "research"
     end
 
     # What the models cost, from the inferences recorded: this month (local

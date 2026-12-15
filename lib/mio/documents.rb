@@ -33,29 +33,6 @@ module Mio
 
     def dir_for(state) = File.join(@dir, state)
 
-    # Moves the research notes of before documents (data/reports/*.md) to
-    # unchecked/, once: the old directory is removed when nothing is left.
-    # A name already taken is left where it is. Returns the names moved.
-    def migrate(from, logger: nil)
-      return [] unless File.directory?(from) && !File.symlink?(from)
-      FileUtils.mkdir_p(dir_for("unchecked"))
-      moved = Dir.children(from).sort.filter_map do |name|
-        src = File.join(from, name)
-        dst = File.join(dir_for("unchecked"), name)
-        next if !name.end_with?(".md") || File.symlink?(src) || !File.file?(src) || File.exist?(dst)
-        FileUtils.mv(src, dst)
-        name
-      end
-      logger&.info("moved #{moved.size} research notes from #{from} to #{dir_for("unchecked")}") unless moved.empty?
-      left = Dir.children(from)
-      if left.empty?
-        Dir.rmdir(from)
-      else
-        logger&.warn("#{from} still has #{left.size} files that were not moved (names already in use, or not notes)")
-      end
-      moved
-    end
-
     # Writes a task's result to unchecked/ and returns its file name.
     # Written to a temporary file first, then renamed, so a half-written
     # document is never read.
@@ -86,7 +63,7 @@ module Mio
           next if File.symlink?(path) || !File.file?(path)
           doc = parse(read_text(path))
           { "name" => name, "state" => state, "title" => title(doc, name), "question" => doc[:meta]["question"]&.to_s,
-            "origin" => doc[:meta]["origin"]&.to_s, "task" => doc[:meta]["task"] || doc[:meta]["card"],
+            "origin" => doc[:meta]["origin"]&.to_s, "task" => doc[:meta]["task"],
             "created_at" => created_at(doc[:meta], path), "updated_at" => File.mtime(path).iso8601,
             "openable" => NAME.match?(name) }
         rescue SystemCallError
@@ -125,9 +102,9 @@ module Mio
 
     def self.conclusion_of(body)
       lines = body.to_s.lines
-      start = lines.index { _1.match?(/\A\#{1,6}\s*(?:Conclusion|結論)/) }
-      # The Conclusion section (結論 in notes written in Japanese); without
-      # one, what comes before the first section (the title left out).
+      start = lines.index { _1.match?(/\A\#{1,6}\s*Conclusion/) }
+      # The Conclusion section; without one, what comes before the first
+      # section (the title left out).
       rest = if start
                lines[(start + 1)..]
              else

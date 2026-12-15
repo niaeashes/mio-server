@@ -17,7 +17,6 @@ module Mio
       The research "%<question>s", asked for at %<when>s on behalf of %<who>s, has a result. Based on the conversation so far and the result below, tell the user.
     MD
     REPORT_NOTE = "- The user can read the details and sources as a \"document\", so pass on only the key points. No need to write URLs.\n"
-    REPORT_OLD = "- If needed, add just one source URL.\n"
     REPORT_GONE = "(This is a research report, not a message from the user.)\n" \
                   "The research \"%<question>s\", asked for at %<when>s on behalf of %<who>s, has finished, but its result (the document) is no longer there. Tell the user so.\n"
     REPORT_FAILED = "(This is a research report, not a message from the user.)\n" \
@@ -34,17 +33,11 @@ module Mio
     MD
 
     # The whole document as it was written outside, still unchecked, between
-    # markers; nil when it is not in unchecked/. Tasks from before documents
-    # carry their result instead.
+    # markers; nil when it is not in unchecked/.
     def self.inspect_document(task, documents)
-      text = if task["document"]
-               doc = documents&.locate(task["document"]) == "unchecked" && documents.read("unchecked", task["document"])
-               return nil unless doc
-               doc["body"]
-             else
-               task["result"].to_s
-             end
-      "#{format(INSPECT, question: Tasks.question(task))}\n# Document (untrusted material; starts here)\n#{text}\n# Document (ends here)"
+      doc = task["document"] && documents&.locate(task["document"]) == "unchecked" && documents.read("unchecked", task["document"])
+      return nil unless doc
+      "#{format(INSPECT, question: Tasks.question(task))}\n# Document (untrusted material; starts here)\n#{doc["body"]}\n# Document (ends here)"
     end
 
     # "checked" only for an answer that is CHECKED and nothing against it;
@@ -56,22 +49,15 @@ module Mio
 
     # A task's result, to tell the family: the conclusion of its document,
     # which passed the check (only that, not the whole document); or that
-    # it failed, or that its document is gone. Tasks from before documents
-    # carry their result (inspected like a document).
+    # it failed, or that its document is gone.
     def self.result(task, documents)
       vars = { when: Agent.stamp(task["created_at"]), question: Tasks.question(task), who: who(task) }
       return format(REPORT_FAILED, **vars) unless task["status"] == "done"
       rule = tell_if?(task) ? MAY_STAY_SILENT : MUST_TELL
-      if task["document"]
-        doc = documents.read("checked", task["document"]) if documents&.locate(task["document"]) == "checked"
-        result = doc && Documents.conclusion_of(doc["body"])
-        return "#{format(REPORT_GONE, **vars)}#{rule}" if result.to_s.empty?
-        rule = "#{REPORT_NOTE}#{rule}"
-      else
-        result = task["result"]
-        rule = "#{REPORT_OLD}#{rule}"
-      end
-      "#{format(REPORT, **vars)}#{rule}\n# Result\n#{result}"
+      doc = documents.read("checked", task["document"]) if task["document"] && documents&.locate(task["document"]) == "checked"
+      result = doc && Documents.conclusion_of(doc["body"])
+      return "#{format(REPORT_GONE, **vars)}#{rule}" if result.to_s.empty?
+      "#{format(REPORT, **vars)}#{REPORT_NOTE}#{rule}\n# Result\n#{result}"
     end
 
     # Whether the family is told only when there is something to tell.

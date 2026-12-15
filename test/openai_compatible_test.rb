@@ -33,8 +33,8 @@ class OpenAICompatibleTest < Minitest::Test
   def test_agent_runs_on_openai_responses
     db = Mio::DB.new(":memory:")
     tools = Mio::Tools.new(db: db)
-    old = db.add_message(role: "user", content: "Apparently it will be sunny tomorrow", speaker: "a@example.com")
-    msg = db.add_message(role: "user", content: "What was tomorrow's weather we talked about?", speaker: "a@example.com")
+    old = db.add_message(role: "user", content: "Apparently it will be sunny tomorrow", speaker: "user:1")
+    msg = db.add_message(role: "user", content: "What was tomorrow's weather we talked about?", speaker: "user:1")
     db.set_meta("history_start_id", msg["id"])
     db.enqueue(msg["id"])
     llm = FakeServer.new(

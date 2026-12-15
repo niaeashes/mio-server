@@ -25,14 +25,14 @@ class InferencesTest < Minitest::Test
   def test_openai_numbers_are_returned_and_recorded
     res = { "choices" => [{ "message" => { "content" => "x" } }], "usage" => { "prompt_tokens" => 300, "completion_tokens" => 40 } }
     llm = Mio::Inferences::Meter.new(FakeOpenAIServer.new(res), db: @db, name: "together")
-    out = Mio::Inferences.with(job_id: 3, stage: "rewrite") { llm.chat(messages: [], think: false) }
+    out = Mio::Inferences.with(job_id: 3, stage: "cleanse") { llm.chat(messages: [], think: false) }
     assert_equal "x", out.dig("message", "content")
     stats = out["stats"]
     assert_equal [300, 40], stats.values_at("input_tokens", "output_tokens")
     assert stats["duration_ms"] >= 20 # measured around the call
     assert_in_delta 40_000.0 / stats["generation_ms"], stats["tokens_per_second"], 0.01
     row = @db.inferences.first
-    assert_equal [3, "rewrite", "together", 300, 40, "m", 0, nil],
+    assert_equal [3, "cleanse", "together", 300, 40, "m", 0, nil],
                  row.values_at("job_id", "stage", "llm", "input_tokens", "output_tokens", "model", "cached_tokens", "cost_usd")
     assert row["duration_ms"] >= 20
   end
@@ -67,7 +67,7 @@ class InferencesTest < Minitest::Test
     add.("together", "vendor/big", "2026-12-02T09:00:00.000+09:00", 2000, 200, 0.5)
     add.("together", "vendor/small", "2026-12-02T10:00:00.000+09:00", 50, 5, 0.01)
     add.("local", "qwen", "2026-12-03T10:00:00.000+09:00", 70, 7, nil)
-    @db.add_inference(llm: "together", started_at: "2026-10-01T00:00:00.000+09:00", input_tokens: 9, output_tokens: 1) # older row
+    @db.add_inference(llm: "together", started_at: "2026-10-01T00:00:00.000+09:00", input_tokens: 9, output_tokens: 1) # no model
 
     month = @db.usage_by_model(since: "2026-12-01T00:00:00.000+09:00")
     assert_equal [["together", "vendor/big", 2, 3000, 300, 300, 2], ["together", "vendor/small", 1, 50, 0, 5, 1],
@@ -107,26 +107,6 @@ class InferencesTest < Minitest::Test
     usage = JSON.parse(app.call(Rack::MockRequest.env_for("/api/status"))[2].join)["usage"]
     assert_equal [1, nil, 1], usage["month"].values_at("calls", "cost_usd", "unpriced_calls")
     assert_equal [], usage["links"]
-  end
-
-  # An inferences table from before the model and cost were kept gets the
-  # columns; its rows stay, with those NULL.
-  def test_older_inferences_table_is_migrated
-    Dir.mktmpdir do |dir|
-      path = File.join(dir, "old.sqlite3")
-      old = SQLite3::Database.new(path)
-      old.execute(<<~SQL)
-        CREATE TABLE inferences (id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER, stage TEXT, llm TEXT NOT NULL,
-          started_at TEXT NOT NULL, duration_ms INTEGER, input_tokens INTEGER, output_tokens INTEGER,
-          generation_ms INTEGER, tokens_per_second REAL)
-      SQL
-      old.execute("INSERT INTO inferences (llm, started_at, input_tokens) VALUES ('local', '2026-12-01T00:00:00.000+09:00', 5)")
-      old.close
-      db = Mio::DB.new(path)
-      db.add_inference(llm: "together", model: "m", started_at: "2026-12-02T00:00:00.000+09:00", cost_usd: 0.1)
-      assert_equal [["local", nil, 5, nil], ["together", "m", nil, 0.1]],
-                   db.inferences.map { _1.values_at("llm", "model", "input_tokens", "cost_usd") }
-    end
   end
 
   def with_tz(tz)

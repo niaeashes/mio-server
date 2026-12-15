@@ -41,7 +41,7 @@ module Mio
   def self.boot(config: nil, logger: Logger.new($stdout))
     config ||= Config.load(logger: logger)
     ENV["TZ"] = config.time_zone
-    db = DB.new(config.db_path, logger: logger)
+    db = DB.new(config.db_path)
     logger = Logs::Recorder.new(logger, db: db, keep_days: config.log_keep_days)
     # HTTP APIs the family added: proposed by Mio, made active in the app.
     # Read afresh where used, so an approval applies without a restart.
@@ -55,7 +55,6 @@ module Mio
     logger.info("persona: #{File.file?(config.persona_path) ? config.persona_path : "none (no #{config.persona_path})"}")
     hub = Hub.new
     documents = Documents.new(config.documents_dir)
-    documents.migrate(config.old_reports_dir, logger: logger)
     logger.info("documents: #{config.documents_dir}")
     logger.info("inside (agent.llm): #{config.agent_llm}")
     llm = Inferences::Meter.new(self.llm(config.llm(config.agent_llm), logger: logger), db: db, name: config.agent_llm, logger: logger)
@@ -70,11 +69,6 @@ module Mio
     # --- outside ---
     fetcher = Fetcher.new(runtime: config.container_runtime, image: config.fetcher_image,
                           max_chars: config.fetch_max_chars, timeout: config.fetch_timeout, logger: logger)
-    # Web search is a toolset the family adds now (the tavily practice).
-    if config.search_given? || ENV.key?("TAVILY_API_KEY")
-      logger.warn("search.* in mio.yml and TAVILY_API_KEY are no longer read: web search is the tavily practice " \
-                  "(ask Mio to set it up; the key is entered in the app)")
-    end
 
     # --- inside ---
     # Which LLM session each job runs in; chat sessions are cut by time.

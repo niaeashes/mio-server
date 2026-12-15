@@ -66,15 +66,6 @@ class SessionsTest < Minitest::Test
     assert_equal s2, @db.latest_chat_session["id"] # a job answering no message does not end the chat session
   end
 
-  def test_the_first_chat_session_of_an_older_database_keeps_the_window
-    a = turn("Earlier topic", "Yeah", at: T0)
-    b = turn("Continued", "Yeah", at: T0 + 120)
-    @db.set_meta(Mio::Agent::WINDOW_META_KEY, b["id"])
-    c = say("Continued further", at: T0 + 300)
-    assert_equal b["id"], @db.session(@sessions.chat_session_for(c))["start_message_id"]
-    refute_nil a
-  end
-
   def test_a_new_chat_session_sees_only_itself_and_hears_of_the_one_before
     @sessions.chat_session_for(turn("Let's have curry for dinner", "Sounds good", at: T0))
     c = say("I'm home", at: T0 + 3 * 3600)

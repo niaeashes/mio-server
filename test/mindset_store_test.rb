@@ -42,7 +42,7 @@ class MindsetStoreTest < Minitest::Test
   def test_what_cannot_be_proposed
     refusals = {
       { name: "Price" } => "name",
-      { name: "chat" } => "built in",
+      { name: "assistant" } => "built in",
       { toolsets: %w[records] } => "cannot be used",
       { toolsets: %w[web records] } => "cannot be used",
       { llm: "elsewhere" } => "not in mio.yml",
@@ -117,7 +117,7 @@ class MindsetStoreTest < Minitest::Test
     assert_equal [300, "Emma"], @store.read("proposed", "price-compare").values_at("timeout_seconds", "proposed_by")
     assert_includes t.call("propose_mindset", args, { message_id: 0 }), "only when replying"
     assert_equal "Error: propose_mindset cannot be used now", t.call("propose_mindset", args, { message_id: 0, tainted: true })
-    assert_includes t.call("propose_mindset", args.merge("name" => "chat"), {}), "built in"
+    assert_includes t.call("propose_mindset", args.merge("name" => "assistant"), {}), "built in"
     refute_includes t.definitions("assistant", tainted: true).map { _1.dig(:function, :name) }, "propose_mindset"
   end
 

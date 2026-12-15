@@ -270,11 +270,10 @@ module Mio
 
     # After join_previous_session: the job now runs in the earlier session;
     # the history is built again from where that one starts, followed by
-    # what this job has so far. States from before history_count are left
-    # as they are (the tool's answer says what happened).
+    # what this job has so far.
     def rejoined(job, state, session)
       state["session"] = session
-      count = state["history_count"] or return
+      count = state["history_count"]
       message = @db.message(state["message_id"]) or return
       start, turns = history_window(message)
       history = turns.flatten.flat_map { llm_messages(_1) }
@@ -307,10 +306,10 @@ module Mio
                         message_id: job["message_id"], origin: origin(job), tell: job["tell"], session: session, tainted: state["tainted"] }
             result = Inferences.with(job_id: job["id"]) { @tools.call(fn["name"], fn["arguments"], context) }
             # Untrusted material is in the context from now on (Mindsets).
-            state["tainted"] = true if Mindsets.inside(mindset(job)).taints?(Tools::OLD_NAMES.fetch(fn["name"], fn["name"]))
+            state["tainted"] = true if Mindsets.inside(mindset(job)).taints?(fn["name"])
             joined = joined_session(job, session) if fn["name"] == "join_previous_session"
             @logger&.info("tool #{fn["name"]} #{fn["arguments"].inspect} -> #{result.length} chars")
-            record_action(job, state, call, fn, result) if ACTION_TOOLS.include?(Tools::OLD_NAMES.fetch(fn["name"], fn["name"]))
+            record_action(job, state, call, fn, result) if ACTION_TOOLS.include?(fn["name"])
             state["messages"] << { "role" => "tool", "tool_call_id" => call["id"], "content" => result }.compact
             rejoined(job, state, joined) if joined
           end

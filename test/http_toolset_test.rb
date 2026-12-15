@@ -39,16 +39,14 @@ class HTTPToolsetTest < Minitest::Test
   RESULTS = JSON.generate(results: [{ title: " Weather\n today ", url: "https://w.example/", content: "Sunny   all day. #{"Clear " * 60}", score: 0.9 },
                                     "not an item"])
 
-  # The tavily practice defines the same tool that was built in.
-  def test_the_tavily_practice_gives_the_same_tool_as_before
-    before = { type: "function", function: { name: "web_search", description: "Searches the Web and returns a list of titles, URLs and summaries.",
+  def test_the_tavily_practice_defines_web_search
+    expected = { type: "function", function: { name: "web_search", description: "Searches the Web and returns a list of titles, URLs and summaries.",
                                              parameters: { type: "object", properties: { query: { type: "string", description: "Search terms" } },
                                                            required: ["query"] } } }
-    assert_equal JSON.generate([before]), JSON.generate(TAVILY.definitions)
+    assert_equal JSON.generate([expected]), JSON.generate(TAVILY.definitions)
     t = TAVILY.toolset
     assert_equal ["tavily", %w[web_search], :external, false, true, :read, ["tavily"]],
                  [t.name, t.tools, t.egress, t.private_input, t.untrusted_output, t.effect, t.credentials]
-    # The same slot as before, so a key entered then still opens.
     slot = TAVILY.slot
     assert_equal ["tavily", "tavily", "https://api.tavily.com", "Authorization", "Bearer"],
                  [slot.name, slot.toolset, slot.origin, slot.header, slot.scheme]

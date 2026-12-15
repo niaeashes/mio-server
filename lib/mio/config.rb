@@ -9,15 +9,6 @@ module Mio
     class Error < StandardError; end
 
     ROOT = File.expand_path("../..", __dir__)
-    LEGACY_ENV = %w[
-      MIO_LLM_API MIO_LLM_URL MIO_LLM_MODEL MIO_LLM_TIMEOUT MIO_LLM_REASONING_EFFORT
-      MIO_LLM_REWRITE_REASONING_EFFORT MIO_LLM_PRICE_INPUT MIO_LLM_PRICE_CACHED_INPUT MIO_LLM_PRICE_OUTPUT MIO_LLM_API_KEY
-      OLLAMA_URL MIO_MODEL MIO_NUM_CTX MIO_KEEP_ALIVE MIO_OLLAMA_TIMEOUT
-      MIO_CONTAINER_RUNTIME MIO_FETCHER_IMAGE MIO_FETCH_MAX_CHARS MIO_FETCH_TIMEOUT
-      MIO_SEARCH_MAX_RESULTS MIO_SEARCH_SNIPPET_CHARS MIO_MAX_TOOL_STEPS MIO_HISTORY_TOKENS
-      MIO_REPLY_CHARS MIO_HEARTBEAT_INTERVAL MIO_HEARTBEAT_QUIET MIO_HEARTBEAT_IDLE_MINUTES
-      MIO_HEARTBEAT MIO_DB MIO_PERSONA TZ
-    ].freeze
 
     # One named inference endpoint. api_key_env names an environment variable;
     # the key itself never appears in the YAML file. usage: an http(s) URL of
@@ -71,7 +62,7 @@ module Mio
 
     def initialize(values = {}, logger: nil, env: ENV)
       values = normalize_map(values, "")
-      reject_unknown(values, %w[llms agent research documents mindsets toolsets credentials search fetch logs auth db persona time_zone], "")
+      reject_unknown(values, %w[llms agent research documents mindsets toolsets credentials fetch logs auth db persona time_zone], "")
       # Without llms: an OpenAI-compatible API on this machine, which may see everything.
       llms = normalize_map(values.fetch("llms", { "local" => { "url" => "http://127.0.0.1:11434/v1", "model" => "muse-glimmer:30b-mlx",
                                                                 "timeout" => 900, "data" => "private" } }), "llms")
@@ -121,13 +112,6 @@ module Mio
 
       # The outside (research): its own endpoint, chosen by name. Which one is
       # the family's call; any endpoint in llms will do.
-      old = values["research"].is_a?(Hash) ? values["research"].transform_keys(&:to_s) : {}
-      if old.key?("result_chars")
-        raise Error, "research.result_chars: replaced by research.report_chars (the length of a research note, default 3000)"
-      end
-      if old.key?("reports_dir")
-        raise Error, "research.reports_dir: replaced by documents.dir (default data/documents; results go to its unchecked/)"
-      end
       @research = section(values, "research", { "llm" => @agent_llm, "max_tool_steps" => 10, "report_chars" => 3000,
                                                "private_terms" => "data/private_terms.txt" })
       @research_llm = string(@research, "llm", "research.llm")
@@ -152,10 +136,6 @@ module Mio
       @credentials["key_file"] = string(@credentials, "key_file", "credentials.key_file").to_s
       raise Error, "credentials.key_file: is required" if @credentials["key_file"].empty?
 
-      # Web search was set up here before it became a toolset the family
-      # adds (the tavily practice); an old file may still have it.
-      @search_given = values.key?("search")
-
       @fetch = section(values, "fetch", { "runtime" => nil, "image" => "mio-fetcher", "max_chars" => 3000, "timeout" => 60 })
       string(@fetch, "image", "fetch.image")
       numbers(@fetch, "fetch", { "max_chars" => :integer, "timeout" => :integer })
@@ -178,7 +158,6 @@ module Mio
       @persona_path = project_path(string(values, "persona", "persona", default: "persona.md"))
       @time_zone = string(values, "time_zone", "time_zone", default: "Asia/Tokyo")
       @env = env
-      warn_legacy_env(logger, env)
       @llms.values.map(&:api_key_env).compact.uniq.each do |name|
         logger&.warn("#{name} is not set (api_key_env); the service will not work") if env[name].to_s.empty?
       end
@@ -203,12 +182,8 @@ module Mio
     def toolsets_dir = project_path(@toolsets["dir"])
     # The key credentials are encrypted with, unless MIO_CREDENTIALS_KEY is set (Credentials).
     def credentials_key_path = project_path(@credentials["key_file"])
-    # Where research notes were before documents (moved once at startup).
-    def old_reports_dir = project_path("data/reports")
     # Words that must never leave the house (Privacy::Rules).
     def private_terms_path = project_path(@research["private_terms"])
-    # The file still has a search section, which is no longer read.
-    def search_given? = @search_given
     def container_runtime = @fetch["runtime"]
     def fetcher_image = @fetch["image"]
     def fetch_max_chars = @fetch["max_chars"]
@@ -291,12 +266,6 @@ module Mio
       raise Error, "auth.origin: must be https://<host> (or http://localhost:<port>), got #{value.inspect}" unless ok
       default_port = uri.scheme == "https" ? 443 : 80
       "#{uri.scheme}://#{uri.host.downcase}#{uri.port == default_port ? "" : ":#{uri.port}"}"
-    end
-
-
-    def warn_legacy_env(logger, env)
-      legacy = LEGACY_ENV.select { env.key?(_1) }
-      logger&.warn("old settings environment variables are ignored; move them to mio.yml: #{legacy.join(", ")}") if legacy.any?
     end
   end
 end

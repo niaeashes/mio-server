@@ -95,7 +95,7 @@ class LogsTest < Minitest::Test
   end
 
   def test_the_conversation_is_logged_message_and_reply
-    msg = @db.add_message(role: "user", content: "Morning", speaker: "a@b", speaker_name: "Emma")
+    msg = @db.add_message(role: "user", content: "Morning", speaker: "user:1", speaker_name: "Emma")
     @db.enqueue(msg["id"])
     agent = Mio::Agent.new(db: @db, llm: FakeLLM.new(answer("Morning!")), tools: Mio::Tools.new(db: @db),
                            persona: persona, config: default_config, logger: @log)
