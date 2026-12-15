@@ -366,6 +366,19 @@ module Mio
       end
     end
 
+    # How many jobs are running, waiting, and failed since `since` (an
+    # ISO8601 time); counts only.
+    def job_counts(since:)
+      sync do
+        r = @db.execute(<<~SQL, [since]).first
+          SELECT SUM(status = 'running') AS running, SUM(status = 'queued') AS queued,
+                 SUM(status = 'failed' AND COALESCE(finished_at, created_at) >= ?) AS failed
+          FROM jobs
+        SQL
+        %w[running queued failed].to_h { [_1, r[_1].to_i] }
+      end
+    end
+
     # --- inferences ---------------------------------------------------------
 
     def add_inference(llm:, started_at:, job_id: nil, stage: nil, duration_ms: nil, input_tokens: nil, output_tokens: nil,
