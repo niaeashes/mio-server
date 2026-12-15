@@ -1,7 +1,7 @@
 # mio
 
 A character-driven agent shared by a family (one per household).
-Chat (iOS / macOS app) → Agent Loop (Ruby, on a Mac at home or similar) → the inference endpoints set in `mio.yml` (Ollama's `/api/chat` or any OpenAI-compatible API).
+Chat (iOS / macOS app) → Agent Loop (Ruby, on a Mac at home or similar) → the inference endpoints set in `mio.yml`.
 
 The agent replies in the language the user writes in: the prompts are in English with a "reply in the user's language" rule, so conversations in Japanese (or any other language) still work.
 
