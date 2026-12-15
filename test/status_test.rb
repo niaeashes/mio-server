@@ -17,7 +17,7 @@ class StatusTest < Minitest::Test
 
   # A job ended `ago` seconds ago.
   def job(status: "done", ago: 600, error: nil)
-    id = @db.enqueue(mindset: "research", answer_as: "document")
+    id = @db.enqueue(mindset: "web-search", input: "a task")
     finished = Time.now - ago
     raw.execute("UPDATE jobs SET status = ?, error = ?, started_at = ?, finished_at = ? WHERE id = ?",
                 [status, error, (finished - 52).iso8601(3), status == "running" ? nil : finished.iso8601(3), id])
@@ -39,7 +39,7 @@ class StatusTest < Minitest::Test
     job(status: "failed", ago: 2 * 86_400) # more than 24 hours ago
     job(status: "running")
     job(status: "waiting") # a chat waiting for input: none of them
-    @db.enqueue(mindset: "assistant", input: "x", tainted: true, answer_as: "verdict") # still queued
+    @db.enqueue(mindset: "check", input: "x", tainted: true) # still queued
     task("Tomorrow's weather in Tokyo", status: "queued")
     task("Elementary school winter break", status: "done", document: "2026-12-13-0002.md", finished_at: (@now - 3600).iso8601(3))
     task("Sakura Elementary School event", status: "blocked", blocked_reason: "it contains the private term \"sakura elementary school\"", finished_at: (@now - 60).iso8601(3))

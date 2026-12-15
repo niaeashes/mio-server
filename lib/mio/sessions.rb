@@ -5,13 +5,12 @@ module Mio
   # made of records (Records). Every job runs in one (jobs.session); what
   # is logged during the job belongs to it (Logs).
   #
-  # A session's kind says what its job is: chat; for any other inside job,
-  # what its answer is for (verdict); for a task's outside job, task (its
-  # Mindset is chosen once it runs, in that session: Worker).
-  # - every kind but chat: one job is one session. It starts from its input
-  #   (its first record) and ends with the job. A job for a task names the
-  #   session the task was asked in (parent_id).
-  # - chat: one chat job lives on in it (Chats), and its life is gap_minutes
+  # A session is only an id that records and log lines belong to; what
+  # runs in it is its job's (the Mindset decides).
+  # - any job but the chat: one job is one session. It starts from its
+  #   input (its first record) and ends with the job. A job for a task names
+  #   the session the task was asked in (parent_id).
+  # - the chat: one chat job lives on in it (Chats), and its life is gap_minutes
   #   from the last thing said: the family's chat is one endless
   #   conversation with no natural breaks, so it is cut by time.
   #
@@ -31,13 +30,11 @@ module Mio
     end
 
     # The session the job runs in: the one it has (a chat's is made with
-    # it), or a new one, saved on the job.
+    # it), or a new one of its own, saved on the job.
     def for_job(job)
       return job["session"] if job["session"]
       task_id = DB.task_id(job["payload"])
-      inside = Mindsets::INSIDE.key?(job["mindset"])
-      id = @db.add_session(kind: inside ? job["answer_as"] || "reply" : "task",
-                           parent_id: task_id && @db.task_origin_session(task_id))["id"]
+      id = @db.add_session(parent_id: task_id && @db.task_origin_session(task_id))["id"]
       @db.set_job_session(job["id"], id)
       id
     end
@@ -58,7 +55,7 @@ module Mio
     # is one before it.
     def joinable_previous(session_id)
       s = session_id && @db.session(session_id)
-      return nil unless s && s["kind"] == "chat" && s["continues"].nil?
+      return nil unless s && s["continues"].nil? && @db.chat_session?(s["id"])
       return nil if @db.continued_by(s["id"])
       @db.previous_chat_session(s["id"])
     end
@@ -83,20 +80,23 @@ module Mio
       id
     end
 
-    # For the log: each session, newest first, with what started it (title:
-    # chat: the first family message; a task's job: what the task is about)
-    # and when its last job ended.
+    # For the log: each session, newest first, with what ran in it (kind:
+    # chat, or job), what started it (title: the chat's first family
+    # message; a task's job: what the task is about) and when its last job
+    # ended.
     def summaries(ids)
       @db.sessions_with_jobs(ids).map do |s|
         job = s.delete("first_job")
-        s.slice("id", "kind", "started_at", "ended_at", "parent_id").merge("title" => title(s, job)&.slice(0, TITLE_CHARS))
+        chat = job && job["mindset"] == Mindsets::CHAT.name
+        { "id" => s["id"], "kind" => chat ? "chat" : "job", "started_at" => s["started_at"], "ended_at" => s["ended_at"],
+          "parent_id" => s["parent_id"], "title" => title(s, job, chat)&.slice(0, TITLE_CHARS) }
       end
     end
 
     private
 
-    def title(session, job)
-      return @db.first_said(session["id"], family: true)&.dig("content") if session["kind"] == "chat"
+    def title(session, job, chat)
+      return @db.first_said(session["id"], family: true)&.dig("content") if chat
       return nil unless job
       task = (id = DB.task_id(job["payload"])) && @db.task(id)
       task && Tasks.question(task)

@@ -15,7 +15,7 @@ require_relative "mio/logs"
 require_relative "mio/sessions"
 require_relative "mio/chats"
 require_relative "mio/privacy"
-require_relative "mio/research"
+require_relative "mio/web_tools"
 require_relative "mio/mindsets"
 require_relative "mio/mindset_store"
 require_relative "mio/router"
@@ -33,10 +33,10 @@ module Mio
   # Wires everything together and starts the workers (mio.yml workers; a
   # job's priority decides which may run it). Returns the Rack app.
   #
-  # Inside (Agent, run by a Worker): the DB, history, tasks and persona;
-  # infers with agent.llm; no search key, no fetcher.
-  # Outside (Research, run by a Worker for a task): the search key and the
-  # fetcher; infers with research.llm; sees a task's content only.
+  # Every job runs with its Mindset (Agent, run by a Worker), which is the
+  # boundary: what it sees, the tools it has (the history and the persona
+  # for the chat; the Web for a task's), the endpoint it infers with (its
+  # llm, else agent.llm). A task's job sees its task only.
   # Every inference is recorded (Inferences::Meter), and so is every log
   # line from the DB on (Logs::Recorder).
   def self.boot(config: nil, logger: Logger.new($stdout))
@@ -57,21 +57,20 @@ module Mio
     hub = Hub.new
     documents = Documents.new(config.documents_dir)
     logger.info("documents: #{config.documents_dir}")
-    logger.info("inside (agent.llm): #{config.agent_llm}")
+    logger.info("agent.llm (the chat, and any Mindset that names none): #{config.agent_llm}")
     llm = Inferences::Meter.new(self.llm(config.llm(config.agent_llm), logger: logger), db: db, name: config.agent_llm, logger: logger)
-    logger.info("outside (research.llm): #{config.research_llm}")
-    # The outside's endpoints, by name: research.llm, or the one a defined
-    # Mindset names. Used by tasks' outside jobs only.
-    outside_llms = Hash.new do |h, name|
+    # The endpoints a Mindset may name, by name; without one, agent.llm.
+    llms = Hash.new do |h, name|
       h[name] = Inferences::Meter.new(self.llm(config.llm(name), logger: logger), db: db, name: name, logger: logger)
     end
-    outside_llms[config.research_llm] # made now, so that it is logged at startup
+    llms[config.agent_llm] = llm
+    llm_for = ->(mindset) { llms[mindset.llm || config.agent_llm] }
 
-    # --- outside ---
+    # --- the Web (web_fetch) ---
     fetcher = Fetcher.new(runtime: config.container_runtime, image: config.fetcher_image,
                           max_chars: config.fetch_max_chars, timeout: config.fetch_timeout, logger: logger)
 
-    # --- inside ---
+    # --- jobs ---
     # Which LLM session each job runs in; chat sessions are cut by time.
     sessions = Sessions.new(db: db, gap_minutes: config.session_gap_minutes)
     # The family's chat: one job that lives on; messages and events go to it.
@@ -86,24 +85,19 @@ module Mio
     tools = Tools.new(db: db, assistant_name: persona.name, task_desk: desk, documents: documents,
                       sessions: sessions, mindsets: mindsets, credentials: credentials, toolsets: toolsets)
 
+    # A fresh Agent per job: nothing carries over. The family's toolsets as
+    # they are now.
     factory = lambda do |on_status, on_record|
-      Agent.new(db: db, llm: llm, tools: tools, persona: persona, config: config, logger: logger, on_status: on_status,
-                on_record: on_record, sessions: sessions)
-    end
-    # A fresh Research per task: nothing carries over. The family's toolsets
-    # as they are now.
-    research_factory = lambda do |mindset|
       http = toolsets.active_all.to_h { [_1.name, HTTPToolset::Client.new(_1, credentials: credentials)] }
-      Research.new(llm: outside_llms[mindset.llm || config.research_llm], http: http, fetcher: fetcher,
-                   max_tool_steps: config.research_max_tool_steps, report_chars: config.research_report_chars, logger: logger,
-                   mindset: mindset)
+      Agent.new(db: db, llm: llm_for, tools: tools, persona: persona, config: config, logger: logger, on_status: on_status,
+                on_record: on_record, sessions: sessions, web: WebTools.new(http: http, fetcher: fetcher))
     end
-    # Chooses a task's Mindset among the outside ones, on the outside's endpoint.
-    router = Router.new(llm: ->(m) { outside_llms[m.llm || config.research_llm] }, mindsets: mindsets, logger: logger)
+    # Chooses a task's Mindset, on the router's endpoint.
+    router = Router.new(llm: llm_for, mindsets: mindsets, logger: logger)
     workers = config.workers.each_with_index.map do |takes, i|
       logger.info("worker-#{i + 1}: takes #{takes.join(", ")}")
       Worker.new(db: db, agent_factory: factory, hub: hub, logger: logger, documents: documents, sessions: sessions, chats: chats,
-                 takes: takes, research_factory: research_factory, mindsets: mindsets, router: router, name: "worker-#{i + 1}")
+                 takes: takes, mindsets: mindsets, router: router, name: "worker-#{i + 1}")
     end
     worker = Workers.new(workers, db: db, hub: hub, chats: chats).start
     wake = lambda do

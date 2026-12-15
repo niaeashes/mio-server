@@ -14,7 +14,7 @@ llms:
     url: https://api.together.xyz/v1
     model: meta-models/Muse-Glimmer-30B
     api_key_env: TOGETHER_API_KEY
-    data: public                 # research and defined mindsets only
+    data: public                 # tasks' outside jobs only (a mindset's llm)
     timeout: 180
     reasoning_effort: medium     # calls with thinking (jobs); empty means do not send
     rewrite_reasoning_effort:   # calls without thinking (cleansing, routing)
@@ -37,11 +37,7 @@ workers:
   # - takes: [high]
   # - takes: [middle, low]
 
-research:                        # the outside: the only part that talks to the Web
-  llm: local                     # a name in llms; the same as agent.llm or another one
-  max_tool_steps: 10
-  report_chars: 3000             # upper bound of a research result
-  private_terms: data/private_terms.txt  # words that must never leave the house; edited by hand
+private_terms: data/private_terms.txt  # words that must never leave the house; edited by hand
 
 documents:
   dir: data/documents            # Markdown files in unchecked/ checked/ quarantine/; the files are the original

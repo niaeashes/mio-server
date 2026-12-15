@@ -36,7 +36,7 @@ module Mio
     # Writes a task's result to unchecked/ and returns its file name.
     # Written to a temporary file first, then renamed, so a half-written
     # document is never read.
-    def write(task_id:, question:, markdown:, sources:, origin: "research", time: Time.now)
+    def write(task_id:, question:, markdown:, sources:, origin: "task", time: Time.now)
       dir = dir_for("unchecked")
       FileUtils.mkdir_p(dir)
       name = self.class.name_for(task_id, time)

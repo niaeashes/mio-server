@@ -44,48 +44,49 @@ class LogsTest < Minitest::Test
     assert_equal ["later", "within the hour"], @db.logs.map { _1["text"] }
   end
 
-  # The chat, its task's research and the check are three LLM sessions;
-  # research and check name the chat's as their parent. The research tool
-  # use is logged in the research session.
+  # The chat, its task's outside job and the check are three LLM sessions;
+  # the outside job and the check name the chat's as their parent. The
+  # outside job's tool use is logged in its session.
   def test_each_llm_run_logs_in_its_own_session
     dir = Dir.mktmpdir
     cleanser = Mio::Privacy::Cleanser.new(rules: Mio::Privacy::Rules.new, llm: FakeLLM.new(answer('{"verdict":"ok"}')))
     documents = Mio::Documents.new(dir)
     sessions = Mio::Sessions.new(db: @db)
     chats = Mio::Chats.new(db: @db, sessions: sessions, logger: @log)
-    tools = Mio::Tools.new(db: @db, task_desk: Mio::TaskDesk.new(db: @db, cleanser: cleanser, logger: @log))
+    tools = Mio::Tools.new(db: @db, task_desk: Mio::TaskDesk.new(db: @db, cleanser: cleanser, logger: @log), documents: documents)
     worker = lambda do |llm|
       Mio::Worker.new(db: @db, hub: Mio::Hub.new, logger: @log, documents: documents, sessions: sessions, chats: chats,
                       agent_factory: ->(*) { Mio::Agent.new(db: @db, llm: llm, tools: tools, persona: persona, config: default_config, logger: @log, sessions: sessions) })
     end
     say(chats, "Look up tomorrow's weather")
-    chat = @db.claim_job(outside: false)
+    chat = @db.claim_job
     chat_session = chat["session"] # made with it
-    assert_equal "chat", @db.session(chat_session)["kind"]
+    assert @db.chat_session?(chat_session)
     worker.(FakeLLM.new(tool_call("create_task", { "question" => "Tomorrow's weather in Tokyo" }), answer("a"))).send(:run, chat)
 
-    research = @db.claim_job(outside: true)
+    task_job = @db.claim_job
     search = FakeSearch.new([{ title: "Weather", url: "https://ex.com/w", content: "Sunny" }])
-    outside = FakeLLM.new(tool_call("web_search", { "query" => "Tokyo weather" }), answer("Sunny"))
-    outside_worker(db: @db, documents: documents, logger: @log, chats: chats, sessions: sessions,
-                   factory: ->(m) { Mio::Research.new(llm: outside, http: { "tavily" => search }, fetcher: nil, max_tool_steps: 2, report_chars: 600, logger: @log, mindset: m) })
-      .run(research)
-    research_session = @db.job(research["id"])["session"]
-    assert_equal ["task", chat_session], @db.session(research_session).values_at("kind", "parent_id")
+    outside = FakeLLM.new(tool_call("web_search", { "query" => "Tokyo weather" }), write_document("# Weather\n## Conclusion\nSunny"), answer("Done"))
+    outside_worker(db: @db, documents: documents, logger: @log, chats: chats, sessions: sessions, llm: outside,
+                   web: Mio::WebTools.new(http: { "tavily" => search }))
+      .run(task_job)
+    outside_session = @db.job(task_job["id"])["session"]
+    assert_equal chat_session, @db.session(outside_session)["parent_id"]
+    refute @db.chat_session?(outside_session)
 
-    check = @db.claim_job(outside: false) # its document is inspected
-    worker.(FakeLLM.new(answer("CHECKED"))).send(:run, check)
+    check = @db.claim_job # its document is checked
+    worker.(FakeLLM.new(tool_call("judge_document", { "verdict" => "checked" }), answer("Done"))).send(:run, check)
     check_session = @db.job(check["id"])["session"]
-    assert_equal ["verdict", chat_session], @db.session(check_session).values_at("kind", "parent_id")
-    assert_equal 3, [chat_session, research_session, check_session].uniq.size
+    assert_equal chat_session, @db.session(check_session)["parent_id"]
+    assert_equal 3, [chat_session, outside_session, check_session].uniq.size
 
     assert(@db.logs(session: chat_session).any? { _1["text"].start_with?("tool create_task") })
-    research_lines = @db.logs(session: research_session).map { _1["text"] }
-    assert(research_lines.any? { _1.start_with?("research web_search") })
-    assert(research_lines.any? { _1.start_with?("outside job #{research["id"]} done") })
-    assert(@db.logs(session: check_session).any? { _1["text"] == "verdict: CHECKED" })
+    outside_lines = @db.logs(session: outside_session).map { _1["text"] }
+    assert(outside_lines.any? { _1.start_with?("tool web_search") })
+    assert(outside_lines.any? { _1.start_with?("job #{task_job["id"]} done: ") })
+    assert(@db.logs(session: check_session).any? { _1["text"].start_with?("tool judge_document") })
     # The result is told to the chat, in its session: no session of its own.
-    told = @db.claim_job(outside: false)
+    told = @db.claim_job
     assert_equal chat["id"], told["id"]
     worker.(FakeLLM.new(answer("Sunny!"))).send(:run, told)
     assert(@db.logs(session: chat_session).any? { _1["text"] == "answer: Sunny!" })
@@ -120,7 +121,7 @@ class LogsTest < Minitest::Test
     chat_session = sessions.for_job(chat)
     task = @db.add_task(scope: "external", proposed: { "question" => "Take an umbrella" },
                         content: { "question" => "Take an umbrella" }, origin: "chat")
-    @db.enqueue(mindset: "assistant", input: "x", answer_as: "verdict", payload: { "task_id" => task["id"] })
+    @db.enqueue(mindset: "check", input: "x", payload: { "task_id" => task["id"], "document" => "d.md" })
     scheduled = @db.claim_job
     task_session = sessions.for_job(scheduled)
     @log.info("boot")
@@ -132,7 +133,7 @@ class LogsTest < Minitest::Test
     all = get.("/api/logs")
     assert_equal ["task", "chat 2", "chat 1", "boot"], all["logs"].map { _1["text"] }
     assert_equal %w[id at level job_id session text], all["logs"].first.keys
-    assert_equal [[task_session, "verdict", "Take an umbrella", nil], [chat_session, "chat", "Hello", nil]],
+    assert_equal [[task_session, "job", "Take an umbrella", nil], [chat_session, "chat", "Hello", nil]],
                  all["sessions"].map { _1.values_at("id", "kind", "title", "parent_id") }
     assert_equal %w[id kind started_at ended_at parent_id title], all["sessions"].first.keys
 

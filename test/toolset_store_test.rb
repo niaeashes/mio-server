@@ -98,15 +98,14 @@ class ToolsetStoreTest < Minitest::Test
     picked = Mio::Router.new(llm: FakeLLM.new(answer("forecaster"))).choose({ "question" => "Rain in Tokyo tomorrow?" },
                                                                                 [forecaster, Mio::Mindsets::FAKE_OUTSIDE])
     assert_same forecaster, picked
-    llm = FakeLLM.new(tool_call("forecast", { "latitude" => 35.68, "longitude" => 139.69 }),
-                         answer("# Tokyo\n## Conclusion\nRain is likely on the 16th."))
-    r = Mio::Research.new(llm: llm, http: { "weather" => H::Client.new(weather) }, fetcher: FakeFetcher.new, max_tool_steps: 3,
-                          report_chars: 600, mindset: picked)
-    sent = with_http(FORECAST) { r.run({ "question" => "Rain in Tokyo tomorrow?" }) }
+    web = Mio::WebTools.new(http: { "weather" => H::Client.new(weather) })
+    result = nil
+    sent = with_http(FORECAST) do
+      result = web.call("forecast", { "latitude" => 35.68, "longitude" => 139.69 }, mindset: picked, state: Mio::WebTools.state)
+    end
     assert_equal "/v1/forecast?latitude=35.68&longitude=139.69&daily=temperature_2m_max%2Cprecipitation_probability_max&timezone=auto",
                  sent.first.path
     assert_nil sent.first["Authorization"]
-    result = llm.requests.last[:messages].last["content"]
     assert_equal "1. 2026-12-15\n   12.1\n   10\n2. 2026-12-16\n   9.8\n   80", result
   end
 

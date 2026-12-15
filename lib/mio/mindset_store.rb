@@ -14,7 +14,7 @@ module Mio
     # the prompt. A file that fails the checks is listed with its error and
     # never used. Only the family moves a file to active/: Mio proposes.
     #
-    # A defined Mindset runs outside, as a task (Research): its toolsets are
+    # A defined Mindset carries out tasks (Worker): its toolsets are
     # those in DEFINABLE, and its prompt goes outside with it, so it is
     # checked against the private terms like a task's content.
     #
