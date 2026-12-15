@@ -159,7 +159,7 @@ class CredentialsTest < Minitest::Test
 
   def test_the_chat_puts_a_form_in_the_chat
     ask = @db.add_message(role: "user", content: "Set up search", speaker_name: "Emma")
-    out = tools.call("request_credential", { "name" => "tavily" }, { kind: "chat", speaker: "Emma", message_id: ask["id"] })
+    out = tools.call("request_credential", { "name" => "tavily" }, { speaker: "Emma", message_id: ask["id"] })
     assert_includes out, "only to https://api.tavily.com"
     form = @db.messages.last
     assert_equal ["credential_request", "tavily", ask["id"]], form.values_at("kind", "credential", "reply_to")
@@ -167,11 +167,11 @@ class CredentialsTest < Minitest::Test
     assert_equal [[ask["id"]]], @db.history_turns(before: 1000).map { |t| t.map { _1["id"] } } # the form is not history
     assert_includes tools.status, "- tavily (Web search; used by web, sent only to https://api.tavily.com): asked for"
 
-    assert_includes tools.call("request_credential", { "name" => "tavily" }, { kind: "chat", heartbeat: true }), "only when replying"
-    assert_equal "Error: request_credential cannot be used now", tools.call("request_credential", { "name" => "tavily" }, { kind: "report" })
-    assert_includes tools.call("request_credential", { "name" => "mail" }, { kind: "chat" }), "no credential named mail"
+    assert_includes tools.call("request_credential", { "name" => "tavily" }, { message_id: 0 }), "only when replying"
+    assert_equal "Error: request_credential cannot be used now", tools.call("request_credential", { "name" => "tavily" }, { message_id: 0, tainted: true })
+    assert_includes tools.call("request_credential", { "name" => "mail" }, {}), "no credential named mail"
     @store.set("tavily", KEY, by: "Emma")
-    assert_includes tools.call("request_credential", { "name" => "tavily" }, { kind: "chat" }), "already set"
+    assert_includes tools.call("request_credential", { "name" => "tavily" }, {}), "already set"
   end
 
   def test_the_app_enters_and_revokes_but_never_reads

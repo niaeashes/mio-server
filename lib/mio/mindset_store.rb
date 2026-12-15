@@ -25,8 +25,9 @@ module Mio
       STATES = %w[proposed active].freeze
       NAME = /\A[a-z][a-z0-9-]{1,39}\z/
       # Built-in names a file may not take; a preset's (research, router)
-      # it may, to replace that preset.
-      RESERVED = (BUILT_IN.map(&:name) - PRESETS.keys + %w[diagnostician]).freeze
+      # it may, to replace that preset. Old jobs name chat / report /
+      # heartbeat as theirs: kept off too.
+      RESERVED = (BUILT_IN.map(&:name) - PRESETS.keys + %w[chat report heartbeat diagnostician]).freeze
       MAX_DESCRIPTION_CHARS = 200
       MAX_PROMPT_CHARS = 4000
       MAX_TOOL_STEPS = 20

@@ -28,8 +28,10 @@ class HeartbeatTest < Minitest::Test
 
   def at(hm) = Time.new(2026, 12, 12, *hm.split(":").map(&:to_i), 0, "+09:00")
 
-  def agent(ollama) = Mio::Agent.new(db: @db, ollama: ollama, tools: @tools, persona: persona, config: @cfg,
-                                     heartbeat: Mio::Heartbeat.checklist(@path))
+  def agent(ollama) = Mio::Agent.new(db: @db, ollama: ollama, tools: @tools, persona: persona, config: @cfg)
+
+  # A heartbeat job as the heartbeat makes it, with the checklist as it is now.
+  def enqueue_heartbeat = @db.enqueue(0, input: Mio::Prompts.heartbeat(Mio::Heartbeat.checklist(@path)), tell: "tell_if")
 
   def test_quiet_hours
     assert Mio::Heartbeat.quiet?("22:00-07:00", at("23:30"))
@@ -65,7 +67,9 @@ class HeartbeatTest < Minitest::Test
     assert_equal :queued, hb.tick(Time.now + 31 * 60)  # postponed, not dropped
     assert @worker.woken
     job = @db.claim_job
-    assert_equal ["heartbeat", 0], [job["kind"], job["message_id"]]
+    # Its input is the checklist as it is now; it is said only when there is something to tell.
+    assert_equal ["assistant", 0, "tell_if", "reply"], job.values_at("mindset", "message_id", "tell", "answer_as")
+    assert_includes job["input"], "- Tell me if it rains"
     assert_equal :not_due, hb.tick(Time.now + 32 * 60)
   end
 
@@ -88,10 +92,10 @@ class HeartbeatTest < Minitest::Test
   end
 
   def test_silent_heartbeat_says_nothing
-    @db.enqueue(0, kind: "heartbeat")
-    ollama = FakeOllama.new(answer("HEARTBEAT_OK"))
+    enqueue_heartbeat
+    ollama = FakeOllama.new(answer("NOTHING_TO_SAY"))
     assert_nil agent(ollama).run(@db.claim_job)
-    assert_equal 1, ollama.requests.size # no rewrite
+    assert_equal 1, ollama.requests.size
     prompt = ollama.requests.first[:messages].last["content"]
     assert_includes prompt, "heartbeat"
     assert_includes prompt, "- Tell me if it rains"
@@ -101,8 +105,8 @@ class HeartbeatTest < Minitest::Test
   def test_heartbeat_speaks_and_joins_the_history
     u = @db.add_message(role: "user", content: "Going out tomorrow")
     @db.add_message(role: "assistant", content: "Have a good time", reply_to: u["id"])
-    @db.enqueue(0, kind: "heartbeat")
-    ollama = FakeOllama.new(answer("It will rain tomorrow."), answer("Rain tomorrow, I'm afraid."))
+    enqueue_heartbeat
+    ollama = FakeOllama.new(answer("Rain tomorrow, I'm afraid."))
     worker = Mio::Worker.new(db: @db, agent_factory: ->(_) { agent(ollama) }, hub: Mio::Hub.new, persona: persona,
                              logger: Logger.new(File::NULL))
     worker.send(:run, @db.claim_job)
@@ -148,8 +152,8 @@ class HeartbeatTest < Minitest::Test
     assert_equal "- If it looks like rain, say so in the morning (requested by Emma)", Mio::Heartbeat.checklist(@path)
     assert_includes tools.call("status", {}), "edit_heartbeat's remove)\n1. If it looks like rain, say so in the morning (requested by Emma)"
     # A heartbeat cannot change its own checklist, but may read it.
-    assert_includes tools.call("edit_heartbeat", { "remove" => 1 }, { heartbeat: true }), "Error"
-    assert_includes tools.call("status", {}, { heartbeat: true, kind: "heartbeat" }), "1. If it looks like rain"
+    assert_includes tools.call("edit_heartbeat", { "remove" => 1 }, { message_id: 0 }), "Error"
+    assert_includes tools.call("status", {}, { message_id: 0 }), "1. If it looks like rain"
     assert_includes tools.call("edit_heartbeat", { "remove" => "1" }), "Removed: If it looks like rain"
     assert_nil Mio::Heartbeat.checklist(@path)
     assert_includes tools.call("edit_heartbeat", { "remove" => 3 }), "Error: There is no item number 3"
@@ -159,26 +163,38 @@ class HeartbeatTest < Minitest::Test
     tools = Mio::Tools.new(db: @db, heartbeat_items: Mio::Heartbeat::Items.new(@path))
     msg = @db.add_message(role: "user", content: "Let me know if it looks like rain", speaker: "a@b", speaker_name: "Emma")
     @db.enqueue(msg["id"])
-    ollama = FakeOllama.new(tool_call("edit_heartbeat", { "add" => "Report if rain looks likely" }), answer("Registered"), answer("Understood"))
+    ollama = FakeOllama.new(tool_call("edit_heartbeat", { "add" => "Report if rain looks likely" }), answer("Understood"))
     Mio::Agent.new(db: @db, ollama: ollama, tools: tools, persona: persona, config: @cfg).run(@db.claim_job)
     assert_includes File.read(@path), "- Report if rain looks likely (requested by Emma)"
   end
 
-  def test_adds_job_kind_to_an_existing_database
+  # Jobs named a kind before they carried their input: a chat job replies to
+  # its message, research runs outside; a waiting heartbeat is left to the
+  # next one (Worker#adopt).
+  def test_jobs_of_an_existing_database
     path = File.join(@dir, "old.sqlite3")
     raw = SQLite3::Database.new(path)
-    raw.execute("CREATE TABLE jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, message_id INTEGER NOT NULL, status TEXT NOT NULL, " \
-                "state TEXT, error TEXT, created_at TEXT NOT NULL, started_at TEXT, finished_at TEXT)")
-    raw.execute("INSERT INTO jobs (message_id, status, created_at) VALUES (1, 'queued', '2026-12-01T00:00:00+09:00')")
+    raw.execute("CREATE TABLE jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, message_id INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT 'chat', " \
+                "status TEXT NOT NULL, state TEXT, error TEXT, created_at TEXT NOT NULL, started_at TEXT, finished_at TEXT)")
+    raw.execute("INSERT INTO jobs (message_id, kind, status, created_at) VALUES (0, 'heartbeat', 'queued', '2026-12-01T00:00:00+09:00')")
+    raw.execute("INSERT INTO jobs (message_id, kind, status, created_at) VALUES (1, 'chat', 'done', '2026-12-01T00:00:00+09:00')")
+    raw.execute("INSERT INTO jobs (message_id, kind, status, created_at) VALUES (0, 'research', 'done', '2026-12-01T00:00:00+09:00')")
     raw.close
     db = Mio::DB.new(path)
-    assert_equal "chat", db.claim_job["kind"]
-    db.enqueue(0, kind: "heartbeat")
-    assert_equal "heartbeat", db.claim_job["kind"]
+    assert_equal ["assistant", 1, "reply"], db.job(2).values_at("mindset", "reply_to", "answer_as")
+    assert_equal %w[research document], db.job(3).values_at("mindset", "answer_as")
+    job = db.claim_job
+    refute job.key?("kind")
+    worker = Mio::Worker.new(db: db, agent_factory: ->(_) { flunk "no inference" }, hub: Mio::Hub.new, persona: persona,
+                             logger: Logger.new(File::NULL))
+    worker.send(:run, job)
+    assert_equal "failed", db.job(1)["status"]
+    db.enqueue(1)
+    assert_equal ["assistant", 1], db.claim_job.values_at("mindset", "reply_to")
   end
 
   def test_failed_heartbeat_shows_nothing
-    @db.enqueue(0, kind: "heartbeat")
+    enqueue_heartbeat
     worker = Mio::Worker.new(db: @db, agent_factory: ->(_) { agent(FakeOllama.new) }, hub: Mio::Hub.new, persona: persona,
                              logger: Logger.new(File::NULL))
     worker.send(:run, @db.claim_job)

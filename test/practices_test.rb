@@ -20,7 +20,7 @@ class PracticesTest < Minitest::Test
 
   def tools = Mio::Tools.new(db: @db, hub: @hub, toolsets: @toolsets, mindsets: @mindsets, credentials: @credentials)
 
-  def follow(context = {}) = tools.call("follow_practice", { "name" => "tavily" }, { kind: "chat", speaker: "Emma" }.merge(context))
+  def follow(context = {}) = tools.call("follow_practice", { "name" => "tavily" }, { speaker: "Emma" }.merge(context))
 
   def test_every_shipped_practice_loads
     all = P.all
@@ -39,9 +39,9 @@ class PracticesTest < Minitest::Test
     assert_equal ["tavily"], P.search("I want Mio to search the web").map(&:name)
     assert_equal ["tavily"], P.search("ウェブ検索をできるようにして").map(&:name)
     assert_empty P.search("turn on the lights")
-    out = tools.call("find_practices", { "need" => "search the web" }, { kind: "chat" })
+    out = tools.call("find_practices", { "need" => "search the web" })
     assert_includes out, "- tavily: Web search with Tavily (0 of 3 steps done)"
-    assert_includes tools.call("find_practices", { "need" => "lights" }, { kind: "chat" }), "No practice matches"
+    assert_includes tools.call("find_practices", { "need" => "lights" }), "No practice matches"
   end
 
   # Each call takes the step Mio can take now and stops where the family acts.
@@ -74,14 +74,14 @@ class PracticesTest < Minitest::Test
     @mindsets.approve("research", by: "Ken")
     out = follow
     assert_includes out, "Everything is set up."
-    assert_includes tools.call("find_practices", { "need" => "web search" }, { kind: "chat" }), "(set up)"
+    assert_includes tools.call("find_practices", { "need" => "web search" }), "(set up)"
     assert_equal %w[web_fetch web_search], @mindsets.effective("research").definitions.map { _1.dig(:function, :name) }
   end
 
   def test_only_when_replying_to_the_family
-    assert_includes follow(heartbeat: true), "only when replying"
-    assert_equal "Error: follow_practice cannot be used now", tools.call("follow_practice", { "name" => "tavily" }, { kind: "report" })
-    assert_includes tools.call("follow_practice", { "name" => "nope" }, { kind: "chat" }), "no practice named nope"
+    assert_includes follow(message_id: 0), "only when replying"
+    assert_equal "Error: follow_practice cannot be used now", tools.call("follow_practice", { "name" => "tavily" }, { message_id: 0, tainted: true })
+    assert_includes tools.call("follow_practice", { "name" => "nope" }), "no practice named nope"
     assert_empty @toolsets.list
   end
 
@@ -99,7 +99,7 @@ class PracticesTest < Minitest::Test
     @mindsets.approve("research", by: "Ken")
     @db.add_task(scope: "external", kind: "research", proposed: {}, origin: "chat")
     @db.cleanse_task(1, { "question" => "q", "queries" => [], "urls" => [] })
-    @db.queue_task(1, job_kind: "research")
+    @db.queue_task(1, mindset: "research")
     used = []
     research_worker { |m| used << m; raise "stop" }.run(@db.claim_job(outside: true))
     assert_equal ["Search, then read."], used.map(&:prompt)

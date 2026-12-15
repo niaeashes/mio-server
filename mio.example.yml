@@ -19,8 +19,8 @@ llms:
     api_key_env: TOGETHER_API_KEY
     data: public                 # research and defined mindsets only
     timeout: 180
-    reasoning_effort: medium     # tool phase; empty means do not send
-    rewrite_reasoning_effort:   # rewrite phase
+    reasoning_effort: medium     # calls with thinking (jobs); empty means do not send
+    rewrite_reasoning_effort:   # calls without thinking (cleansing, routing)
     prices: { input: 0.35, cached_input: 0.04, output: 1.50 } # USD / 1M tokens
     usage: https://example.com/billing # the service's own usage page (put yours here); a link in the app's Status, http(s) only
 
@@ -56,7 +56,7 @@ fetch:
   timeout: 60
 
 heartbeat:
-  interval: 7200                # seconds; 0 disables heartbeat (reminders still run)
+  interval: 7200                # seconds; 0 disables heartbeat (scheduled tasks still run)
   quiet: "22:00-07:00"
   idle_minutes: 30
   path: data/heartbeat.md

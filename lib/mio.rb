@@ -23,18 +23,19 @@ require_relative "mio/documents"
 require_relative "mio/tasks"
 require_relative "mio/status"
 require_relative "mio/agent"
+require_relative "mio/prompts"
 require_relative "mio/hub"
 require_relative "mio/worker"
 require_relative "mio/heartbeat"
-require_relative "mio/reminders"
 require_relative "mio/auth"
 require_relative "mio/app"
 
 module Mio
   # Wires everything together and starts the workers. Returns the Rack app.
   #
-  # Inside (Agent, Worker): the DB, history, heartbeat.md, reminders and
-  # persona; infers with agent.llm; no search key, no fetcher.
+  # Inside (Agent, Worker, the Router that hands out scheduled tasks): the
+  # DB, history, heartbeat.md, tasks and persona; infers with agent.llm; no
+  # search key, no fetcher.
   # Outside (Research, ResearchWorker's thread): the search key and the
   # fetcher; infers with research.llm; sees a research task's content only.
   # Every inference is recorded (Inferences::Meter), and so is every log
@@ -81,7 +82,6 @@ module Mio
     end
 
     # --- inside ---
-    reminders = Reminders.new(db: db)
     # Which LLM session each job runs in; chat sessions are cut by time.
     sessions = Sessions.new(db: db, gap_minutes: config.session_gap_minutes)
     rules = Privacy::Rules.new(path: config.private_terms_path, db: db)
@@ -93,16 +93,18 @@ module Mio
     desk = TaskDesk.new(db: db, cleanser: cleanser, hub: hub, logger: logger)
     heartbeat_items = Heartbeat::Items.new(config.heartbeat_path)
     tools = Tools.new(db: db, assistant_name: persona.name, task_desk: desk, documents: documents,
-                      heartbeat_items: heartbeat_items, reminders: reminders, sessions: sessions, mindsets: mindsets,
+                      heartbeat_items: heartbeat_items, sessions: sessions, mindsets: mindsets,
                       credentials: credentials, hub: hub, toolsets: toolsets)
 
-    # heartbeat.md is read for every job, so edits apply without a restart.
     factory = lambda do |on_status|
       Agent.new(db: db, ollama: llm, tools: tools, persona: persona, config: config, logger: logger, on_status: on_status,
-                heartbeat: Heartbeat.checklist(config.heartbeat_path), documents: documents, sessions: sessions)
+                sessions: sessions)
     end
+    # Hands out the inside's jobs to Mindsets: the tasks whose time has
+    # come, the heartbeat, documents to inspect and to tell.
+    router = Router.new(llm: llm, db: db, logger: logger)
     worker = Worker.new(db: db, agent_factory: factory, hub: hub, persona: persona, logger: logger, documents: documents,
-                        sessions: sessions).start
+                        sessions: sessions, router: router).start
 
     # A fresh Research per task: nothing carries over. The family's toolsets
     # as they are now.
@@ -122,12 +124,12 @@ module Mio
       worker.publish_status
     end
 
-    Heartbeat.new(db: db, worker: worker, config: config, logger: logger, reminders: reminders).start
+    Heartbeat.new(db: db, worker: worker, config: config, logger: logger, router: router).start
     # The services' own usage pages (llms.<name>.usage): links for the app.
     usage_links = config.llms.filter_map { { "llm" => _1.name, "url" => _1.usage } if _1.usage }
     auth = Auth.new(db: db, origin: config.auth_origin)
     logger.info("sign-in: passkeys at #{auth.origin}")
-    App.new(db: db, hub: hub, worker: worker, persona: persona, documents: documents, reminders: reminders,
+    App.new(db: db, hub: hub, worker: worker, persona: persona, documents: documents,
             heartbeat_items: heartbeat_items, sessions: sessions, usage_links: usage_links, auth: auth, logger: logger,
             mindsets: mindsets, credentials: credentials, toolsets: toolsets)
   end
