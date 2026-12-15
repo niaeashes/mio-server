@@ -12,20 +12,25 @@ class MindsetsTest < Minitest::Test
     assert_equal all.uniq, all
   end
 
-  # Stage 1 of the plan: the same lists as before, now as Mindsets.
-  def test_the_built_in_mindsets_send_what_they_did_before
-    assert_equal Mio::Tools::DEFINITIONS, M::CHAT.definitions
-    assert_equal %w[status read_history search_history], names(M::REPORT.definitions)
+  # Built in: the assistant (the simplest one that works), research and the
+  # router. What a job is (heartbeat, inspect, ...) is its cause, not a Mindset.
+  def test_the_built_in_mindsets
+    assert_equal Mio::Tools::DEFINITIONS, M::ASSISTANT.definitions
+    assert_equal %w[status read_history search_history], names(M::ASSISTANT.definitions(tainted: true))
     assert_equal Mio::Research::TOOLS, M::RESEARCH.definitions
     assert_equal Mio::Mindsets.read_file(File.join(Mio::Mindsets::DIR, "research.md")).last, M::RESEARCH.prompt
     assert_equal %w[fetch], M::RESEARCH.toolsets.map(&:name) # web search is a practice to follow
-    assert_same M::REPORT, M.for_job("report")
-    %w[chat heartbeat reminder].each { assert_same M::CHAT, M.for_job(_1) }
+    assert_equal %w[assistant research router], M::BUILT_IN.map(&:name)
+    assert_equal %w[assistant], M::INSIDE.keys
+    assert_same M::ASSISTANT, M.inside("assistant")
+    assert_raises(ArgumentError) { M.inside("research") } # runs outside
+    assert_raises(ArgumentError) { M.inside("chat") } # a cause, not a Mindset
   end
 
   def test_inside_and_outside_follow_from_the_traits
-    assert M::CHAT.private_input?
-    refute M::CHAT.toolsets.any? { _1.egress == :external || _1.untrusted_output }
+    assert M::ASSISTANT.private_input?
+    assert_equal "inside", M::ASSISTANT.side
+    refute M::ASSISTANT.toolsets.any? { _1.egress == :external || _1.untrusted_output }
     refute M::RESEARCH.private_input?
   end
 
@@ -49,7 +54,7 @@ class MindsetsTest < Minitest::Test
     # and the job may still read it.
     mail = M::Toolset.new(name: "mail", tools: %w[read_mail], egress: :internal, private_input: true, untrusted_output: true, effect: :read)
     m = M::Mindset.new(name: "m", toolsets: [M::RECORDS, M::TASKS, mail])
-    assert_equal %w[status read_history search_history create_task read_mail], m.tool_names
+    assert_equal %w[status read_history search_history create_task cancel_task read_mail], m.tool_names
     assert_equal %w[status read_history search_history read_mail], m.tool_names(tainted: true)
     refute m.allowed?("create_task", tainted: true)
     # Beside a place outside (external), it is refused outright.
@@ -67,18 +72,18 @@ class MindsetsTest < Minitest::Test
 
   def test_a_tool_with_untrusted_output_taints
     assert M::RESEARCH.taints?("web_fetch")
-    refute M::CHAT.taints?("status")
-    refute M::CHAT.taints?("nope")
-    assert M::REPORT.tainted?
-    refute M::CHAT.tainted?
-    assert M::CHAT.tainted?(true)
+    refute M::ASSISTANT.taints?("status")
+    refute M::ASSISTANT.taints?("nope")
+    assert M::Mindset.new(name: "m", toolsets: [M::RECORDS], untrusted_input: true).tainted?
+    refute M::ASSISTANT.tainted?
+    assert M::ASSISTANT.tainted?(true)
   end
 
-  def test_a_tainted_chat_job_cannot_change_anything
+  def test_a_tainted_job_cannot_change_anything
     db = Mio::DB.new(":memory:")
     tools = Mio::Tools.new(db: db)
-    assert_equal %w[status read_history search_history], names(tools.definitions("chat", tainted: true))
-    assert_equal "Error: edit_heartbeat cannot be used now", tools.call("edit_heartbeat", { "add" => "x" }, { kind: "chat", tainted: true })
-    assert_equal "Error: create_task cannot be used now", tools.call("create_task", { "question" => "x" }, { kind: "chat", tainted: true })
+    assert_equal %w[status read_history search_history], names(tools.definitions("assistant", tainted: true))
+    assert_equal "Error: edit_heartbeat cannot be used now", tools.call("edit_heartbeat", { "add" => "x" }, { tainted: true })
+    assert_equal "Error: create_task cannot be used now", tools.call("create_task", { "question" => "x" }, { tainted: true })
   end
 end

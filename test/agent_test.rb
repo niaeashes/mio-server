@@ -24,28 +24,25 @@ class AgentTest < Minitest::Test
     msg
   end
 
-  def test_tool_then_rewrite
+  # One session: tools until the model answers; that answer is the reply.
+  def test_tools_then_the_answer_is_the_reply
     turn("The dog's name is Pochi", "Cute")
     msg = enqueue("What was the dog's name we talked about?")
     @db.set_meta("history_start_id", msg["id"])
     ollama = FakeOllama.new(
       tool_call("search_history", { "query" => "dog" }),
       tool_call("read_history", {}),
-      answer("It's Pochi."),
       answer("Pochi it is, indeed."),
     )
     job = @db.claim_job
     assert_equal "Pochi it is, indeed.", agent(ollama).run(job)
 
-    assert_equal [true, true, true, false], ollama.requests.map { _1[:think] }
+    assert_equal [true, true, true], ollama.requests.map { _1[:think] } # no second pass
     # Same system prompt and tools in every request, for the prompt cache.
     assert_equal 1, ollama.requests.map { _1[:messages].first }.uniq.size
     assert ollama.requests.all? { _1[:tools] == Mio::Tools::DEFINITIONS }
-    # The rewrite shares the tool phase's whole prefix, then adds the draft and the instruction.
-    rewrite = ollama.requests.last[:messages]
-    assert_equal ollama.requests[-2][:messages], rewrite[0...-2]
-    assert_equal({ "role" => "assistant", "content" => "It's Pochi." }, rewrite[-2])
-    assert_includes rewrite.last["content"], "Restate that reply in your own voice (Testy)."
+    # The persona's voice and the length are asked for up front, in the system prompt.
+    assert_includes ollama.requests.first[:messages].first["content"], "Reply in your own voice, as yourself. About 80 characters; at most 160."
     assert_includes @statuses, "Searching earlier conversation"
     # The current time goes in the user message, not the system prompt.
     assert_match(/\[\d{4}-\d\d-\d\d\(\w{3}\) \d\d:\d\d\]\nWhat was the dog/, ollama.requests.first[:messages].last["content"])
@@ -53,11 +50,11 @@ class AgentTest < Minitest::Test
 
   def test_inside_has_no_web_tools
     names = ->(defs) { defs.map { _1.dig(:function, :name) } }
-    %w[chat heartbeat reminder report].each do |kind|
-      refute_includes names.(@tools.definitions(kind)), "web_search"
-      refute_includes names.(@tools.definitions(kind)), "web_fetch"
+    [false, true].each do |tainted|
+      refute_includes names.(@tools.definitions("assistant", tainted:)), "web_search"
+      refute_includes names.(@tools.definitions("assistant", tainted:)), "web_fetch"
     end
-    assert_includes names.(@tools.definitions("chat")), "create_task"
+    assert_includes names.(@tools.definitions("assistant")), "create_task"
     assert_includes @tools.call("web_search", { "query" => "x" }), "unknown tool"
     refute_match(/web_search|web_fetch/, Mio::Agent::RULES)
   end
@@ -71,7 +68,7 @@ class AgentTest < Minitest::Test
     @db.requeue_running
     job = @db.claim_job
     assert_equal 1, job["state"]["steps"]
-    resumed = FakeOllama.new(answer("Draft"), answer("Final"))
+    resumed = FakeOllama.new(answer("Final"))
     assert_equal "Final", agent(resumed).run(job)
     assert_equal "tool", resumed.requests.first[:messages].last["role"]
   end
@@ -129,16 +126,15 @@ class AgentTest < Minitest::Test
 
   # --- facts -------------------------------------------------------------------
 
-  def test_rules_and_rewrite_ask_for_facts
+  def test_rules_ask_for_facts
     assert Mio::Agent::RULES.start_with?("# On facts\n")
     assert_includes Mio::Agent::RULES, "Apart from the tools, nothing else is working for you"
     enqueue("Hi")
-    ollama = FakeOllama.new(answer("Draft"), answer("Final"))
+    ollama = FakeOllama.new(answer("Hello"))
     agent(ollama).run(@db.claim_job)
     # How it works comes first, before the persona.
     assert ollama.requests.first[:messages].first["content"].start_with?("# How you work\n")
     assert_includes Mio::Agent::SELF, '"looking it up" or "taking care of it" means registering a task'
-    assert_includes ollama.requests.last[:messages].last["content"], "Do not add facts, actions or progress that are not in the draft"
   end
 
   def test_replies_keep_what_their_job_did_and_the_history_shows_it
@@ -146,7 +142,7 @@ class AgentTest < Minitest::Test
     a = Mio::Agent.new(db: @db, ollama: nil, tools: tools, persona: persona, config: default_config)
     ask = enqueue("Let me know if it looks like rain")
     llm = FakeOllama.new(tool_call("read_history", {}), tool_call("edit_heartbeat", { "add" => "Report if rain looks likely" }),
-                         answer("Added it"), answer("Added it!"))
+                         answer("Added it!"))
     a.instance_variable_set(:@ollama, llm)
     worker = Mio::Worker.new(db: @db, agent_factory: ->(_) { a }, hub: Mio::Hub.new, persona: persona, logger: Logger.new(File::NULL))
     worker.send(:run, @db.claim_job)
@@ -193,7 +189,7 @@ class AgentTest < Minitest::Test
     refute_includes Mio::Agent::RULES, "Research status"
     turn("Hi", "Hi!")
     enqueue("Is any research queued?")
-    ollama = FakeOllama.new(tool_call("status", {}), answer("There is 1"), answer("There's 1!"))
+    ollama = FakeOllama.new(tool_call("status", {}), answer("There's 1!"))
     agent(ollama).run(@db.claim_job(outside: false))
     sent = ollama.requests.first[:messages]
     assert sent.none? { _1["content"].to_s.include?("Research status") }
@@ -244,7 +240,7 @@ class AgentTest < Minitest::Test
     turn("The dog's name is Pochi", "Cute name")
     msg = enqueue("What was the dog's name we talked about?")
     @db.set_meta("history_start_id", msg["id"]) # everything before it is outside the window
-    ollama = FakeOllama.new(tool_call("search_history", { "query" => "dog" }), answer("It's Pochi"), answer("Pochi!"))
+    ollama = FakeOllama.new(tool_call("search_history", { "query" => "dog" }), answer("Pochi!"))
     assert_equal "Pochi!", agent(ollama).run(@db.claim_job)
     assert_includes ollama.requests[1][:messages].last["content"], "The dog's name is Pochi"
     assert_includes @statuses, "Searching earlier conversation"
@@ -263,9 +259,8 @@ class AgentTest < Minitest::Test
     end
   end
 
-  def test_empty_rewrite_falls_back_to_draft
+  def test_an_empty_answer_still_replies
     enqueue("Hi")
-    ollama = FakeOllama.new(answer("Draft"), tool_call("read_history", {}))
-    assert_equal "Draft", agent(ollama).run(@db.claim_job)
+    assert_equal "I could not come up with a proper answer.", agent(FakeOllama.new(answer(""))).run(@db.claim_job)
   end
 end

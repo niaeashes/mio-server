@@ -112,13 +112,13 @@ class MindsetStoreTest < Minitest::Test
   def test_propose_mindset_only_when_replying_to_the_family
     t = tools
     args = { "name" => "price-compare", "description" => "Compares prices", "prompt" => "List prices.", "timeout_minutes" => 5 }
-    out = t.call("propose_mindset", args, { kind: "chat", speaker: "Emma" })
+    out = t.call("propose_mindset", args, { speaker: "Emma" })
     assert_includes out, "approves it in the app"
     assert_equal [300, "Emma"], @store.read("proposed", "price-compare").values_at("timeout_seconds", "proposed_by")
-    assert_includes t.call("propose_mindset", args, { kind: "chat", heartbeat: true }), "only when replying"
-    assert_equal "Error: propose_mindset cannot be used now", t.call("propose_mindset", args, { kind: "report" })
-    assert_includes t.call("propose_mindset", args.merge("name" => "chat"), { kind: "chat" }), "built in"
-    refute_includes t.definitions("report").map { _1.dig(:function, :name) }, "propose_mindset"
+    assert_includes t.call("propose_mindset", args, { message_id: 0 }), "only when replying"
+    assert_equal "Error: propose_mindset cannot be used now", t.call("propose_mindset", args, { message_id: 0, tainted: true })
+    assert_includes t.call("propose_mindset", args.merge("name" => "chat"), {}), "built in"
+    refute_includes t.definitions("assistant", tainted: true).map { _1.dig(:function, :name) }, "propose_mindset"
   end
 
   def test_status_lists_the_mindsets
@@ -140,7 +140,7 @@ class MindsetStoreTest < Minitest::Test
     @db.add_task(scope: "external", kind: "research", proposed: {}, origin: "chat")
     id = @db.tasks(limit: 1).first["id"]
     @db.cleanse_task(id, { "question" => question, "queries" => [], "urls" => [] })
-    @db.queue_task(id, job_kind: "research")
+    @db.queue_task(id, mindset: "research")
     id
   end
 

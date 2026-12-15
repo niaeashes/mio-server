@@ -32,8 +32,7 @@ class SessionsTest < Minitest::Test
   # returns the fake model, which recorded what it was sent.
   def run_job(job, *answers)
     llm = FakeOllama.new(*answers)
-    agent = Mio::Agent.new(db: @db, ollama: llm, tools: @tools, persona: persona, config: default_config, logger: @log, sessions: @sessions,
-                           heartbeat: "- Check the schedule")
+    agent = Mio::Agent.new(db: @db, ollama: llm, tools: @tools, persona: persona, config: default_config, logger: @log, sessions: @sessions)
     Mio::Worker.new(db: @db, agent_factory: ->(_) { agent }, hub: Mio::Hub.new, persona: persona, logger: @log, sessions: @sessions)
                .send(:run, job)
     llm
@@ -60,10 +59,10 @@ class SessionsTest < Minitest::Test
     job = chat_job(c)
     assert_equal s2, @sessions.for_job(job)
     assert_equal s2, @sessions.for_job(@db.job(job["id"]))
-    @db.enqueue(0, kind: "heartbeat")
+    @db.enqueue(0, input: Mio::Prompts.heartbeat("- Check the schedule"), tell: "tell_if")
     hb = @db.claim_job
     s3 = @sessions.for_job(hb)
-    assert_equal ["heartbeat", nil], @db.session(s3).values_at("kind", "start_message_id")
+    assert_equal ["reply", nil], @db.session(s3).values_at("kind", "start_message_id")
     assert_equal s2, @db.latest_chat_session["id"] # a heartbeat does not end the chat session
   end
 
@@ -79,7 +78,7 @@ class SessionsTest < Minitest::Test
   def test_a_new_chat_session_sees_only_itself_and_hears_of_the_one_before
     @sessions.chat_session_for(turn("Let's have curry for dinner", "Sounds good", at: T0))
     c = say("I'm home", at: T0 + 3 * 3600)
-    llm = run_job(chat_job(c), answer("Welcome back"), answer("Welcome back!"))
+    llm = run_job(chat_job(c), answer("Welcome back!"))
     sent = llm.requests.first[:messages]
     assert_equal %w[system user], sent.map { _1["role"] } # nothing of the earlier session
     latest = sent.last["content"]
@@ -89,8 +88,8 @@ class SessionsTest < Minitest::Test
     assert_includes latest, "I'm home"
 
     # A heartbeat is a session of its own, with the latest chat session as its preface.
-    @db.enqueue(0, kind: "heartbeat")
-    hb = run_job(@db.claim_job, answer("HEARTBEAT_OK"))
+    @db.enqueue(0, input: Mio::Prompts.heartbeat("- Check the schedule"), tell: "tell_if")
+    hb = run_job(@db.claim_job, answer("NOTHING_TO_SAY"))
     contents = hb.requests.first[:messages].map { _1["content"].to_s }
     assert(contents.any? { _1.include?("I'm home") })
     refute(contents.any? { _1.include?("curry for dinner") })
@@ -102,7 +101,7 @@ class SessionsTest < Minitest::Test
     s1 = @sessions.chat_session_for(first)
     c = say("Actually, forget what I said earlier", at: T0 + 3 * 3600)
     job = chat_job(c)
-    llm = run_job(job, tool_call("join_previous_session", {}), answer("No curry, then"), answer("No curry, then!"))
+    llm = run_job(job, tool_call("join_previous_session", {}), answer("No curry, then!"))
     s2 = @db.session(s1 + 1)
     assert_equal ["chat", s1], s2.values_at("kind", "joined_into")
 
@@ -135,7 +134,7 @@ class SessionsTest < Minitest::Test
     job = chat_job(c)
     s2 = @sessions.for_job(job)
     agent = Mio::Agent.new(db: @db, ollama: FakeOllama.new, tools: @tools, persona: persona, config: default_config, sessions: @sessions)
-    @db.save_job_state(job["id"], agent.send(:initial_state, c, kind: "chat", session: s2))
+    @db.save_job_state(job["id"], agent.send(:initial_state, c, session: s2))
     @sessions.join_previous(s2)
     llm = run_job(@db.job(job["id"]), answer("Forgotten"), answer("Forgotten!"))
     assert(llm.requests.first[:messages].any? { _1["role"] == "user" && _1["content"].end_with?("Let's have curry for dinner") })
@@ -147,12 +146,12 @@ class SessionsTest < Minitest::Test
     s2 = @sessions.chat_session_for(c)
     s1 = @db.previous_chat_session(s2)["id"]
     assert_nil @sessions.joinable_previous(s1) # nothing before the first
-    refute_includes @tools.call("join_previous_session", {}, { kind: "heartbeat", session: s2 }), "Joined the previous session"
-    refute_includes @tools.call("join_previous_session", {}, { kind: "report", session: s2 }), "Joined the previous session"
-    refute(@tools.definitions("report").any? { _1.dig(:function, :name) == "join_previous_session" })
-    assert(@tools.definitions("heartbeat").any? { _1.dig(:function, :name) == "join_previous_session" }) # same list (cache)
+    refute_includes @tools.call("join_previous_session", {}, { message_id: 0, session: s2 }), "Joined the previous session"
+    refute_includes @tools.call("join_previous_session", {}, { message_id: 0, tainted: true, session: s2 }), "Joined the previous session"
+    refute(@tools.definitions("assistant", tainted: true).any? { _1.dig(:function, :name) == "join_previous_session" })
+    assert(@tools.definitions("assistant").any? { _1.dig(:function, :name) == "join_previous_session" }) # same list (cache)
     assert_nil @db.session(s2)["joined_into"]
-    assert_includes @tools.call("join_previous_session", {}, { kind: "chat", session: s2 }), "Joined the previous session"
-    assert_includes @tools.call("join_previous_session", {}, { kind: "chat", session: s1 }), "Error" # once
+    assert_includes @tools.call("join_previous_session", {}, { session: s2 }), "Joined the previous session"
+    assert_includes @tools.call("join_previous_session", {}, { session: s1 }), "Error" # once
   end
 end

@@ -5,11 +5,13 @@ module Mio
   # Every job runs in one (jobs.session), set when it starts and kept when
   # it resumes; what is logged during the job belongs to it (Logs).
   #
-  # - heartbeat / reminder / report / research: one job is one session.
-  #   It starts from nothing (a heartbeat's prompt, a research task) and
-  #   ends with the job. Research and report sessions name the session the
-  #   task was asked in (parent_id). The inside's ones read the latest chat
-  #   session's history as their preface.
+  # A session's kind says what its jobs are: chat; for any other inside
+  # job, what its answer is for (reply / verdict); for an outside job, the
+  # Mindset it went to (e.g. research).
+  # - every kind but chat: one job is one session. It starts from nothing
+  #   (its input) and ends with the job. A job for a task names the session
+  #   the task was asked in (parent_id). The inside's ones read the latest
+  #   chat session's history as their preface.
   # - chat: the family's chat is one endless conversation with no natural
   #   breaks, so it is cut by time: a family message more than gap_minutes
   #   after the chat message before it starts a new chat session, whose
@@ -25,7 +27,6 @@ module Mio
   # and log lines to the earlier session; the joined one stays as a record
   # (joined_into).
   class Sessions
-    KINDS = %w[chat heartbeat reminder report research].freeze
     DEFAULT_GAP_MINUTES = 60
     TITLE_CHARS = 120
 
@@ -40,13 +41,11 @@ module Mio
     # saved on the job.
     def for_job(job)
       return job["session"] if job["session"]
-      kind = job["kind"] || "chat"
-      id = case kind
-           when "chat" then chat_session_for(@db.message(job["message_id"]))
-           when "research", "report"
-             task_id = DB.task_id(job["payload"])
-             @db.add_session(kind: kind, parent_id: task_id && @db.task_origin_session(task_id))["id"]
-           else @db.add_session(kind: kind)["id"]
+      task_id = DB.task_id(job["payload"])
+      inside = Mindsets::INSIDE.key?(job["mindset"] || Mindsets::ASSISTANT.name)
+      id = if job["message_id"].to_i.positive? then chat_session_for(@db.message(job["message_id"]))
+           else @db.add_session(kind: inside ? job["answer_as"] || "reply" : job["mindset"],
+                                parent_id: task_id && @db.task_origin_session(task_id))["id"]
            end
       @db.set_job_session(job["id"], id)
       id
@@ -95,8 +94,8 @@ module Mio
     end
 
     # For the log: each session, newest first, with what started it (title:
-    # chat: the first family message; reminder: what to do; research /
-    # report: the task's question) and when its last job ended.
+    # chat: the first family message; a task's job: what the task is about)
+    # and when its last job ended.
     def summaries(ids)
       @db.sessions_with_jobs(ids).map do |s|
         job = s.delete("first_job")
@@ -110,8 +109,7 @@ module Mio
       return nil unless job
       case kind
       when "chat" then @db.message(job["message_id"])&.dig("content")
-      when "reminder" then job.dig("payload", "text")
-      when "research", "report"
+      else
         task = (id = DB.task_id(job["payload"])) && @db.task(id)
         task && Tasks.question(task)
       end

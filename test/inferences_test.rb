@@ -179,11 +179,11 @@ class InferencesTest < Minitest::Test
     llm = ->(*answers) { Mio::Inferences::Meter.new(FakeOllama.new(*answers), db: @db, name: "local") }
     cleanser = Mio::Privacy::Cleanser.new(rules: Mio::Privacy::Rules.new, llm: llm.(answer('{"verdict":"ok"}')))
     documents = Mio::Documents.new(dir)
-    tools = Mio::Tools.new(db: @db, task_desk: Mio::TaskDesk.new(db: @db, cleanser: cleanser), documents: documents)
+    tools = Mio::Tools.new(db: @db, task_desk: Mio::TaskDesk.new(db: @db, cleanser: cleanser))
     msg = @db.add_message(role: "user", content: "Look it up")
     @db.enqueue(msg["id"])
     chat = @db.claim_job(outside: false)
-    agent = Mio::Agent.new(db: @db, ollama: llm.(tool_call("create_task", { "question" => "q" }), answer("a"), answer("b")),
+    agent = Mio::Agent.new(db: @db, ollama: llm.(tool_call("create_task", { "question" => "q" }), answer("a")),
                            tools: tools, persona: persona, config: default_config)
     agent.run(chat)
     outside = llm.(answer("Got it"))
@@ -192,8 +192,7 @@ class InferencesTest < Minitest::Test
                             research_factory: ->(_) { Mio::Research.new(llm: outside, http: {}, fetcher: nil, max_tool_steps: 1, report_chars: 600) })
                        .run(research)
     got = @db.inferences.map { _1.values_at("job_id", "stage") }
-    assert_equal [[chat["id"], "tools"], [chat["id"], "cleanse"], [chat["id"], "tools"], [chat["id"], "rewrite"],
-                  [research["id"], "research"]], got
+    assert_equal [[chat["id"], "tools"], [chat["id"], "cleanse"], [chat["id"], "tools"], [research["id"], "research"]], got
   ensure
     FileUtils.rm_rf(dir)
   end

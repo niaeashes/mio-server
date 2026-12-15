@@ -2,15 +2,17 @@ require "time"
 
 module Mio
   # Wakes up every interval and, when nobody is waiting and the family is not
-  # mid-conversation, queues a heartbeat job: the model reads heartbeat.md and
-  # either says something or answers HEARTBEAT_OK (and nothing is shown).
+  # mid-conversation, queues a heartbeat job: its input is heartbeat.md as it
+  # is then, and it is said only when there is something to tell (tell_if;
+  # otherwise the model answers Prompts::NOTHING_TO_SAY and nothing is shown).
   #
   # A heartbeat that is due but blocked (busy, conversation, quiet hours) is
   # not dropped; it runs at the first minute the block lifts. The last run
   # time is kept in the DB, so restarts neither run it at once nor catch up.
   #
-  # The same minute loop fires due reminders (see Reminders) first. Those
-  # are never blocked: they only wait in the queue behind running jobs.
+  # The same minute loop first has the Router hand out the tasks whose time
+  # has come (Router#dispatch). Those are never blocked: they only wait in
+  # the queue behind running jobs.
   class Heartbeat
     META_KEY = "heartbeat_last_at"
     CHECK_SECONDS = 60
@@ -75,26 +77,27 @@ module Mio
       from <= to ? (from <= now && now < to) : (now >= from || now < to)
     end
 
-    def initialize(db:, worker:, config:, logger: nil, clock: -> { Time.now }, reminders: nil)
+    # router: a Router with a db, which hands out scheduled tasks.
+    def initialize(db:, worker:, config:, logger: nil, clock: -> { Time.now }, router: nil)
       @db = db
       @worker = worker
       @config = config
       @logger = logger
       @clock = clock
-      @reminders = reminders
+      @router = router
     end
 
     def start
       heartbeat = @config.heartbeat_interval.positive?
-      return self unless heartbeat || @reminders
+      return self unless heartbeat || @router
       @db.set_meta(META_KEY, @clock.call.iso8601) if heartbeat && !@db.meta(META_KEY)
       @thread = Thread.new do
         loop do
           sleep CHECK_SECONDS
           begin
-            remind
+            dispatch
           rescue StandardError => e
-            @logger&.error("reminder: #{e.class}: #{e.message}")
+            @logger&.error("dispatch: #{e.class}: #{e.message}")
           end
           tick
         rescue StandardError => e
@@ -107,12 +110,12 @@ module Mio
 
     def stop = @thread&.kill
 
-    # Queues a job for every due reminder; returns their payloads.
-    def remind(now = @clock.call)
-      return [] unless @reminders
-      fired = @reminders.fire(now)
+    # Has the Router queue a job for every task whose time has come;
+    # returns their payloads.
+    def dispatch(now = @clock.call)
+      return [] unless @router
+      fired = @router.dispatch(now)
       return fired if fired.empty?
-      fired.each { @logger&.info("reminder #{_1["reminder_id"]} queued (#{_1["late_minutes"]} min late)") }
       @worker.wake
       @worker.publish_status
       fired
@@ -129,8 +132,10 @@ module Mio
       return :conversation if recent && now - Time.iso8601(recent) < @config.heartbeat_idle_minutes * 60
       @db.set_meta(META_KEY, now.iso8601)
       # Nothing to check: no inference at all.
-      return :empty unless self.class.checklist(@config.heartbeat_path)
-      @db.enqueue(0, kind: "heartbeat")
+      checklist = self.class.checklist(@config.heartbeat_path) or return :empty
+      m = (@router || Router.new(llm: nil, logger: @logger)).assign({ "question" => "the heartbeat checklist" })
+      # Said in the chat only when there is something to tell.
+      @db.enqueue(0, mindset: m.name, input: Prompts.heartbeat(checklist), tell: "tell_if")
       @logger&.info("heartbeat queued")
       @worker.wake
       @worker.publish_status
