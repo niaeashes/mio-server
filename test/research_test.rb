@@ -545,8 +545,8 @@ class ResearchTest < Minitest::Test
   end
 
   def test_research_settings
-    llms = { "local" => { "api" => "ollama", "url" => "http://mini:11434", "data" => "private" },
-             "together" => { "api" => "openai", "url" => "https://api.together.xyz/v1", "model" => "m", "api_key_env" => "K" } }
+    llms = { "local" => { "url" => "http://mini:11434/v1", "model" => "local-model", "data" => "private" },
+             "together" => { "url" => "https://api.together.xyz/v1", "model" => "m", "api_key_env" => "K" } }
     # Unset: the outside uses the inside's endpoint.
     same = Mio::Config.new(config_values("llms" => llms), env: {})
     assert_equal ["local", "local"], [same.agent_llm, same.research_llm]
@@ -559,10 +559,10 @@ class ResearchTest < Minitest::Test
                           env: { "K" => "secret" })
     assert_equal "/srv/docs", cfg.documents_dir
     io = StringIO.new
-    inside = Mio.llm(cfg.llm(cfg.agent_llm), logger: Logger.new(io))
-    outside = Mio.llm(cfg.llm(cfg.research_llm), logger: Logger.new(io))
-    assert_instance_of Mio::Ollama, inside
-    assert_instance_of Mio::OpenAICompatible, outside
+    Mio.llm(cfg.llm(cfg.agent_llm), logger: Logger.new(io))
+    Mio.llm(cfg.llm(cfg.research_llm), logger: Logger.new(io))
+    assert_includes io.string, "name=local url=http://mini:11434/v1"
+    assert_includes io.string, "name=together url=https://api.together.xyz/v1"
     assert_equal 800, cfg.research_report_chars
     refute_includes io.string, "secret"
 

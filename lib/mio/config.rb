@@ -29,16 +29,13 @@ module Mio
     class LLM
       DATA = %w[private public].freeze
 
-      attr_reader :name, :api, :url, :model, :num_ctx, :keep_alive, :timeout,
+      attr_reader :name, :url, :model, :timeout,
                   :reasoning_effort, :rewrite_reasoning_effort, :prices, :api_key_env, :usage, :data
 
       def initialize(name, values, env: ENV)
         @name = name
-        @api = values["api"]
         @url = values["url"]
         @model = values["model"]
-        @num_ctx = values["num_ctx"]
-        @keep_alive = values["keep_alive"]
         @timeout = values["timeout"]
         @reasoning_effort = values["reasoning_effort"]
         @rewrite_reasoning_effort = values["rewrite_reasoning_effort"]
@@ -75,37 +72,28 @@ module Mio
     def initialize(values = {}, logger: nil, env: ENV)
       values = normalize_map(values, "")
       reject_unknown(values, %w[llms agent research documents mindsets toolsets credentials search fetch heartbeat logs auth db persona time_zone], "")
-      # Without llms: the Ollama on this machine, which may see everything.
-      llms = normalize_map(values.fetch("llms", { "local" => { "data" => "private" } }), "llms")
+      # Without llms: an OpenAI-compatible API on this machine, which may see everything.
+      llms = normalize_map(values.fetch("llms", { "local" => { "url" => "http://127.0.0.1:11434/v1", "model" => "muse-glimmer:30b-mlx",
+                                                                "timeout" => 900, "data" => "private" } }), "llms")
       raise Error, "llms: at least one inference endpoint is required" if llms.empty?
 
       @llms = llms.to_h do |name, settings|
         prefix = "llms.#{name}"
         settings = normalize_map(settings, prefix)
-        reject_unknown(settings, %w[api url model api_key_env timeout num_ctx keep_alive reasoning_effort
-                                    rewrite_reasoning_effort prices usage data], prefix)
-        api = string(settings, "api", "#{prefix}.api", default: "ollama")
-        raise Error, "#{prefix}.api: must be ollama or openai, got #{api.inspect}" unless %w[ollama openai].include?(api)
-
-        defaults = if api == "ollama"
-                     { "url" => "http://127.0.0.1:11434", "model" => "muse-glimmer:30b-mlx",
-                       "timeout" => 900, "num_ctx" => 16_384, "keep_alive" => "24h" }
-                   else
-                     { "timeout" => 180, "num_ctx" => 16_384, "keep_alive" => "24h" }
-                   end
-        settings = defaults.merge(settings).merge("api" => api)
+        reject_unknown(settings, %w[url model api_key_env timeout reasoning_effort rewrite_reasoning_effort prices usage data],
+                       prefix)
+        settings = { "timeout" => 180 }.merge(settings)
         %w[url model].each do |key|
           value = string(settings, key, "#{prefix}.#{key}")
           raise Error, "#{prefix}.#{key}: is required" if value.to_s.empty?
         end
-        numbers(settings, prefix, { "timeout" => :integer, "num_ctx" => :integer })
+        numbers(settings, prefix, { "timeout" => :integer })
         if (prices = settings["prices"])
           prices = normalize_map(prices, "#{prefix}.prices")
           reject_unknown(prices, %w[input cached_input output], "#{prefix}.prices")
           numbers(prices, "#{prefix}.prices", { "input" => :float, "cached_input" => :float, "output" => :float })
         end
         settings["api_key_env"] = string(settings, "api_key_env", "#{prefix}.api_key_env")
-        settings["keep_alive"] = string(settings, "keep_alive", "#{prefix}.keep_alive")
         settings["usage"] = web_url(settings, "usage", "#{prefix}.usage")
         data = string(settings, "data", "#{prefix}.data")
         unless data.nil? || LLM::DATA.include?(data)

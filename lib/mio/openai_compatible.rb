@@ -4,14 +4,14 @@ require "uri"
 
 module Mio
   # Client for any OpenAI-compatible /chat/completions (Together AI, OpenRouter,
-  # Ollama's /v1, ...), non-streaming. Same interface as every client: takes
-  # messages in the internal form and returns
+  # Ollama's /v1, ...), non-streaming. Takes messages in the internal form
+  # and returns
   # { "message" => { "content", "tool_calls" } } in it.
   #
   # The internal form: { "role", "content" } messages; an assistant message
-  # may have "thinking" and "tool_calls" ([{ "id", "function" => { "name",
-  # "arguments" (a Hash) } }]); a tool result has "tool_name" and
-  # "tool_call_id" (the call's id, when it had one).
+  # may have "tool_calls" ([{ "id", "function" => { "name",
+  # "arguments" (a Hash) } }]); a tool result has "tool_call_id" (the
+  # call's id, when it had one).
   class OpenAICompatible
     class Error < StandardError; end
 

@@ -3,7 +3,6 @@ require_relative "mio/config"
 require_relative "mio/db"
 require_relative "mio/urls"
 require_relative "mio/persona"
-require_relative "mio/ollama"
 require_relative "mio/openai_compatible"
 require_relative "mio/credentials"
 require_relative "mio/http_toolset"
@@ -131,19 +130,13 @@ module Mio
             mindsets: mindsets, credentials: credentials, toolsets: toolsets)
   end
 
-  # Build one inference client from a named Config::LLM. Both kinds answer
+  # Build one inference client from a named Config::LLM. It answers
   # chat(messages:, tools:, think:). Never logs the key.
   def self.llm(config, logger: nil)
-    logger&.info("llm: name=#{config.name} api=#{config.api} url=#{config.url} model=#{config.model}")
-    case config.api
-    when "ollama"
-      Ollama.new(url: config.url, model: config.model, num_ctx: config.num_ctx,
-                 keep_alive: config.keep_alive, timeout: config.timeout, logger: logger)
-    when "openai"
-      OpenAICompatible.new(url: config.url, api_key: config.api_key, model: config.model,
-                           timeout: config.timeout, reasoning_effort: config.reasoning_effort,
-                           rewrite_reasoning_effort: config.rewrite_reasoning_effort,
-                           prices: config.prices, logger: logger)
-    end
+    logger&.info("llm: name=#{config.name} url=#{config.url} model=#{config.model}")
+    OpenAICompatible.new(url: config.url, api_key: config.api_key, model: config.model,
+                         timeout: config.timeout, reasoning_effort: config.reasoning_effort,
+                         rewrite_reasoning_effort: config.rewrite_reasoning_effort,
+                         prices: config.prices, logger: logger)
   end
 end

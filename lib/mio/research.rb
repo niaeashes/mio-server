@@ -106,7 +106,7 @@ module Mio
         msg = @llm.chat(messages: messages, tools: tools, think: true)["message"] || {}
         calls = Array(msg["tool_calls"])
         return note(msg["content"].to_s, card, state) if calls.empty? || final
-        state["messages"] << { "role" => "assistant", "content" => msg["content"].to_s, "thinking" => msg["thinking"], "tool_calls" => calls }.compact
+        state["messages"] << { "role" => "assistant", "content" => msg["content"].to_s, "tool_calls" => calls }
         calls.each do |call|
           fn = call["function"] || {}
           @on_status.call(STATUS.fetch(fn["name"], "Researching"))
@@ -114,7 +114,7 @@ module Mio
           # Holds no family data, so the outside tools stay (Mindsets).
           state["tainted"] = true if mindset.taints?(fn["name"])
           @logger&.info("research #{fn["name"]} #{fn["arguments"].inspect} -> #{out.length} chars")
-          state["messages"] << { "role" => "tool", "tool_name" => fn["name"], "tool_call_id" => call["id"], "content" => out }.compact
+          state["messages"] << { "role" => "tool", "tool_call_id" => call["id"], "content" => out }.compact
         end
         state["steps"] += 1
         yield state if block_given?

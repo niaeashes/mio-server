@@ -3,18 +3,7 @@ require_relative "test_helper"
 class InferencesTest < Minitest::Test
   include TestHelpers
 
-  # The real clients, with the network replaced by a queued response.
-  class FakeOllamaServer < Mio::Ollama
-    def initialize(*responses)
-      super(url: "http://ollama.example", model: "m", num_ctx: 1, keep_alive: "1m", timeout: 1)
-      @responses = responses
-    end
-
-    private
-
-    def post(_body) = @responses.shift
-  end
-
+  # The real client, with the network replaced by a queued response.
   class FakeOpenAIServer < Mio::OpenAICompatible
     def initialize(*responses, model: "m", prices: nil)
       super(url: "https://llm.example/v1", model: model, timeout: 1, prices: prices)
@@ -31,21 +20,6 @@ class InferencesTest < Minitest::Test
 
   def setup
     @db = Mio::DB.new(":memory:")
-  end
-
-  def test_ollama_numbers_are_returned_and_recorded
-    res = { "message" => { "content" => "x" }, "prompt_eval_count" => 1200, "eval_count" => 50,
-            "eval_duration" => 2_500_000_000, "total_duration" => 4_000_000_000 }
-    llm = Mio::Inferences::Meter.new(FakeOllamaServer.new(res), db: @db, name: "local")
-    out = Mio::Inferences.with(job_id: 7, stage: "tools") { llm.chat(messages: [], think: true) }
-    # The client returns what it measured, not only logs it.
-    assert_equal({ "input_tokens" => 1200, "output_tokens" => 50, "duration_ms" => 4000, "generation_ms" => 2500,
-                   "tokens_per_second" => 20.0, "model" => "m", "cached_tokens" => nil, "cost_usd" => nil }, out["stats"])
-    row = @db.inferences.first
-    assert_equal [7, "tools", "local", 4000, 1200, 50, 2500, 20.0, "m", nil],
-                 row.values_at("job_id", "stage", "llm", "duration_ms", "input_tokens", "output_tokens", "generation_ms",
-                               "tokens_per_second", "model", "cost_usd")
-    assert row["started_at"]
   end
 
   def test_openai_numbers_are_returned_and_recorded

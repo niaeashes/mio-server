@@ -124,7 +124,7 @@ module Mio
       return [{ "role" => "assistant", "content" => m["content"] }] if actions.empty?
       calls = actions.map { { "id" => _1["id"], "function" => { "name" => _1["name"], "arguments" => _1["arguments"] } } }
       [{ "role" => "assistant", "content" => "", "tool_calls" => calls },
-       *actions.map { { "role" => "tool", "tool_name" => _1["name"], "tool_call_id" => _1["id"], "content" => _1["result"] } },
+       *actions.map { { "role" => "tool", "tool_call_id" => _1["id"], "content" => _1["result"] } },
        { "role" => "assistant", "content" => m["content"] }]
     end
 
@@ -304,7 +304,7 @@ module Mio
         if calls.empty? || state["steps"] >= @config.max_tool_steps
           finish(job, state, msg["content"].to_s.strip)
         else
-          state["messages"] << { "role" => "assistant", "content" => msg["content"].to_s, "thinking" => msg["thinking"], "tool_calls" => calls }.compact
+          state["messages"] << { "role" => "assistant", "content" => msg["content"].to_s, "tool_calls" => calls }
           calls.each do |call|
             fn = call["function"] || {}
             status(Tools::STATUS.fetch(fn["name"], "Using a tool"))
@@ -317,8 +317,7 @@ module Mio
             joined = joined_session(job, session) if fn["name"] == "join_previous_session"
             @logger&.info("tool #{fn["name"]} #{fn["arguments"].inspect} -> #{result.length} chars")
             record_action(job, state, call, fn, result) if ACTION_TOOLS.include?(Tools::OLD_NAMES.fetch(fn["name"], fn["name"]))
-            # A tool result carries both the call's id and the tool's name; each client sends what its API pairs by.
-            state["messages"] << { "role" => "tool", "tool_name" => fn["name"], "tool_call_id" => call["id"], "content" => result }.compact
+            state["messages"] << { "role" => "tool", "tool_call_id" => call["id"], "content" => result }.compact
             rejoined(job, state, joined) if joined
           end
           state["steps"] += 1
