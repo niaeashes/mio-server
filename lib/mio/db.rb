@@ -46,7 +46,7 @@ module Mio
       -- of fetch_events.
       CREATE TABLE IF NOT EXISTS events (
         id           INTEGER PRIMARY KEY AUTOINCREMENT,
-        kind         TEXT NOT NULL,             -- task_finished
+        kind         TEXT NOT NULL,             -- task_finished / credential_set / credential_revoked
         body         TEXT NOT NULL,             -- JSON
         created_at   TEXT NOT NULL,
         session_id   INTEGER,                   -- the chat session it was delivered to; NULL: not yet
@@ -429,6 +429,24 @@ module Mio
       end
     end
 
+    # A chat done with its run: queued again when there is input it has not
+    # answered (its session ends with a family message or a tool result, or
+    # an event waits), else waiting; decided and set in one statement, so
+    # nobody sees it waiting with input left. Returns the new status, or nil
+    # when it was not running.
+    def rest_chat(id, session_id)
+      sync do
+        @db.execute(<<~SQL, [session_id, session_id, now, id])
+          UPDATE jobs SET finished_at = ?3, status = CASE
+            WHEN (SELECT role FROM records WHERE session_id = ?1 ORDER BY id DESC LIMIT 1) IN ('user', 'tool')
+              OR EXISTS (SELECT 1 FROM events WHERE session_id IS NULL) THEN 'queued'
+            ELSE 'waiting' END
+          WHERE id = ?4 AND status = 'running'
+        SQL
+        @db.changes == 1 ? @db.get_first_value("SELECT status FROM jobs WHERE id = ?", [id]) : nil
+      end
+    end
+
     # A chat with new input goes back to the queue (waiting / failed ->
     # queued); false when it was not waiting for it (running or ended).
     def wake_job(id)
@@ -659,10 +677,10 @@ module Mio
 
     def set_task_mindset(id, name) = sync { @db.execute("UPDATE tasks SET mindset = ? WHERE id = ?", [name, id]) }
 
-    # How many tasks the job created after the family message reply_to (a
-    # record id; nil: after an event).
-    def tasks_for_reply(job_id, reply_to)
-      sync { @db.get_first_value("SELECT COUNT(*) FROM tasks WHERE origin_job_id = ? AND reply_to IS ?", [job_id, reply_to]) }
+    # How many tasks the job created since `since` (an ISO8601 time: when
+    # the input it is answering came).
+    def tasks_since(job_id, since)
+      sync { @db.get_first_value("SELECT COUNT(*) FROM tasks WHERE origin_job_id = ? AND created_at >= ?", [job_id, since]) }
     end
 
     # The task's outside job wrote its document: the job is done, the task

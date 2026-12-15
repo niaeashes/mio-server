@@ -138,31 +138,21 @@ module Mio
       end
     end
 
-    # Records in the order a model takes them: each call's result right
-    # after the call. A family message that came while tools were running
-    # (between a call and its result) is put after the results.
+    # Records in the order a model takes them: each call's results right
+    # after the call. Whatever came between a call and its results (a family
+    # message while tools were running, or another session's records when a
+    # cut-off call of a session joined was closed later) goes after them.
     def self.ordered(records)
+      results = records.select { _1["role"] == "tool" }.group_by { _1["tool_call_id"] }
+      answered = records.flat_map { |r| r["role"] == "assistant" ? Array(r["tool_calls"]).map { _1["id"] } : [] }
       out = []
-      waiting = []
-      pending = []
       records.each do |r|
-        if pending.any? && r["role"] == "tool" && pending.include?(r["tool_call_id"])
-          out << r
-          pending.delete(r["tool_call_id"])
-        elsif pending.any?
-          waiting << r
-        else
-          out << r
-        end
-        if r["role"] == "assistant" && !Array(r["tool_calls"]).empty?
-          pending = r["tool_calls"].map { _1["id"] }
-        end
-        if pending.empty? && waiting.any?
-          out.concat(waiting)
-          waiting = []
-        end
+        next if r["role"] == "tool" && answered.include?(r["tool_call_id"])
+        out << r
+        next unless r["role"] == "assistant"
+        Array(r["tool_calls"]).each { |c| (got = results[c["id"]]&.shift) && out << got }
       end
-      out + waiting
+      out
     end
 
     # Runs the job while its session has something to answer, and returns
@@ -173,11 +163,12 @@ module Mio
       seed(job, session) unless chat?(job)
       answer = nil
       loop do
-        close_cut_calls(job, session)
+        # The chain's: a session joined may have been cut off too.
+        chain(session).each { close_cut_calls(job, _1) }
         deliver_events(job, session) if chat?(job)
         last = @db.last_record(session)
         break unless last && %w[user tool].include?(last["role"])
-        answer = step(job, session, last) || answer
+        answer = step(job, session) || answer
       end
       answer
     end
@@ -185,10 +176,15 @@ module Mio
     # What a chat sends: its chain's records from the window start, and the
     # notes on what is outside it (without them the model rarely realizes
     # it can read the past). Returns [messages, the id of the first record
-    # sent (the history tools read before it)].
+    # sent (the history tools read before it), the id of the last record
+    # sent].
     def conversation(job, session)
-      return [@db.session_records([session]).map { self.class.llm_message(_1) }, nil] unless chat?(job)
-      records = window(session, self.class.ordered(@db.session_records(chain(session))))
+      unless chat?(job)
+        records = @db.session_records([session])
+        return [records.map { self.class.llm_message(_1) }, nil, records.last&.dig("id")]
+      end
+      all = @db.session_records(chain(session))
+      records = window(session, self.class.ordered(all))
       first = records.map { _1["id"] }.min || (@db.last_record(session)&.dig("id").to_i + 1)
       messages = records.map { self.class.llm_message(_1) }
       notes = [previous_session_note(session), older_note(first)].compact
@@ -199,7 +195,7 @@ module Mio
           messages.unshift({ "role" => "user", "content" => notes.join("\n") })
         end
       end
-      [messages, first]
+      [messages, first, all.last&.dig("id")]
     end
 
     # The records to send, from the session's window start: units that each
@@ -256,8 +252,10 @@ module Mio
         pending.delete(r["tool_call_id"]) if r["role"] == "tool"
       end
       pending.each do |id, name|
-        @logger&.warn("job #{job["id"]}: #{name} was cut off; recorded as such")
-        add(job, session, role: "tool", origin: "system", content: CUT_CALL, tool_call_id: id, name: name)
+        @logger&.warn("job #{job["id"]}: #{name} was cut off in session #{session}; recorded as such")
+        rec = @db.add_record(session_id: session, job_id: job["id"], role: "tool", origin: "system", content: CUT_CALL,
+                             tool_call_id: id, name: name)
+        @on_record.call(rec) if chat?(job)
       end
     end
 
@@ -273,15 +271,15 @@ module Mio
     end
 
     # One request and what follows from it: an answer (returned), or tool
-    # calls and their results (nil). A family message that came meanwhile
-    # throws the answer away.
-    def step(job, session, last)
+    # calls and their results (nil). A family message that came after the
+    # last record sent throws the answer away.
+    def step(job, session)
       status("Thinking")
-      messages, first = conversation(job, session)
+      messages, first, last_id = conversation(job, session)
       final = tool_steps(session) >= @config.max_tool_steps
       tools = final ? nil : @tools.definitions(mindset(job), tainted: tainted?(job, session))
       res = infer(job, messages: [{ "role" => "system", "content" => system_prompt(mindset(job)) }, *messages], tools: tools, think: true)
-      if chat?(job) && @db.family_record_after?(session, last["id"])
+      if chat?(job) && @db.family_record_after?(session, last_id.to_i)
         @logger&.info("job #{job["id"]}: a family message came while inferring; asking again with it")
         return nil
       end
@@ -307,10 +305,11 @@ module Mio
     def call_tool(job, session, call, first)
       fn = call["function"]
       status(Tools::STATUS.fetch(fn["name"], "Using a tool"))
-      family = latest_family(session)
+      input = latest_input(session)
+      family = input if input && input["role"] == "user" && input["origin"] == "family"
       context = { before: first, speaker: family&.dig("speaker_name"), mindset: mindset(job), job_id: job["id"],
                   message_id: family ? family["id"] : 0, origin: chat?(job) ? "chat" : "report", session: session,
-                  tainted: tainted?(job, session) }
+                  tainted: tainted?(job, session), input_at: input&.dig("created_at") }
       result = Inferences.with(job_id: job["id"]) { @tools.call(fn["name"], fn["arguments"], context) }
       @logger&.info("tool #{fn["name"]} #{fn["arguments"].inspect} -> #{result.length} chars")
       add(job, session, role: "tool", origin: "model", content: result, tool_call_id: call["id"], name: fn["name"])
@@ -321,10 +320,16 @@ module Mio
     # what came from outside). Only then may a tool act on the family's
     # word (Tools.from_family?).
     def latest_family(session)
-      input = @db.session_records([session]).reverse.find do |r|
+      input = latest_input(session)
+      input if input && input["role"] == "user" && input["origin"] == "family"
+    end
+
+    # The session's latest input: a user record (a family message, a job's
+    # input) or events fetched.
+    def latest_input(session)
+      @db.session_records([session]).reverse.find do |r|
         (r["role"] == "user") || (r["role"] == "tool" && r["name"] == "fetch_events" && r["content"] != "[]")
       end
-      input if input && input["role"] == "user" && input["origin"] == "family"
     end
 
     # Rounds of tool calls since the session's latest input.

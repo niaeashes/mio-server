@@ -101,14 +101,91 @@ class SessionsTest < Minitest::Test
                    "through" => @db.last_record(job["session"])["id"] }, statuses.last["chat"])
   end
 
-  # Input that comes after the chat last looked is not lost.
-  def test_input_that_came_while_resting_queues_the_chat_again
+  # A message that came while a run failed is new input: tried once more.
+  # The one it failed on is not (it would fail on and on).
+  def test_a_failed_run_retries_only_for_what_came_during_it
     say(@chats, "Hi")
-    w = worker(answer("Hello"))
+    @llm = nil
+    w = worker
+    @llm.define_singleton_method(:chat) { |**| say_later.call; raise "timeout" }
+    late = -> { say(@chats, "Hello?") }
+    @llm.define_singleton_method(:say_later) { late }
     job = @db.claim_job(outside: false)
-    @chats.define_singleton_method(:pending?) { |_| true } # as if input came just as it rested
     w.send(:run, job)
     assert_equal "queued", @db.job(job["id"])["status"]
+    @llm.define_singleton_method(:chat) { |**| raise "timeout" }
+    w.send(:run, @db.claim_job(outside: false))
+    assert_equal "failed", @db.job(job["id"])["status"] # nothing new came: it stays failed
+  end
+
+  # Resting is one step: input that is there is never left waiting.
+  def test_a_chat_with_input_left_does_not_rest
+    say(@chats, "Hi")
+    job = @db.claim_job(outside: false)
+    assert_equal "queued", @db.rest_chat(job["id"], job["session"]) # its session ends with a message
+    job = @db.claim_job(outside: false)
+    mio_said(@db, @db.last_record(job["session"]), "Hello")
+    @db.add_event("task_finished", { "task" => 1 })
+    assert_equal "queued", @db.rest_chat(job["id"], job["session"]) # an event waits
+    job = @db.claim_job(outside: false)
+    @db.take_events(job["session"])
+    assert_equal "waiting", @db.rest_chat(job["id"], job["session"])
+    assert_nil @db.rest_chat(job["id"], job["session"]) # not running
+  end
+
+  # Input that nobody would answer: after a crash between writing it and
+  # waking the chat, and events left when a chat ended.
+  def test_nudge_gets_stranded_input_answered
+    say(@chats, "Hi")
+    job = @db.claim_job(outside: false)
+    @db.rest_job(job["id"]) # as if it rested before the message was written
+    assert_equal "waiting", @db.job(job["id"])["status"]
+    assert @chats.nudge
+    assert_equal "queued", @db.job(job["id"])["status"]
+    refute @chats.nudge # nothing more to do
+
+    @db.claim_job(outside: false)
+    mio_said(@db, @db.last_record(job["session"]), "Hello")
+    @db.rest_job(job["id"])
+    hours_pass(2)
+    @db.add_event("task_finished", { "task" => 1 }) # no chat alive to take it
+    assert @chats.nudge
+    refute_equal job["id"], @chats.current["id"]
+    assert_equal "queued", @chats.current["status"]
+  end
+
+  # A session joined that was cut off in a tool call is closed too, or every
+  # request would carry a call with no result.
+  def test_a_call_cut_off_in_the_session_joined_is_closed
+    first = say(@chats, "Look something up")
+    @db.add_record(session_id: first["session_id"], role: "assistant", origin: "model", content: "",
+                   tool_calls: [{ "id" => "c1", "function" => { "name" => "status", "arguments" => {} } }])
+    @db.finish_job(@chats.current["id"], status: "failed")
+    hours_pass(3)
+    say(@chats, "About earlier")
+    llm = run_next(tool_call("join_previous_session", {}), answer("Right."))
+    sent = llm.requests.last[:messages]
+    call = sent.index { _1["tool_calls"]&.first&.dig("id") == "c1" }
+    assert_equal ["tool", "c1", Mio::Agent::CUT_CALL], sent[call + 1].values_at("role", "tool_call_id", "content")
+    assert_equal Mio::Agent::CUT_CALL, @db.last_record(first["session_id"])["content"] # recorded where it was cut
+  end
+
+  # The limit of tasks is per reply: a long-lived chat answers many.
+  def test_the_task_limit_is_per_input
+    task_desk = Object.new
+    db = @db
+    task_desk.define_singleton_method(:research) do |content, origin:, origin_job_id:, **|
+      db.add_task(scope: "external", kind: "research", proposed: content, content: content, origin: origin, origin_job_id: origin_job_id)
+    end
+    @tools = Mio::Tools.new(db: @db, sessions: @sessions, task_desk: task_desk)
+    say(@chats, "Look up three things")
+    run_next(*Array.new(3) { tool_call("create_task", { "question" => "q" }) }, tool_call("create_task", { "question" => "q4" }), answer("Three."))
+    assert_equal 3, @db.tasks.size
+    assert_includes @db.records.select { _1["role"] == "tool" }.last["content"], "at most 3"
+    sleep 0.002 # the next input comes later
+    @chats.post_event("task_finished", { "task" => 1 })
+    run_next(tool_call("create_task", { "question" => "follow-up" }), answer("And one more."))
+    assert_equal 4, @db.tasks.size
   end
 
   def test_a_new_chat_sees_only_itself_and_hears_of_the_one_before

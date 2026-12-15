@@ -191,9 +191,13 @@ class CredentialsTest < Minitest::Test
     assert_equal "set", JSON.parse(body)["credential"]["status"]
     refute_includes body, KEY
     refute_includes call.("/api/credentials")[1], KEY
+    # The chat hears of it (it may have asked for it); never the value.
+    assert_equal [["credential_set", { "credential" => "tavily", "by" => "Emma" }]], @db.events.map { _1.values_at("kind", "body") }
     assert_equal 204, call.("/api/credentials/tavily", "DELETE")[0]
     assert_equal 404, call.("/api/credentials/tavily", "DELETE")[0]
     assert_equal "revoked", @store.list.first["status"]
+    assert_equal %w[credential_set credential_revoked], @db.events.map { _1["kind"] }
+    refute_includes JSON.generate(@db.events), KEY
     refute_includes io.string, KEY # the server never logs it
     refute_includes JSON.generate(@db.records), KEY
   end

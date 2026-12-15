@@ -157,12 +157,14 @@ module Mio
                                 sources: note["sources"], origin: "research")
         inspect = next_router.inspect_job(task.merge("document" => name), @documents)
         @db.research_done(job["id"], task_id, document: name, next_job: inspect)
-        @logger.info("research job #{job["id"]} done (#{name}, #{note["markdown"].length} chars)")
-        # Not in unchecked/ any more (moved by hand): nothing to check.
-        end_task(task_id, "done") unless inspect
       rescue StandardError => e
         @logger.error("research job #{job["id"]} failed: #{e.class}: #{e.message}\n#{e.backtrace&.first(5)&.join("\n")}")
         end_task(task_id, "failed", error: "#{e.class}: #{e.message}", job_id: job["id"])
+      else
+        # Handed to its check: what fails from here does not fail the task.
+        @logger.info("research job #{job["id"]} done (#{name}, #{note["markdown"].length} chars)")
+        # Not in unchecked/ any more (moved by hand): nothing to check.
+        end_task(task_id, "done") unless inspect
       end
       @on_report.call
       @on_status.call

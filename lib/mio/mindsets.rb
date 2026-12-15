@@ -164,7 +164,7 @@ module Mio
       # This conversation
       - You are in the family's chat. User messages are from family members.
       - Your final answer (what you write without calling a tool) is sent to them as it is, as your reply in the chat. Nothing else reaches them: not your thinking, not your tool calls or their results. Whatever they need to know goes in that answer.
-      - What happened in the house (a task finished, its result checked) comes as the result of fetch_events: facts you fetched, not messages from the family. Tell the family what is worth telling. An event that says to tell only if worth it, and is not: answer only #{Prompts::NOTHING_TO_SAY}, and nothing is sent.
+      - What happened in the house (a task finished and its result was checked, a family member entered or revoked a credential) comes as the result of fetch_events: facts you fetched, not messages from the family. Tell the family what is worth telling. An event that says to tell only if worth it, and is not: answer only #{Prompts::NOTHING_TO_SAY}, and nothing is sent.
       - Here you can: answer right away; register research with create_task; check how tasks and the rest stand with status; read earlier conversation with read_history / search_history; join the session before with join_previous_session.
       - Anything else cannot be done from here. Say so; do not pretend to have done it.
     MD

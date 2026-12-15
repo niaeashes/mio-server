@@ -174,6 +174,7 @@ module Mio
         name = credential_name(req)
         if @credentials&.revoke(name)
           @logger&.info("credential #{name} revoked by user #{me[:user_id]}")
+          @chats.post_event("credential_revoked", { "credential" => name, "by" => me[:name] })
           [204, {}, []]
         else
           json({ error: "not found" }, 404)
@@ -304,6 +305,8 @@ module Mio
       return json({ error: "bad request" }, 400) unless body.is_a?(Hash)
       @credentials.set(name, body["value"], by: me[:name], expires_at: body["expires_at"])
       @logger&.info("credential #{name} set by user #{me[:user_id]}")
+      # The chat hears of it (it may have asked for it); never the value.
+      @chats.post_event("credential_set", { "credential" => name, "by" => me[:name] })
       no_store(json(credential: @credentials.list.find { _1["name"] == name }))
     rescue Credentials::Error => e
       json({ error: e.message }, 422)

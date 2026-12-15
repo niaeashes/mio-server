@@ -42,7 +42,7 @@ module Mio
         type: "function",
         function: {
           name: "fetch_events",
-          description: "Fetches what has happened in the house since it was last fetched (a task finished and its result was checked, and the like), " \
+          description: "Fetches what has happened in the house since it was last fetched (a task finished and its result was checked, a credential was entered, and the like), " \
                        "as a JSON list; [] when nothing has. Events are also fetched for you when they happen.",
           parameters: { type: "object", properties: {} },
         },
@@ -235,6 +235,8 @@ module Mio
     # tools are refused (from_family?). context[:tainted]: untrusted
     # material came into the job (Mindsets). context[:session]: the session
     # the job runs in (join_previous_session, fetch_events).
+    # context[:input_at]: when the input being answered came (create_task's
+    # limit is per reply).
     def call(name, args, context = {})
       args = JSON.parse(args) if args.is_a?(String)
       args ||= {}
@@ -326,8 +328,9 @@ module Mio
       kind = args["kind"].to_s.strip
       kind = "research" if kind.empty?
       return "Error: kind must be research" unless Tasks::KINDS.key?(kind)
-      reply_to = context[:message_id].to_i.positive? ? context[:message_id] : nil
-      if context[:job_id] && @db.tasks_for_reply(context[:job_id], reply_to) >= MAX_TASKS_PER_JOB
+      # Per reply: since the input being answered came (a long-lived chat
+      # answers many).
+      if context[:job_id] && @db.tasks_since(context[:job_id], context[:input_at] || "") >= MAX_TASKS_PER_JOB
         return "Error: at most #{MAX_TASKS_PER_JOB} tasks can be created in one reply"
       end
       research_task(args, context)

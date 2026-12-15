@@ -418,6 +418,20 @@ class ResearchTest < Minitest::Test
     assert_equal "Sorry, I couldn't look it up", @db.records.last["content"]
   end
 
+  # Once handed to its check, what fails after does not fail the task (the
+  # check would tell otherwise later).
+  def test_a_task_handed_to_its_check_is_not_failed_by_what_follows
+    ask_research
+    log = Logger.new(File::NULL)
+    log.define_singleton_method(:info) { |m = nil| raise "log broke" if m.to_s.include?("done (") }
+    w = Mio::ResearchWorker.new(db: @db, research_factory: ->(m) { research(FakeLLM.new(answer("Got it")), mindset: m) }, documents: documents,
+                                logger: log, chats: @chats)
+    assert_raises(RuntimeError) { w.run(@db.claim_job(outside: true)) }
+    assert_equal "running", @db.task(1)["status"]
+    assert_empty told
+    assert_equal "verdict", @db.claim_job(outside: false)["answer_as"]
+  end
+
   # Inspects the task's document with this answer.
   def inspect_document(answer_text, t = tools)
     job = @db.claim_job(outside: false)

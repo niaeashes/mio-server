@@ -121,6 +121,23 @@ module Mio
         "through" => @db.last_record(job["session"])&.dig("id") }
     end
 
+    # Gets input nobody is going to answer answered: the chat alive is
+    # queued when it has input left, and events with no chat to take them
+    # get one. At startup (a crash may have come between writing input and
+    # waking the chat) and after a chat ended (Worker#rest).
+    def nudge
+      woken = @mutex.synchronize do
+        job = current
+        if job && pending?(job)
+          @db.wake_job(job["id"])
+        elsif !job && @db.pending_events?
+          @db.wake_job(open["id"]) || true
+        end
+      end
+      @on_input.call if woken
+      woken
+    end
+
     def publish(rec) = @hub&.publish("record", Records.json(rec))
 
     private

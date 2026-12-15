@@ -28,6 +28,7 @@ module Mio
 
     def start
       @db.requeue_running
+      @chats&.nudge
       @thread = Thread.new { loop { tick } }
       @thread.name = "mio-worker"
       publish_status
@@ -74,6 +75,7 @@ module Mio
       publish_status("Thinking")
       on_record = ->(r) { @chats&.publish(r) }
       agent = @agent_factory.call(->(text) { @current = text; publish_status }, on_record)
+      mark = chat && @db.last_record(job["session"])&.dig("id").to_i
       answer = agent.run(job)
       if job["answer_as"] == "verdict"
         @db.finish_job(job["id"], status: "done")
@@ -86,6 +88,12 @@ module Mio
     rescue StandardError => e
       @logger.error("job #{job["id"]} failed: #{e.class}: #{e.message}\n#{e.backtrace&.first(5)&.join("\n")}")
       @db.finish_job(job["id"], status: "failed", error: "#{e.class}: #{e.message}")
+      # A family message that came during the run, or an event, is new
+      # input it never saw: tried once more. The input it failed on is not
+      # (it would fail on and on while the model is down).
+      if chat && (@db.family_record_after?(job["session"], mark) || @db.pending_events?)
+        @db.wake_job(job["id"])
+      end
       # The check could not be made: the task ends without a result.
       end_task(task, "failed", "its result could not be checked") if job["answer_as"] == "verdict" && task
     ensure
@@ -93,17 +101,19 @@ module Mio
       publish_status
     end
 
-    # The chat has answered everything: it waits, unless input came after
-    # it last looked (then it is queued again), or another chat has taken
-    # over (then it ends).
+    # The chat has answered everything: it waits, or is queued again when
+    # input came after it last looked (one step: DB#rest_chat). One that
+    # another chat has taken over ends instead, and what it left is given
+    # to the chat alive (Chats#nudge).
     def rest(job)
-      @db.rest_job(job["id"])
-      if @chats && @chats.current&.dig("id") != job["id"]
+      latest = @db.latest_chat_job
+      if latest && latest["id"] != job["id"]
         @db.finish_job(job["id"], status: "done")
-      elsif @chats&.pending?(job)
-        @db.wake_job(job["id"])
+        @chats&.nudge
+        return @logger.info("job #{job["id"]} ends: chat #{latest["id"]} has taken over")
       end
-      @logger.info("job #{job["id"]} waits")
+      status = @db.rest_chat(job["id"], job["session"])
+      @logger.info("job #{job["id"]} #{status == "queued" ? "has input left" : "waits"}")
     end
 
     # Moves the task's document by the verdict (Prompts.verdict), and ends
