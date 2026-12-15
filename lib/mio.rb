@@ -112,8 +112,9 @@ module Mio
 
     # The services' own usage pages (llms.<name>.usage): links for the app.
     usage_links = config.llms.filter_map { { "llm" => _1.name, "url" => _1.usage } if _1.usage }
-    auth = Auth.new(db: db, origin: config.auth_origin)
+    auth = Auth.new(db: db, origin: config.auth_origin, client_tokens: Auth.client_tokens?)
     logger.info("sign-in: passkeys at #{auth.origin}")
+    logger.warn("sign-in: #{Auth::DEBUG_ENV}=1, so client tokens (bin/client) sign in without a passkey") if auth.client_tokens?
     App.new(db: db, hub: hub, worker: worker, persona: persona, documents: documents,
             sessions: sessions, usage_links: usage_links, auth: auth, logger: logger,
             mindsets: mindsets, credentials: credentials, toolsets: toolsets)
