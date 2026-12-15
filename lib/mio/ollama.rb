@@ -3,11 +3,9 @@ require "json"
 require "uri"
 
 module Mio
-  # Minimal client for Ollama's /api/chat (non-streaming).
-  # On the Ollama host, run Ollama with OLLAMA_HOST=<an address this server
-  # reaches>:11434, and OLLAMA_MAX_LOADED_MODELS=1 and
-  # OLLAMA_NUM_PARALLEL=1 so it does not swap; Agent's prompt layout relies on
-  # that single prompt cache.
+  # Minimal client for Ollama's /api/chat (non-streaming). The messages are
+  # the internal form (see OpenAICompatible), which /api/chat takes as is.
+  # num_ctx and keep_alive are sent with every call (llms.<name> in mio.yml).
   class Ollama
     class Error < StandardError; end
 

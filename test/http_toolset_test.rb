@@ -39,7 +39,7 @@ class HTTPToolsetTest < Minitest::Test
   RESULTS = JSON.generate(results: [{ title: " Weather\n today ", url: "https://w.example/", content: "Sunny   all day. #{"Clear " * 60}", score: 0.9 },
                                     "not an item"])
 
-  # The tavily practice defines the same tool that was built in (prompt cache).
+  # The tavily practice defines the same tool that was built in.
   def test_the_tavily_practice_gives_the_same_tool_as_before
     before = { type: "function", function: { name: "web_search", description: "Searches the Web and returns a list of titles, URLs and summaries.",
                                              parameters: { type: "object", properties: { query: { type: "string", description: "Search terms" } },

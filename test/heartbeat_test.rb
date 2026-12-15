@@ -28,7 +28,7 @@ class HeartbeatTest < Minitest::Test
 
   def at(hm) = Time.new(2026, 12, 12, *hm.split(":").map(&:to_i), 0, "+09:00")
 
-  def agent(ollama) = Mio::Agent.new(db: @db, ollama: ollama, tools: @tools, persona: persona, config: @cfg)
+  def agent(llm) = Mio::Agent.new(db: @db, llm: llm, tools: @tools, persona: persona, config: @cfg)
 
   # A heartbeat job as the heartbeat makes it, with the checklist as it is now.
   def enqueue_heartbeat = @db.enqueue(0, input: Mio::Prompts.heartbeat(Mio::Heartbeat.checklist(@path)), tell: "tell_if")
@@ -93,10 +93,10 @@ class HeartbeatTest < Minitest::Test
 
   def test_silent_heartbeat_says_nothing
     enqueue_heartbeat
-    ollama = FakeOllama.new(answer("NOTHING_TO_SAY"))
-    assert_nil agent(ollama).run(@db.claim_job)
-    assert_equal 1, ollama.requests.size
-    prompt = ollama.requests.first[:messages].last["content"]
+    llm = FakeLLM.new(answer("NOTHING_TO_SAY"))
+    assert_nil agent(llm).run(@db.claim_job)
+    assert_equal 1, llm.requests.size
+    prompt = llm.requests.first[:messages].last["content"]
     assert_includes prompt, "heartbeat"
     assert_includes prompt, "- Tell me if it rains"
     refute_includes prompt, "memo"
@@ -106,15 +106,15 @@ class HeartbeatTest < Minitest::Test
     u = @db.add_message(role: "user", content: "Going out tomorrow")
     @db.add_message(role: "assistant", content: "Have a good time", reply_to: u["id"])
     enqueue_heartbeat
-    ollama = FakeOllama.new(answer("Rain tomorrow, I'm afraid."))
-    worker = Mio::Worker.new(db: @db, agent_factory: ->(_) { agent(ollama) }, hub: Mio::Hub.new, persona: persona,
+    llm = FakeLLM.new(answer("Rain tomorrow, I'm afraid."))
+    worker = Mio::Worker.new(db: @db, agent_factory: ->(_) { agent(llm) }, hub: Mio::Hub.new, persona: persona,
                              logger: Logger.new(File::NULL))
     worker.send(:run, @db.claim_job)
 
     spoken = @db.messages.last
     assert_equal ["assistant", "chat", nil, "Rain tomorrow, I'm afraid."], spoken.values_at("role", "kind", "reply_to", "content")
     # The heartbeat saw the conversation, and its prompt was not stored.
-    assert_equal ["Going out tomorrow", "Have a good time"], ollama.requests.first[:messages][1..2].map { _1["content"].lines.last }
+    assert_equal ["Going out tomorrow", "Have a good time"], llm.requests.first[:messages][1..2].map { _1["content"].lines.last }
     assert_equal 3, @db.messages.size
 
     # The next conversation sees what was said, in order.
@@ -163,8 +163,8 @@ class HeartbeatTest < Minitest::Test
     tools = Mio::Tools.new(db: @db, heartbeat_items: Mio::Heartbeat::Items.new(@path))
     msg = @db.add_message(role: "user", content: "Let me know if it looks like rain", speaker: "a@b", speaker_name: "Emma")
     @db.enqueue(msg["id"])
-    ollama = FakeOllama.new(tool_call("edit_heartbeat", { "add" => "Report if rain looks likely" }), answer("Understood"))
-    Mio::Agent.new(db: @db, ollama: ollama, tools: tools, persona: persona, config: @cfg).run(@db.claim_job)
+    llm = FakeLLM.new(tool_call("edit_heartbeat", { "add" => "Report if rain looks likely" }), answer("Understood"))
+    Mio::Agent.new(db: @db, llm: llm, tools: tools, persona: persona, config: @cfg).run(@db.claim_job)
     assert_includes File.read(@path), "- Report if rain looks likely (requested by Emma)"
   end
 
@@ -195,7 +195,7 @@ class HeartbeatTest < Minitest::Test
 
   def test_failed_heartbeat_shows_nothing
     enqueue_heartbeat
-    worker = Mio::Worker.new(db: @db, agent_factory: ->(_) { agent(FakeOllama.new) }, hub: Mio::Hub.new, persona: persona,
+    worker = Mio::Worker.new(db: @db, agent_factory: ->(_) { agent(FakeLLM.new) }, hub: Mio::Hub.new, persona: persona,
                              logger: Logger.new(File::NULL))
     worker.send(:run, @db.claim_job)
     assert_empty @db.messages

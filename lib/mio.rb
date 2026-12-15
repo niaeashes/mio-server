@@ -63,12 +63,9 @@ module Mio
     llm = Inferences::Meter.new(self.llm(config.llm(config.agent_llm), logger: logger), db: db, name: config.agent_llm, logger: logger)
     logger.info("outside (research.llm): #{config.research_llm}")
     # The outside's endpoints, by name: research.llm, or the one a defined
-    # Mindset names. Sharing the inside's endpoint (one Ollama, one prompt
-    # cache): research waits while the inside has work, so the chat goes
-    # first. Used by the research thread only.
+    # Mindset names. Used by the research thread only.
     outside_llms = Hash.new do |h, name|
-      client = Inferences::Meter.new(self.llm(config.llm(name), logger: logger), db: db, name: name, logger: logger)
-      h[name] = name == config.agent_llm ? Research::Gated.new(client, open: -> { !db.busy? }) : client
+      h[name] = Inferences::Meter.new(self.llm(config.llm(name), logger: logger), db: db, name: name, logger: logger)
     end
     outside_llms[config.research_llm] # made now, so that it is logged at startup
 
@@ -97,7 +94,7 @@ module Mio
                       credentials: credentials, hub: hub, toolsets: toolsets)
 
     factory = lambda do |on_status|
-      Agent.new(db: db, ollama: llm, tools: tools, persona: persona, config: config, logger: logger, on_status: on_status,
+      Agent.new(db: db, llm: llm, tools: tools, persona: persona, config: config, logger: logger, on_status: on_status,
                 sessions: sessions)
     end
     # Hands out the inside's jobs to Mindsets: the tasks whose time has

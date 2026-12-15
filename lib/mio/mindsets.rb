@@ -88,8 +88,8 @@ module Mio
         sets.flat_map(&:tools)
       end
 
-      # The definitions to send: built-in ones in catalog order (the same
-      # bytes as before: prompt cache), then the toolsets' own.
+      # The definitions to send: built-in ones in catalog order, then the
+      # toolsets' own.
       def definitions(tainted: false)
         names = tool_names(tainted:)
         (Mindsets.catalog + toolsets.flat_map(&:definitions)).uniq { _1.dig(:function, :name) }

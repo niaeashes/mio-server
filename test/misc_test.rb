@@ -28,9 +28,9 @@ class MiscTest < Minitest::Test
 
   def test_no_persona_adds_nothing_to_the_system_prompt
     rules = format(Mio::Agent::RULES, chars: 80, max: 160)
-    none = Mio::Agent.new(db: nil, ollama: nil, tools: nil, persona: Mio::Persona.new(""), config: default_config).system_prompt
+    none = Mio::Agent.new(db: nil, llm: nil, tools: nil, persona: Mio::Persona.new(""), config: default_config).system_prompt
     assert_equal "#{Mio::Agent::SELF}\n\n#{rules}", none
-    some = Mio::Agent.new(db: nil, ollama: nil, tools: nil, persona: persona, config: default_config).system_prompt
+    some = Mio::Agent.new(db: nil, llm: nil, tools: nil, persona: persona, config: default_config).system_prompt
     assert_equal "#{Mio::Agent::SELF}\nYou are Testy.\n\n#{rules}", some
   end
 

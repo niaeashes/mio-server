@@ -17,14 +17,13 @@ module Mio
   # Prompts::NOTHING_TO_SAY. A job whose input is untrusted (jobs.tainted)
   # starts tainted (Mindsets).
   #
-  # Every request sends the identical system prompt, tool list and
-  # conversation first so that the backend's prompt cache keeps hitting;
-  # anything that changes per request (the time) goes at the end.
+  # Every request starts with the same system prompt, tool list and
+  # conversation; what changes per request (the time) goes at the end.
   # The state is checkpointed after every step so a crashed job resumes.
   #
   # History: only a window of recent turns is sent, and the window start
-  # moves in jumps rather than one turn at a time, so the conversation prefix
-  # stays byte-identical (and cached) between jumps.
+  # moves in jumps rather than one turn at a time, so the conversation
+  # sent stays the same between jumps.
   class Agent
     # What the model is and how it works, stated as facts. It comes first in
     # the system prompt, before the persona, so the persona's "I'll go look
@@ -78,10 +77,10 @@ module Mio
     # sessions: a Sessions (the note on the session before; joining).
     # config: the Config from mio.yml (agent.*); required, so that it is not
     # left to defaults by mistake.
-    def initialize(db:, ollama:, tools:, persona:, config:, logger: nil, on_status: ->(_) {}, sessions: nil)
+    def initialize(db:, llm:, tools:, persona:, config:, logger: nil, on_status: ->(_) {}, sessions: nil)
       @db = db
       @sessions = sessions
-      @ollama = ollama
+      @llm = llm
       @tools = tools
       @persona = persona
       @config = config
@@ -89,7 +88,7 @@ module Mio
       @on_status = on_status
     end
 
-    # The system prompt: identical bytes for every request.
+    # The system prompt: the same for every request.
     def system_prompt
       @system_prompt ||= [SELF, @persona.body].reject(&:empty?).join("\n") +
                          "\n\n#{format(RULES, chars: @config.reply_target_chars, max: @config.reply_target_chars * 2)}"
@@ -117,8 +116,8 @@ module Mio
 
     # One stored message as the model sees it. A reply whose job changed
     # something comes with what it did: the calls, their results, then the
-    # reply, as it actually happened. Built from stored values only, so the
-    # bytes are the same every time (prompt cache).
+    # reply, as it actually happened. Built from stored values only, so it
+    # is the same every time.
     def llm_messages(m)
       return [{ "role" => "user", "content" => user_content(m) }] if m["role"] == "user"
       actions = self.class.parse_actions(m["actions"])
@@ -294,7 +293,7 @@ module Mio
     def base_messages = [{ "role" => "system", "content" => system_prompt }]
 
     # Every call to the model is recorded with the job and its stage (Inferences).
-    def infer(job, stage, **kw) = Inferences.with(job_id: job["id"], stage: stage) { @ollama.chat(**kw) }
+    def infer(job, stage, **kw) = Inferences.with(job_id: job["id"], stage: stage) { @llm.chat(**kw) }
 
     def tool_phase(job, state)
       while state["phase"] == "tools"
@@ -318,7 +317,7 @@ module Mio
             joined = joined_session(job, session) if fn["name"] == "join_previous_session"
             @logger&.info("tool #{fn["name"]} #{fn["arguments"].inspect} -> #{result.length} chars")
             record_action(job, state, call, fn, result) if ACTION_TOOLS.include?(Tools::OLD_NAMES.fetch(fn["name"], fn["name"]))
-            # tool_call_id is what OpenAI-compatible APIs pair results by; Ollama uses tool_name.
+            # A tool result carries both the call's id and the tool's name; each client sends what its API pairs by.
             state["messages"] << { "role" => "tool", "tool_name" => fn["name"], "tool_call_id" => call["id"], "content" => result }.compact
             rejoined(job, state, joined) if joined
           end

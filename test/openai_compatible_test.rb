@@ -43,7 +43,7 @@ class OpenAICompatibleTest < Minitest::Test
       oa_answer("<think>Sounds sunny</think>It will be sunny tomorrow."),
       reasoning_effort: "medium", rewrite_reasoning_effort: "low",
     )
-    agent = Mio::Agent.new(db: db, ollama: llm, tools: tools, persona: persona, config: default_config)
+    agent = Mio::Agent.new(db: db, llm: llm, tools: tools, persona: persona, config: default_config)
     # Thinking is stripped from the answer.
     assert_equal "It will be sunny tomorrow.", agent.run(db.claim_job)
     assert_includes llm.bodies[1]["messages"].last["content"], old["content"]
@@ -56,7 +56,7 @@ class OpenAICompatibleTest < Minitest::Test
     assert_equal "call_a", sent[-1]["tool_call_id"]
     assert_equal "tool", sent[-1]["role"]
     refute sent[-1].key?("tool_name")
-    # Prompt cache: every request starts with the same system prompt and tools.
+    # Every request starts with the same system prompt and tools.
     assert_equal 1, llm.bodies.map { [_1["messages"].first, _1["tools"]] }.uniq.size
   end
 

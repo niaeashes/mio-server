@@ -31,8 +31,8 @@ class ScheduledTasksTest < Minitest::Test
 
   def todo(args, context = {}) = @tools.call("create_task", { "kind" => "todo" }.merge(args), context)
 
-  def run_job(ollama, job = @db.claim_job)
-    agent = Mio::Agent.new(db: @db, ollama: ollama, tools: @tools, persona: persona, config: @cfg)
+  def run_job(llm, job = @db.claim_job)
+    agent = Mio::Agent.new(db: @db, llm: llm, tools: @tools, persona: persona, config: @cfg)
     Mio::Worker.new(db: @db, agent_factory: ->(_) { agent }, hub: Mio::Hub.new, persona: persona, logger: Logger.new(File::NULL))
                .send(:run, job)
   end
@@ -160,10 +160,10 @@ class ScheduledTasksTest < Minitest::Test
   def test_task_job_always_speaks_and_ends_a_one_off_task
     add("2026-12-12T10:30")
     heartbeat.dispatch(at("2026-12-12 10:30"))
-    ollama = FakeOllama.new(tool_call("read_history", {}), answer("Sunny today!"))
-    run_job(ollama)
+    llm = FakeLLM.new(tool_call("read_history", {}), answer("Sunny today!"))
+    run_job(llm)
 
-    prompt = ollama.requests.first[:messages].last["content"]
+    prompt = llm.requests.first[:messages].last["content"]
     assert_includes prompt, "This is a reminder"
     assert_includes prompt, "It is now the time (2026-12-12(Sat) 10:30) that Emma asked for"
     assert_includes prompt, "# To do\nLook up the weather and report it"
@@ -179,7 +179,7 @@ class ScheduledTasksTest < Minitest::Test
   def test_a_repeating_task_stays_scheduled_through_its_runs
     add("2026-12-12T10:30", repeat: "daily")
     heartbeat.dispatch(at("2026-12-12 10:30"))
-    run_job(FakeOllama.new(answer("x")))
+    run_job(FakeLLM.new(answer("x")))
     assert_equal ["scheduled", nil], task.values_at("status", "finished_at")
   end
 
@@ -193,15 +193,15 @@ class ScheduledTasksTest < Minitest::Test
   def test_late_task_prompt
     add("2026-12-12T10:30")
     heartbeat.dispatch(at("2026-12-13 12:00"))
-    ollama = FakeOllama.new(answer("Sorry I'm late"))
-    Mio::Agent.new(db: @db, ollama: ollama, tools: @tools, persona: persona, config: @cfg).run(@db.claim_job)
-    assert_includes ollama.requests.first[:messages].last["content"], "it is now 1d 1h 30m past the scheduled time"
+    llm = FakeLLM.new(answer("Sorry I'm late"))
+    Mio::Agent.new(db: @db, llm: llm, tools: @tools, persona: persona, config: @cfg).run(@db.claim_job)
+    assert_includes llm.requests.first[:messages].last["content"], "it is now 1d 1h 30m past the scheduled time"
   end
 
   def test_failed_task_still_shows_what_it_was
     add("2026-12-12T10:30")
     heartbeat.dispatch(at("2026-12-12 10:30"))
-    run_job(FakeOllama.new)
+    run_job(FakeLLM.new)
     assert_equal ["error", nil, "Sorry! (reminder: Look up the weather and report it)"], @db.messages.last.values_at("kind", "reply_to", "content")
     assert_equal "failed", task["status"]
     assert task["error"]
@@ -210,9 +210,9 @@ class ScheduledTasksTest < Minitest::Test
   def test_model_registers_a_todo_task
     msg = @db.add_message(role: "user", content: "Tell me the weather at 7 tomorrow", speaker: "a@b", speaker_name: "Emma")
     @db.enqueue(msg["id"])
-    ollama = FakeOllama.new(tool_call("create_task", { "kind" => "todo", "at" => "2099-01-01T07:00:00+09:00", "text" => "Look up the weather and report it" }),
+    llm = FakeLLM.new(tool_call("create_task", { "kind" => "todo", "at" => "2099-01-01T07:00:00+09:00", "text" => "Look up the weather and report it" }),
                             answer("Got it memorized"))
-    Mio::Agent.new(db: @db, ollama: ollama, tools: @tools, persona: persona, config: @cfg).run(@db.claim_job)
+    Mio::Agent.new(db: @db, llm: llm, tools: @tools, persona: persona, config: @cfg).run(@db.claim_job)
     assert_equal [["Look up the weather and report it", "Emma", 1]],
                  @desk.scheduled.map { [Mio::Tasks.question(_1), _1["requested_by"], _1["origin_job_id"]] }
   end
@@ -243,11 +243,11 @@ class ScheduledTasksTest < Minitest::Test
     assert_equal ["assistant", nil, { "task_id" => 3, "due_at" => "2026-12-01T07:00:00+09:00", "late_minutes" => 3 }],
                  job.values_at("mindset", "input", "payload")
     assert_equal ["queued", "Umbrella", "Ken"], db.task(3).values_at("status", "content", "requested_by").then { [_1, _2["text"], _3] }
-    ollama = FakeOllama.new(answer("Take an umbrella!"))
-    agent = Mio::Agent.new(db: db, ollama: ollama, tools: Mio::Tools.new(db: db), persona: persona, config: @cfg)
+    llm = FakeLLM.new(answer("Take an umbrella!"))
+    agent = Mio::Agent.new(db: db, llm: llm, tools: Mio::Tools.new(db: db), persona: persona, config: @cfg)
     Mio::Worker.new(db: db, agent_factory: ->(_) { agent }, hub: Mio::Hub.new, persona: persona, logger: Logger.new(File::NULL)).send(:run, job)
     assert_nil db.job(job["id"])["error"]
-    assert_includes ollama.requests.first[:messages].last["content"], "# To do\nUmbrella"
+    assert_includes llm.requests.first[:messages].last["content"], "# To do\nUmbrella"
     assert_equal ["Take an umbrella!", "done"], [db.messages.last["content"], db.task(3)["status"]]
     # Once only; the old table is kept out of the way.
     db = Mio::DB.new(path)

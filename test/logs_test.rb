@@ -49,12 +49,12 @@ class LogsTest < Minitest::Test
   # research tool use is logged in the research session.
   def test_each_llm_run_logs_in_its_own_session
     dir = Dir.mktmpdir
-    cleanser = Mio::Privacy::Cleanser.new(rules: Mio::Privacy::Rules.new, llm: FakeOllama.new(answer('{"verdict":"ok"}')))
+    cleanser = Mio::Privacy::Cleanser.new(rules: Mio::Privacy::Rules.new, llm: FakeLLM.new(answer('{"verdict":"ok"}')))
     documents = Mio::Documents.new(dir)
     tools = Mio::Tools.new(db: @db, task_desk: Mio::TaskDesk.new(db: @db, cleanser: cleanser, logger: @log))
     msg = @db.add_message(role: "user", content: "Look up tomorrow's weather")
     @db.enqueue(msg["id"])
-    agent = Mio::Agent.new(db: @db, ollama: FakeOllama.new(tool_call("create_task", { "question" => "Tomorrow's weather in Tokyo" }), answer("a"), answer("b")),
+    agent = Mio::Agent.new(db: @db, llm: FakeLLM.new(tool_call("create_task", { "question" => "Tomorrow's weather in Tokyo" }), answer("a"), answer("b")),
                            tools: tools, persona: persona, config: default_config, logger: @log)
     chat = @db.claim_job(outside: false)
     assert_nil chat["session"] # set when it starts
@@ -64,7 +64,7 @@ class LogsTest < Minitest::Test
 
     research = @db.claim_job(outside: true)
     search = FakeSearch.new([{ title: "Weather", url: "https://ex.com/w", content: "Sunny" }])
-    outside = FakeOllama.new(tool_call("web_search", { "query" => "Tokyo weather" }), answer("Sunny"))
+    outside = FakeLLM.new(tool_call("web_search", { "query" => "Tokyo weather" }), answer("Sunny"))
     Mio::ResearchWorker.new(db: @db, documents: documents, logger: @log,
                             research_factory: ->(_) { Mio::Research.new(llm: outside, http: { "tavily" => search }, fetcher: nil, max_tool_steps: 2, report_chars: 600, logger: @log) })
                        .run(research)
@@ -72,7 +72,7 @@ class LogsTest < Minitest::Test
     assert_equal ["research", chat_session], @db.session(research_session).values_at("kind", "parent_id")
 
     report = @db.claim_job(outside: false) # its document is inspected
-    Mio::Worker.new(db: @db, agent_factory: ->(_) { Mio::Agent.new(db: @db, ollama: FakeOllama.new(answer("CHECKED")), tools: tools, persona: persona, config: default_config, logger: @log) },
+    Mio::Worker.new(db: @db, agent_factory: ->(_) { Mio::Agent.new(db: @db, llm: FakeLLM.new(answer("CHECKED")), tools: tools, persona: persona, config: default_config, logger: @log) },
                     hub: Mio::Hub.new, persona: persona, logger: @log, documents: documents).send(:run, report)
     report_session = @db.job(report["id"])["session"]
     assert_equal ["verdict", chat_session], @db.session(report_session).values_at("kind", "parent_id")
@@ -85,7 +85,7 @@ class LogsTest < Minitest::Test
     assert(@db.logs(session: report_session).any? { _1["text"] == "verdict: CHECKED" })
     # The document is born; telling the family is a session of its own too.
     told = @db.claim_job(outside: false)
-    Mio::Worker.new(db: @db, agent_factory: ->(_) { Mio::Agent.new(db: @db, ollama: FakeOllama.new(answer("Sunny!")), tools: tools, persona: persona, config: default_config, logger: @log) },
+    Mio::Worker.new(db: @db, agent_factory: ->(_) { Mio::Agent.new(db: @db, llm: FakeLLM.new(answer("Sunny!")), tools: tools, persona: persona, config: default_config, logger: @log) },
                     hub: Mio::Hub.new, persona: persona, logger: @log, documents: documents).send(:run, told)
     told_session = @db.job(told["id"])["session"]
     assert_equal ["reply", chat_session], @db.session(told_session).values_at("kind", "parent_id")
@@ -97,7 +97,7 @@ class LogsTest < Minitest::Test
   def test_the_conversation_is_logged_message_and_reply
     msg = @db.add_message(role: "user", content: "Morning", speaker: "a@b", speaker_name: "Emma")
     @db.enqueue(msg["id"])
-    agent = Mio::Agent.new(db: @db, ollama: FakeOllama.new(answer("Morning!")), tools: Mio::Tools.new(db: @db),
+    agent = Mio::Agent.new(db: @db, llm: FakeLLM.new(answer("Morning!")), tools: Mio::Tools.new(db: @db),
                            persona: persona, config: default_config, logger: @log)
     worker = Mio::Worker.new(db: @db, agent_factory: ->(_) { agent }, hub: Mio::Hub.new, persona: persona, logger: @log)
     chat = @db.claim_job
@@ -109,7 +109,7 @@ class LogsTest < Minitest::Test
     # A heartbeat with nothing to say: its input is not logged, its silence is.
     @db.enqueue(0, input: Mio::Prompts.heartbeat("- Check the schedule"), tell: "tell_if")
     hb = @db.claim_job
-    quiet = Mio::Agent.new(db: @db, ollama: FakeOllama.new(answer("NOTHING_TO_SAY")), tools: Mio::Tools.new(db: @db),
+    quiet = Mio::Agent.new(db: @db, llm: FakeLLM.new(answer("NOTHING_TO_SAY")), tools: Mio::Tools.new(db: @db),
                            persona: persona, config: default_config, logger: @log)
     Mio::Worker.new(db: @db, agent_factory: ->(_) { quiet }, hub: Mio::Hub.new, persona: persona, logger: @log).send(:run, hb)
     texts = @db.logs(session: @db.job(hb["id"])["session"]).map { _1["text"] }
