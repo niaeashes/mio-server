@@ -9,6 +9,8 @@ module Mio
   # sign-in page is under /auth/.
   # GET /api/version needs no sign-in: the app asks it first, so it can say
   # which side to update before anything else (it tells only these numbers).
+  # GET /health needs no sign-in either: a monitor or a reverse proxy asks
+  # it to see that the server is up (it tells nothing else).
   class App
     # The API level, for apps released separately from the server.
     # API_VERSION goes up by one when the API gains something an app may
@@ -69,6 +71,7 @@ module Mio
       return auth_route(req) if req.path_info.start_with?("/auth/")
       return exchange_token(req) if [req.request_method, req.path_info] == ["POST", "/api/auth/token"]
       return no_store(json(api: API_VERSION, min_app_api: MIN_APP_API)) if [req.request_method, req.path_info] == ["GET", "/api/version"]
+      return no_store(json(status: "ok")) if [req.request_method, req.path_info] == ["GET", "/health"]
 
       me = me(env)
       return json({ error: "unauthorized", sign_in: "/auth/login" }, 401) if me.nil? && req.path_info.start_with?("/api/")
