@@ -17,10 +17,14 @@ module Mio
     # rely on; fields, events and paths stay as they are once released, so
     # older apps keep working. MIN_APP_API goes up only when that cannot be
     # kept: apps below it are told to update.
-    API_VERSION = 1
-    MIN_APP_API = 1
+    # 2: the chat is the record (GET /api/records, SSE record); messages and
+    # their kinds are gone.
+    API_VERSION = 2
+    MIN_APP_API = 2
 
     MAX_MESSAGE_CHARS = 4000
+    RECORDS = 100
+    MAX_RECORDS = 500
 
     TASKS = 100
     JOBS = 30
@@ -44,14 +48,17 @@ module Mio
       "referrer-policy" => "no-referrer",
     }.freeze
 
-    # sessions: a Sessions (for /api/logs). clock: now, for the usage's month.
+    # sessions: a Sessions (for /api/logs). chats: the family's chat (Chats),
+    # where a family message goes. clock: now, for the usage's month.
     # usage_links: [{"llm", "url"}], each endpoint's own usage page
     # (llms.<name>.usage, checked to be http(s) by Config).
     # auth: an Auth (required). mindsets: a Mindsets::Store. credentials: a
     # Credentials::Store. toolsets: an HTTPToolset::Store.
-    def initialize(db:, hub:, worker:, persona:, auth:, documents: nil, sessions: nil,
+    def initialize(db:, hub:, worker:, persona:, auth:, chats: nil, documents: nil, sessions: nil,
                    clock: -> { Time.now }, usage_links: [], logger: nil, mindsets: nil, credentials: nil, toolsets: nil)
       @db = db
+      @sessions = sessions || Sessions.new(db: db)
+      @chats = chats || Chats.new(db: db, sessions: @sessions, hub: hub, on_input: -> { worker&.wake })
       @toolsets = toolsets
       @mindsets = mindsets
       @credentials = credentials
@@ -59,7 +66,6 @@ module Mio
       @usage_links = usage_links
       @auth = auth
       @logger = logger
-      @sessions = sessions || Sessions.new(db: db)
       @hub = hub
       @worker = worker
       @persona = persona
@@ -98,7 +104,13 @@ module Mio
         invite = @auth.invite(created_by: me[:user_id])
         @logger&.info("invite made by user #{me[:user_id]}, until #{invite["expires_at"]}")
         no_store(json(invite, 201))
-      in ["GET", "/api/messages"] then json(messages: @db.messages(after: req.params["after"]&.to_i))
+      # The chat is the record: every family message, every answer, tool
+      # call and result (Records). The app draws it: a tool call as a card
+      # (create_task: research started; request_credential: a form, as for
+      # any credential GET /api/credentials says was asked for), an event
+      # (fetch_events) as what happened (a checked document: a link to it);
+      # silent answers are not shown.
+      in ["GET", "/api/records"] then json(records_json(req.params))
       in ["POST", "/api/messages"] then post_message(req, me)
       in ["GET", "/api/events"] then events
       in ["GET", "/api/tasks"] then tasks_json
@@ -153,7 +165,7 @@ module Mio
           json({ error: "not found" }, 404)
         end
       # Credentials: write only. A family member enters the value the chat
-      # asked for (a credential_request message is the form); nothing
+      # asked for (a request_credential call in the chat is the form); nothing
       # returns it.
       in ["GET", "/api/credentials"] then no_store(json(credentials: @credentials ? @credentials.list : []))
       in ["PUT", %r{\A/api/credentials/([a-z0-9-]+)\z}]
@@ -162,7 +174,6 @@ module Mio
         name = credential_name(req)
         if @credentials&.revoke(name)
           @logger&.info("credential #{name} revoked by user #{me[:user_id]}")
-          credential_note(name, "#{name} was revoked by #{me[:name]}.")
           [204, {}, []]
         else
           json({ error: "not found" }, 404)
@@ -195,11 +206,22 @@ module Mio
       json(tasks: @db.tasks(limit: TASKS).map { self.class.task_json(_1, titles) })
     end
 
+    # chat: how the chat stands (Chats#state); nil when none is alive.
     def status_json
       {
         jobs: @db.recent_jobs(limit: JOBS).map { _1.slice(*JOB_KEYS) },
-        usage: usage_json
+        usage: usage_json,
+        chat: @chats.state
       }
+    end
+
+    # Records in id order: the latest (limit=, up to MAX_RECORDS), or those
+    # after after=. Of the chat sessions; session= one session's (any kind).
+    def records_json(params)
+      int = ->(key) { params[key].to_s.match?(/\A\d+\z/) ? params[key].to_i : nil }
+      limit = (int.("limit") || RECORDS).clamp(1, MAX_RECORDS)
+      session = int.("session")
+      { records: @db.records(after: int.("after"), session: session, chat_only: session.nil?, limit: limit).map { Records.json(_1) } }
     end
 
     # What the models cost, from the inferences recorded: this month (local
@@ -282,16 +304,9 @@ module Mio
       return json({ error: "bad request" }, 400) unless body.is_a?(Hash)
       @credentials.set(name, body["value"], by: me[:name], expires_at: body["expires_at"])
       @logger&.info("credential #{name} set by user #{me[:user_id]}")
-      credential_note(name, "#{name} was set by #{me[:name]}.")
       no_store(json(credential: @credentials.list.find { _1["name"] == name }))
     rescue Credentials::Error => e
       json({ error: e.message }, 422)
-    end
-
-    # For the family in the chat (not history for the model).
-    def credential_note(name, text)
-      msg = @db.add_message(role: "assistant", kind: "credential_note", credential: name, content: text)
-      @hub&.publish("message", msg)
     end
 
     # Checked again as it is moved; 422 with why, when it does not pass.
@@ -327,15 +342,10 @@ module Mio
       return json({ error: "empty" }, 400) if content.empty?
       return json({ error: "too long" }, 413) if content.length > MAX_MESSAGE_CHARS
 
-      msg = @db.add_message(role: "user", content: content, speaker: me[:login], speaker_name: me[:name], user_id: me[:user_id])
-      @db.enqueue(msg["id"], mindset: Mindsets::CHAT.name)
-      # The instant, LLM-free acknowledgement.
-      ack = @db.add_message(role: "assistant", kind: "ack", content: @persona.ack, reply_to: msg["id"])
-      @hub.publish("message", msg)
-      @hub.publish("message", ack)
-      @worker.wake
+      # That it was received is the status (chat.state), not a message.
+      rec = @chats.post_message(content, speaker: me[:login], speaker_name: me[:name], user_id: me[:user_id])
       @worker.publish_status
-      json({ message: msg, ack: ack }, 201)
+      json({ record: Records.json(rec) }, 201)
     end
 
     def events

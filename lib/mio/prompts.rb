@@ -1,26 +1,13 @@
 require "time"
 
 module Mio
-  # The input of the inside's jobs that answer no family message, built by
-  # whoever makes the job (the Router, the workers) and kept
-  # on it (jobs.input): what the job took in is on record. A job answering a
-  # family message takes that message instead.
+  # What the inside is given besides the family's messages: the input of a
+  # job that is not the chat (jobs.input; its session's first record), and
+  # the events the chat hears of (Chats#post_event).
   module Prompts
-    # The answer of a job that may stay silent (tell_if), when there is
-    # nothing to tell.
+    # The chat's answer when it has nothing to tell (an event told only if
+    # worth it): kept in the record, not shown (Records.silent?).
     NOTHING_TO_SAY = "NOTHING_TO_SAY"
-    MAY_STAY_SILENT = "- If there is nothing worth telling the user now, answer only #{NOTHING_TO_SAY}. When in doubt, #{NOTHING_TO_SAY}.\n"
-    MUST_TELL = "- Do not finish silently; always tell them.\n"
-
-    REPORT = <<~MD
-      (This is a research report, not a message from the user.)
-      The research "%<question>s", asked for at %<when>s on behalf of %<who>s, has a result. Based on the conversation so far and the result below, tell the user.
-    MD
-    REPORT_NOTE = "- The user can read the details and sources as a \"document\", so pass on only the key points. No need to write URLs.\n"
-    REPORT_GONE = "(This is a research report, not a message from the user.)\n" \
-                  "The research \"%<question>s\", asked for at %<when>s on behalf of %<who>s, has finished, but its result (the document) is no longer there. Tell the user so.\n"
-    REPORT_FAILED = "(This is a research report, not a message from the user.)\n" \
-                    "The research \"%<question>s\", asked for at %<when>s on behalf of %<who>s, could not be done properly. Tell the user so.\n"
 
     CHECKED = "CHECKED"
     QUARANTINE = "QUARANTINE"
@@ -47,17 +34,25 @@ module Mio
       words.include?(CHECKED) && !words.include?(QUARANTINE) ? "checked" : "quarantine"
     end
 
-    # A task's result, to tell the family: the conclusion of its document,
-    # which passed the check (only that, not the whole document); or that
-    # it failed, or that its document is gone.
-    def self.result(task, documents)
-      vars = { when: Agent.stamp(task["created_at"]), question: Tasks.question(task), who: who(task) }
-      return format(REPORT_FAILED, **vars) unless task["status"] == "done"
-      rule = tell_if?(task) ? MAY_STAY_SILENT : MUST_TELL
-      doc = documents.read("checked", task["document"]) if task["document"] && documents&.locate(task["document"]) == "checked"
-      result = doc && Documents.conclusion_of(doc["body"])
-      return "#{format(REPORT_GONE, **vars)}#{rule}" if result.to_s.empty?
-      "#{format(REPORT, **vars)}#{REPORT_NOTE}#{rule}\n# Result\n#{result}"
+    # The event for a task that ended: [kind, body]. Done: the conclusion of
+    # its document, which passed the check (only that, not the whole
+    # document; the family can open the document). Unchecked results are
+    # never told of: they do not exist yet. Failed: why, in a few words.
+    def self.task_event(task, documents)
+      body = { "task" => task["id"], "question" => Tasks.question(task), "requested_at" => Agent.stamp(task["created_at"]),
+               "requested_by" => who(task), "status" => task["status"] }
+      body["tell"] = "only if worth telling" if tell_if?(task)
+      if task["status"] == "done"
+        doc = documents.read("checked", task["document"]) if task["document"] && documents&.locate(task["document"]) == "checked"
+        if doc
+          body.merge!("document" => task["document"], "title" => doc["title"], "conclusion" => Documents.conclusion_of(doc["body"]))
+        else
+          body["note"] = "its result (the document) is no longer there"
+        end
+      else
+        body["error"] = task["error"].to_s.empty? ? "it could not be done" : task["error"]
+      end
+      ["task_finished", body]
     end
 
     # Whether the family is told only when there is something to tell.

@@ -5,54 +5,73 @@ class AgentTest < Minitest::Test
 
   def setup
     @db = Mio::DB.new(":memory:")
-    @tools = Mio::Tools.new(db: @db)
+    @sessions = Mio::Sessions.new(db: @db)
+    @chats = chats_for(@db, sessions: @sessions)
+    @tools = Mio::Tools.new(db: @db, sessions: @sessions)
     @statuses = []
+    @published = []
   end
 
-  def agent(llm, config: default_config) = Mio::Agent.new(db: @db, llm: llm, tools: @tools, persona: persona, config: config, on_status: ->(s) { @statuses << s })
-
-  # One user message and the reply to it.
-  def turn(text, reply, speaker_name: "Emma")
-    u = @db.add_message(role: "user", content: text, speaker: "user:1", speaker_name: speaker_name)
-    @db.add_message(role: "assistant", content: reply, reply_to: u["id"])
-    u
+  def agent(llm, config: default_config, tools: @tools)
+    Mio::Agent.new(db: @db, llm: llm, tools: tools, persona: persona, config: config, sessions: @sessions,
+                   on_status: ->(s) { @statuses << s }, on_record: ->(r) { @published << r })
   end
 
-  def enqueue(text)
-    msg = @db.add_message(role: "user", content: text, speaker: "user:1")
-    @db.enqueue(msg["id"], mindset: "chat")
-    msg
+  # The chat job, claimed as the worker does.
+  def claim = @db.claim_job(outside: false)
+
+  def session = @chats.current["session"]
+
+  # Stands in for the model, calling `hook` before answering request n (0-based).
+  class HookedLLM < TestHelpers::FakeLLM
+    def initialize(*responses, hooks: {})
+      super(*responses)
+      @hooks = hooks
+    end
+
+    def chat(**kw)
+      @hooks[requests.size]&.call
+      super
+    end
   end
 
-  # One session: tools until the model answers; that answer is the reply.
-  def test_tools_then_the_answer_is_the_reply
-    turn("The dog's name is Pochi", "Cute")
-    msg = enqueue("What was the dog's name we talked about?")
-    @db.set_meta("history_start_id", msg["id"])
+  # Tools until the model answers; everything goes into the record.
+  def test_tools_then_the_answer_all_recorded
+    say(@chats, "What was the dog's name we talked about?")
     llm = FakeLLM.new(
       tool_call("search_history", { "query" => "dog" }),
       tool_call("read_history", {}),
       answer("Pochi it is, indeed."),
     )
-    job = @db.claim_job
+    job = claim
+    assert_equal "chat", job["mindset"]
     assert_equal "Pochi it is, indeed.", agent(llm).run(job)
 
-    assert_equal [true, true, true], llm.requests.map { _1[:think] } # no second pass
+    assert_equal %w[user assistant tool assistant tool assistant], @db.session_records([session]).map { _1["role"] }
+    records = @db.session_records([session])
+    assert_equal %w[family model model model model model], records.map { _1["origin"] }
+    assert_equal "search_history", records[1]["tool_calls"][0]["function"]["name"]
+    assert_equal records[1]["tool_calls"][0]["id"], records[2]["tool_call_id"] # an id is given when the model gives none
+    assert_equal "search_history", records[2]["name"]
+    assert_equal [true, false, false, false, false, true], records.map { _1["said"] }
+    # Each was published as it was added (the family's message by Chats).
+    assert_equal records.drop(1).map { _1["id"] }, @published.map { _1["id"] }
+
+    assert_equal [true, true, true], llm.requests.map { _1[:think] }
     # Same system prompt and tools in every request.
     assert_equal 1, llm.requests.map { _1[:messages].first }.uniq.size
-    # A family message goes to the chat Mindset: its tools only.
-    assert_equal "chat", job["mindset"]
     assert llm.requests.all? { _1[:tools] == Mio::Mindsets::CHAT.definitions }
-    assert_equal %w[status read_history search_history join_previous_session create_task], Mio::Mindsets::CHAT.tool_names
-    # The persona's voice and the length are asked for up front, in the system prompt,
-    # with that the answer is what reaches the user, and the character.
+    assert_equal %w[status read_history search_history fetch_events join_previous_session create_task], Mio::Mindsets::CHAT.tool_names
     system = llm.requests.first[:messages].first["content"]
     assert_includes system, "Reply in your own voice, as yourself. About 80 characters; at most 160."
     assert_includes system, Mio::Mindsets::CHAT.prompt
     assert_includes system, "#{Mio::Agent::CHARACTER}You are Testy."
     assert_includes @statuses, "Searching earlier conversation"
-    # The current time goes in the user message, not the system prompt.
-    assert_match(/\[\d{4}-\d\d-\d\d\(\w{3}\) \d\d:\d\d\]\nWhat was the dog/, llm.requests.first[:messages].last["content"])
+    # The time goes on the family message, not in the system prompt.
+    assert_match(/\A\[\d{4}-\d\d-\d\d\(\w{3}\) \d\d:\d\d\]\nWhat was the dog/, llm.requests.first[:messages].last["content"])
+    # The second request is the first plus what came of it: the same bytes up front.
+    first, second = llm.requests[0][:messages], llm.requests[1][:messages]
+    assert_equal JSON.generate(first), JSON.generate(second[0, first.size])
   end
 
   def test_inside_has_no_web_tools
@@ -62,164 +81,136 @@ class AgentTest < Minitest::Test
       refute_includes names.(@tools.definitions("assistant", tainted:)), "web_fetch"
     end
     assert_includes names.(@tools.definitions("assistant")), "create_task"
+    refute_includes names.(@tools.definitions("assistant")), "fetch_events" # the chat's only
     assert_includes @tools.call("web_search", { "query" => "x" }), "unknown tool"
     refute_match(/web_search|web_fetch/, Mio::Agent::RULES)
   end
 
-  def test_resumes_from_checkpoint
-    enqueue("Look it up")
-    job = @db.claim_job
+  # No checkpoint: the record is where the job stands.
+  def test_a_crashed_job_resumes_from_the_record
+    say(@chats, "Look it up")
+    job = claim
     crashing = FakeLLM.new(tool_call("read_history", {})) # dies on the 2nd call
     assert_raises(RuntimeError) { agent(crashing).run(job) }
 
     @db.requeue_running
-    job = @db.claim_job
-    assert_equal 1, job["state"]["steps"]
+    job = claim
     resumed = FakeLLM.new(answer("Final"))
     assert_equal "Final", agent(resumed).run(job)
-    assert_equal "tool", resumed.requests.first[:messages].last["role"]
+    assert_equal %w[user assistant tool], resumed.requests.first[:messages].drop(1).map { _1["role"] }
   end
 
-  def test_history_pairs_replies_with_their_messages
-    m1 = enqueue("First")
-    m2 = enqueue("Second")
-    @db.add_message(role: "assistant", kind: "ack", content: "Got it", reply_to: m1["id"])
-    @db.add_message(role: "assistant", content: "Reply 1", reply_to: m1["id"])
-    m3 = enqueue("Third")
-    history = @db.history_turns(before: m3["id"])
-    assert_equal [["First", "Reply 1"], ["Second"]], history.map { |t| t.map { _1["content"] } }
-    # Job 2 runs after reply 1 exists, so it sees it.
-    assert_equal ["First", "Reply 1"], @db.history_turns(before: m2["id"]).flatten.map { _1["content"] }
-    assert_equal ["Second"], @db.history_turns(before: m3["id"], limit: 1).flatten.map { _1["content"] }
+  # A call whose result was never recorded may have changed something: it
+  # is not run again, it is told so.
+  def test_a_call_cut_off_is_not_run_again
+    rec = say(@chats, "Look up the weather")
+    @db.add_record(session_id: rec["session_id"], role: "assistant", origin: "model", content: "",
+                   tool_calls: [{ "id" => "c1", "function" => { "name" => "create_task", "arguments" => { "question" => "q" } } }])
+    llm = FakeLLM.new(answer("Not sure it went through; shall I try again?"))
+    agent(llm).run(claim)
+    cut = @db.session_records([session])[2]
+    assert_equal ["tool", "system", "c1", "create_task", Mio::Agent::CUT_CALL], cut.values_at("role", "origin", "tool_call_id", "name", "content")
+    assert_empty @db.tasks # not run
+    assert_equal Mio::Agent::CUT_CALL, llm.requests.first[:messages].last["content"]
+  end
+
+  # Every call and result stays in the record, and the model sees them
+  # again later: not only what it said.
+  def test_what_was_done_is_seen_again
+    say(@chats, "Will it rain tomorrow?")
+    llm = FakeLLM.new(tool_call("status", {}), answer("Let me check."))
+    job = claim
+    agent(llm).run(job)
+    @db.rest_job(job["id"]) # as the worker does
+    say(@chats, "Thanks")
+    llm = FakeLLM.new(answer("You're welcome!"))
+    agent(llm).run(claim)
+    sent = llm.requests.first[:messages].drop(1)
+    assert_equal %w[user assistant tool assistant user], sent.map { _1["role"] }
+    assert_equal "status", sent[1]["tool_calls"][0]["function"]["name"]
+    assert_equal sent[1]["tool_calls"][0]["id"], sent[2]["tool_call_id"]
+    assert_equal "Let me check.", sent[3]["content"]
   end
 
   def test_window_jumps_and_notes_older_turns
-    turn_tokens = Mio::Agent.estimate_tokens("[2026-12-12(Sat) 14:03]\n#{"a" * 80}") + Mio::Agent.estimate_tokens("b" * 80)
-    # budget = 1.5 turns, so the window holds up to 3 turns and is cut back to 1.
-    cfg = Mio::Config.new(config_values(agent: { history_tokens: (turn_tokens * 3 + 1) / 2 }))
+    unit = Mio::Agent.estimate_tokens("[2026-12-12(Sat) 14:03]\n#{"a" * 80}") + Mio::Agent.estimate_tokens("b" * 80)
+    # budget = 1.5 units, so the window holds up to 3 and is cut back to 1.
+    cfg = Mio::Config.new(config_values(agent: { history_tokens: (unit * 3 + 1) / 2 }))
     a = agent(FakeLLM.new, config: cfg)
-    3.times { turn("a" * 80, "b" * 80) }
-    probe = ->() { { "id" => 10_000 } } # a message after everything else
+    3.times { exchange(@db, @chats, "a" * 80, "b" * 80) }
+    window = -> { a.window(session, @db.session_records([session])) }
 
-    start, turns = a.history_window(probe.call)
-    assert_equal [0, 3], [start, turns.size] # 3 turns fit in 2x
+    assert_equal 6, window.call.size # 3 units fit in 2x
+    assert_nil @db.session(session)["window_start"]
 
-    turn("a" * 80, "b" * 80) # t4: 4 turns > 2x -> cut back to the budget (1 turn)
-    start, turns = a.history_window(probe.call)
-    assert_equal 1, turns.size
-    t4_id = start
-    assert_equal t4_id.to_s, @db.meta("history_start_id")
+    t4 = exchange(@db, @chats, "a" * 80, "b" * 80) # 4 units > 2x -> cut back to the budget (1 unit)
+    assert_equal [t4["id"]], window.call.map { _1["id"] }.first(1)
+    assert_equal 2, window.call.size
+    assert_equal t4["id"], @db.session(session)["window_start"]
 
-    turn("a" * 80, "b" * 80) # t5: the window grows again from t4 instead of sliding
-    start, turns = a.history_window(probe.call)
-    assert_equal [t4_id, 2], [start, turns.size]
+    exchange(@db, @chats, "a" * 80, "b" * 80) # the window grows again from t4 instead of sliding
+    assert_equal 4, window.call.size
+    assert_equal t4["id"], @db.session(session)["window_start"]
 
-    enqueue("That thing earlier")
-    llm = FakeLLM.new(answer("Draft"), answer("Final"))
-    agent(llm, config: cfg).run(@db.claim_job)
+    say(@chats, "That thing earlier")
+    llm = FakeLLM.new(answer("Final"))
+    agent(llm, config: cfg).run(claim)
     sent = llm.requests.first[:messages]
-    assert_equal 1 + 4 + 1, sent.size # system, t4 and t5 (2 messages each), latest
-    assert_match(/\A\(There are 3 exchanges before this conversation\. The oldest is from \d{4}-\d\d-\d\d\..*\)\n\[.*\]\nThat thing earlier\z/, sent.last["content"])
-    assert_equal t4_id, @db.meta("history_start_id").to_i
+    assert_equal 1 + 4 + 1, sent.size # system, t4 and t5 (2 records each), latest
+    # The note goes on the first message sent, so it stays the same until the window jumps.
+    assert_match(/\A\(There are 3 exchanges before this conversation\. The oldest is from \d{4}-\d\d-\d\d\..*\)\n\[.*\]\na+\z/, sent[1]["content"])
+    assert_match(/\A\[.*\]\nThat thing earlier\z/, sent.last["content"])
   end
 
   def test_no_note_without_older_turns
-    turn("Hello", "Hello!")
-    enqueue("How are you?")
-    llm = FakeLLM.new(answer("a"), answer("b"))
-    agent(llm).run(@db.claim_job)
-    assert_match(/\A\[\d{4}-\d\d-\d\d\(\w{3}\) \d\d:\d\d\]\nHow are you\?\z/, llm.requests.first[:messages].last["content"])
+    exchange(@db, @chats, "Hello", "Hello!")
+    say(@chats, "How are you?")
+    llm = FakeLLM.new(answer("Fine"))
+    agent(llm).run(claim)
+    assert_match(/\A\[\d{4}-\d\d-\d\d\(\w{3}\) \d\d:\d\d\]\nHello\z/, llm.requests.first[:messages][1]["content"])
   end
-
-  # --- facts -------------------------------------------------------------------
 
   def test_rules_ask_for_facts
     assert Mio::Agent::RULES.start_with?("# On facts\n")
     assert_includes Mio::Agent::RULES, "Apart from the tools, nothing else is working for you"
-    enqueue("Hi")
+    say(@chats, "Hi")
     llm = FakeLLM.new(answer("Hello"))
-    agent(llm).run(@db.claim_job)
+    agent(llm).run(claim)
     # How it works comes first, before the persona.
     assert llm.requests.first[:messages].first["content"].start_with?("# How you work\n")
     assert_includes Mio::Agent::SELF, '"looking it up" or "taking care of it" means registering a task'
   end
 
-  def test_replies_keep_what_their_job_did_and_the_history_shows_it
-    cleanser = Mio::Privacy::Cleanser.new(rules: Mio::Privacy::Rules.new, llm: FakeLLM.new(answer('{"verdict":"ok"}')))
-    tools = Mio::Tools.new(db: @db, task_desk: Mio::TaskDesk.new(db: @db, cleanser: cleanser))
-    a = Mio::Agent.new(db: @db, llm: nil, tools: tools, persona: persona, config: default_config)
-    ask = enqueue("Will it rain tomorrow?")
-    llm = FakeLLM.new(tool_call("read_history", {}), tool_call("create_task", { "question" => "Rain forecast for Tokyo tomorrow" }),
-                         answer("I'll look into it!"))
-    a.instance_variable_set(:@llm, llm)
-    worker = Mio::Worker.new(db: @db, agent_factory: ->(_) { a }, hub: Mio::Hub.new, persona: persona, logger: Logger.new(File::NULL))
-    worker.send(:run, @db.claim_job)
-    reply = @db.messages.select { _1["kind"] == "chat" }.last
-    actions = JSON.parse(reply["actions"])
-    assert_equal ["create_task"], actions.map { _1["name"] } # read_history is not kept
-    assert_equal({ "question" => "Rain forecast for Tokyo tomorrow" }, actions[0]["arguments"])
-    assert_match(/Created research task/, actions[0]["result"])
-
-    # The next job sees the call, its result, then the reply.
-    thanks = enqueue("Thanks")
-    build = -> { a.send(:initial_state, thanks)["messages"] }
-    msgs = build.call
-    assert_equal %w[user assistant tool assistant user], msgs.map { _1["role"] }
-    assert_equal "create_task", msgs[1]["tool_calls"][0]["function"]["name"]
-    assert_equal actions[0]["id"], msgs[1]["tool_calls"][0]["id"]
-    assert_equal actions[0]["id"], msgs[2]["tool_call_id"]
-    assert_equal actions[0]["result"], msgs[2]["content"]
-    assert_equal "I'll look into it!", msgs[3]["content"]
-    assert_equal JSON.generate(msgs[0..3]), JSON.generate(build.call[0..3]) # same bytes every time
-    assert_equal ask["id"], reply["reply_to"]
-  end
-
-  def test_replies_without_actions
-    turn("Hi", "Hi!")
-    a = agent(nil)
-    assert_equal [{ "role" => "assistant", "content" => "Hi!" }], a.llm_messages(@db.messages.last)
-    assert_equal [{ "role" => "assistant", "content" => "x" }], a.llm_messages({ "role" => "assistant", "content" => "x", "actions" => "{broken" })
-  end
-
-  def test_actions_count_toward_the_window
-    cfg = Mio::Config.new(config_values(agent: { history_tokens: 100 }))
-    u = @db.add_message(role: "user", content: "a")
-    @db.add_message(role: "assistant", content: "b", reply_to: u["id"],
-                    actions: [{ "id" => "c", "name" => "create_task", "arguments" => {}, "result" => "a" * 1800 }])
-    start, turns = agent(nil, config: cfg).history_window({ "id" => 10_000 })
-    assert_empty turns # 450 tokens of results > 2x the budget: cut
-    assert_equal 10_000, start
-  end
-
   def test_how_things_stand_is_asked_with_status_not_told_in_the_message
     @db.add_task(scope: "external", kind: "research", proposed: { "question" => "Tomorrow's weather in Tokyo" }, origin: "chat")
     assert_includes Mio::Agent::RULES, "check with status before saying"
-    refute_includes Mio::Agent::RULES, "Research status"
-    turn("Hi", "Hi!")
-    enqueue("Is any research queued?")
+    say(@chats, "Is any research queued?")
     llm = FakeLLM.new(tool_call("status", {}), answer("There's 1!"))
-    agent(llm).run(@db.claim_job(outside: false))
-    sent = llm.requests.first[:messages]
-    assert sent.none? { _1["content"].to_s.include?("Research status") }
-    refute_includes sent.last["content"], "Tomorrow's weather in Tokyo"
+    agent(llm).run(claim)
+    refute_includes llm.requests.first[:messages].last["content"], "Tomorrow's weather in Tokyo"
     # Asked, it is told.
     assert_includes llm.requests[1][:messages].last["content"], "\"Tomorrow's weather in Tokyo (still a proposal; not sent outside)\""
     assert_includes @statuses, "Checking the records"
   end
 
   def test_history_tools_only_see_before_the_window
-    t1 = turn("Let's take next week's trip to LA", "LA, nice")
-    @db.add_message(role: "assistant", kind: "ack", content: "LA, got it", reply_to: t1["id"])
-    t2 = turn("Curry rice tonight", "Sounds good")
-    t3 = turn("Find a hotel in LA", "Will do") # inside the visible window
+    t1 = exchange(@db, @chats, "Let's take next week's trip to LA", "LA, nice")
+    t2 = exchange(@db, @chats, "Curry rice tonight", "Sounds good")
+    # Not said: an answer with tool calls, its result, a silent answer.
+    @db.add_record(session_id: session, role: "assistant", origin: "model", content: "LA, got it",
+                   tool_calls: [{ "id" => "x", "function" => { "name" => "status", "arguments" => {} } }])
+    @db.add_record(session_id: session, role: "tool", origin: "model", content: "LA tool result", tool_call_id: "x", name: "status")
+    mio_said(@db, t2, Mio::Prompts::NOTHING_TO_SAY) # said: true is not up to the caller
+    t3 = exchange(@db, @chats, "Find a hotel in LA", "Will do") # inside the visible window
     ctx = { before: t3["id"] }
+    @db.records.each { |r| assert_equal Mio::Records.said?(**r.slice("role", "origin", "content", "tool_calls").transform_keys(&:to_sym)), r["said"] unless r["content"] == Mio::Prompts::NOTHING_TO_SAY }
 
     out = @tools.call("read_history", {}, ctx)
-    assert_includes out, "##{t1["id"]} "
     assert_match(/##{t1["id"]} \d{4}-\d\d-\d\d\(\w{3}\) \d\d:\d\d Emma: Let's take next week's trip/, out)
     assert_includes out, "Assistant: LA, nice" # no assistant name given to Tools
     refute_includes out, "hotel"
     refute_includes out, "got it"
+    refute_includes out, "tool result"
 
     out = @tools.call("read_history", JSON.generate("before_id" => 9999, "n" => 1), ctx) # clamped to the window
     assert_includes out, "Curry rice"
@@ -240,22 +231,76 @@ class AgentTest < Minitest::Test
     out = @tools.call("search_history", { "query" => "curry　trip" }, ctx) # a full-width space separates terms too
     assert_includes out, "Curry rice"
     assert_includes out, "trip"
+    assert_includes @tools.call("search_history", { "query" => "result" }, ctx), "was found" # tool results are not searched
     assert_includes @tools.call("search_history", { "query" => "sushi" }, ctx), "was found"
     assert_includes @tools.call("search_history", { "query" => %("100%_ OR) }, ctx), "was found"
   end
 
-  def test_model_reads_history_with_the_window_as_limit
-    turn("The dog's name is Pochi", "Cute name")
-    msg = enqueue("What was the dog's name we talked about?")
-    @db.set_meta("history_start_id", msg["id"]) # everything before it is outside the window
+  def test_model_reads_history_before_the_window
+    exchange(@db, @chats, "The dog's name is Pochi", "Cute name")
+    msg = say(@chats, "What was the dog's name we talked about?")
+    @db.set_window_start(session, msg["id"]) # everything before it is outside the window
     llm = FakeLLM.new(tool_call("search_history", { "query" => "dog" }), answer("Pochi!"))
-    assert_equal "Pochi!", agent(llm).run(@db.claim_job)
+    assert_equal "Pochi!", agent(llm).run(claim)
+    assert_equal 2, llm.requests.first[:messages].size # system, the message
     assert_includes llm.requests[1][:messages].last["content"], "The dog's name is Pochi"
-    assert_includes @statuses, "Searching earlier conversation"
   end
 
-  def test_an_empty_answer_still_replies
-    enqueue("Hi")
-    assert_equal "I could not come up with a proper answer.", agent(FakeLLM.new(answer(""))).run(@db.claim_job)
+  # Nothing to show for a family message: the job fails (the family sees it
+  # in the status), and nothing is recorded.
+  def test_an_empty_answer_to_the_family_fails
+    say(@chats, "Hi")
+    assert_raises(RuntimeError) { agent(FakeLLM.new(answer(""))).run(claim) }
+    assert_equal %w[user], @db.session_records([session]).map { _1["role"] }
+  end
+
+  # A family message that comes while the model is inferring stops it: that
+  # answer is not recorded, and the model is asked again with the message.
+  def test_a_family_message_stops_the_inference
+    say(@chats, "Plan dinner")
+    llm = HookedLLM.new(answer("How about curry?"), answer("Sushi, then!"), hooks: { 0 => -> { say(@chats, "Not curry, please") } })
+    assert_equal "Sushi, then!", agent(llm).run(claim)
+    assert_equal [%w[user Plan\ dinner], ["user", "Not curry, please"], ["assistant", "Sushi, then!"]], transcript(@db, session)
+    assert_match(/Not curry, please\z/, llm.requests[1][:messages].last["content"])
+  end
+
+  # One that comes while tools run is recorded between the call and its
+  # result, and sent after the result.
+  def test_a_family_message_during_tools_is_sent_after_their_results
+    say(@chats, "What's up?")
+    tools = Object.new
+    tools.define_singleton_method(:definitions) { |*_a, **_k| [] }
+    chats, db = @chats, @db
+    tools.define_singleton_method(:call) do |*_a|
+      chats.post_message("Also, the weather?", speaker_name: "Emma")
+      "nothing"
+    end
+    llm = FakeLLM.new(tool_call("status", {}), answer("Nothing, and sunny."))
+    agent(llm, tools: tools).run(claim)
+    assert_equal %w[user assistant user tool assistant], db.session_records([session]).map { _1["role"] }
+    assert_equal %w[system user assistant tool user], llm.requests[1][:messages].map { _1["role"] }
+  end
+
+  # Events wait for the next break, then come as a call of fetch_events and
+  # its result; the chat may say nothing of them.
+  def test_events_come_as_fetch_events_at_the_next_break
+    say(@chats, "Hi")
+    llm = HookedLLM.new(answer("Hello!"), answer(Mio::Prompts::NOTHING_TO_SAY),
+                        hooks: { 0 => -> { @chats.post_event("task_finished", { "task" => 1, "status" => "done" }) } })
+    agent(llm).run(claim)
+    records = @db.session_records([session])
+    # The event did not stop the answer it came during.
+    assert_equal [%w[user Hi], %w[assistant Hello!], ["assistant", ""], %w[tool], ["assistant", Mio::Prompts::NOTHING_TO_SAY]],
+                 records.map { [_1["role"], _1["content"]] }.each_with_index.map { |(r, c), i| i == 3 ? [r] : [r, c] }
+    call, result = records[2], records[3]
+    assert_equal ["system", "fetch_events"], [call["origin"], call["tool_calls"][0]["function"]["name"]]
+    assert_equal ["system", call["tool_calls"][0]["id"], "fetch_events"], result.values_at("origin", "tool_call_id", "name")
+    assert_equal [{ "event" => 1, "kind" => "task_finished", "task" => 1, "status" => "done" }],
+                 JSON.parse(result["content"]).map { _1.except("at") }
+    assert_equal %w[system user assistant assistant tool], llm.requests[1][:messages].map { _1["role"] }
+    refute records[4]["said"]
+    assert Mio::Records.json(records[4])["silent"]
+    refute Mio::Records.json(records[1])["silent"]
+    assert_equal [], JSON.parse(@tools.call("fetch_events", {}, { mindset: "chat", session: session })) # delivered once
   end
 end

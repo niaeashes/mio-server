@@ -96,4 +96,25 @@ module TestHelpers
 
   def tool_call(name, args) = { "message" => { "content" => "", "tool_calls" => [{ "function" => { "name" => name, "arguments" => args } }] } }
   def answer(text) = { "message" => { "content" => text } }
+
+  # The family's chat on `db` (Chats), with its sessions.
+  def chats_for(db, sessions: Mio::Sessions.new(db: db)) = Mio::Chats.new(db: db, sessions: sessions)
+
+  # A family message in the chat, as POST /api/messages gives it; its record.
+  def say(chats, text, name: "Emma") = chats.post_message(text, speaker: "user:1", speaker_name: name, user_id: 1)
+
+  # What Mio said in the same session as `rec`, as if the chat had answered.
+  def mio_said(db, rec, text)
+    db.add_record(session_id: rec["session_id"], role: "assistant", origin: "model", content: text, said: true)
+  end
+
+  # A family message and the answer to it; the message's record.
+  def exchange(db, chats, text, reply, name: "Emma")
+    rec = say(chats, text, name: name)
+    mio_said(db, rec, reply)
+    rec
+  end
+
+  # The records of a session, as [role, content] pairs.
+  def transcript(db, session) = db.session_records([session]).map { [_1["role"], _1["content"]] }
 end

@@ -2,19 +2,24 @@ module Mio
   # The inside's inference queue: one thread, jobs strictly in order. Outside
   # jobs (research) are not taken here; they run on the ResearchWorker's
   # thread.
+  #
+  # A chat job (Chats) is run until it has answered everything it was given,
+  # then waits (running -> waiting) and lets the thread go: a waiting chat
+  # never holds it. New input queues it again. Any other job runs once and
+  # ends.
   class Worker
     # documents: where tasks' results are (Documents); an inspect job moves
-    # its document, a document job links to it.
+    # its document.
     # sessions: decides the session each job runs in (Sessions).
-    # router: chooses the Mindset of the jobs this worker queues.
-    def initialize(db:, agent_factory:, hub:, persona:, logger:, documents: nil, sessions: nil, router: nil)
+    # chats: the family's chat (Chats): whether a chat has input left, how
+    # it stands (status), where a task's end is told.
+    def initialize(db:, agent_factory:, hub:, logger:, documents: nil, sessions: nil, chats: nil)
       @db = db
       @sessions = sessions || Sessions.new(db: db)
+      @chats = chats
       @documents = documents
-      @router = router || Router.new(llm: nil, logger: logger)
       @agent_factory = agent_factory
       @hub = hub
-      @persona = persona
       @logger = logger
       @mutex = Mutex.new
       @cond = ConditionVariable.new
@@ -31,9 +36,12 @@ module Mio
 
     def wake = @mutex.synchronize { @cond.signal }
 
-    # research: research jobs waiting or running on the outside.
+    # text: what the job is doing now. research: research jobs waiting or
+    # running on the outside. chat: how the chat stands (Chats#state): the
+    # family is told it was received, is being answered, or failed, here.
     def publish_status(text = @current)
-      @hub.publish("status", { "text" => text || "", "queued" => @db.queued_count, "research" => @db.research_count })
+      @hub.publish("status", { "text" => text || "", "queued" => @db.queued_count, "research" => @db.research_count,
+                               "chat" => @chats&.state })
     end
 
     private
@@ -56,70 +64,66 @@ module Mio
       Inferences.with(job_id: job["id"], session: session) { run_job(job.merge("session" => session)) }
     end
 
-    # The job's answer is used as decided when it was made (answer_as):
-    # - reply: said in the chat (under reply_to, if any), with what the job
-    #   changed, and a link to its task's document once that is checked.
-    #   Nothing when it stays silent (tell_if).
-    # - verdict: says nothing; moves its task's document (verdict_on).
-    # A failed job still shows what it was, so the family is not left
-    # unaware, unless it was told only when there is something to tell.
+    # verdict: moves its task's document (verdict_on), and the task ends.
+    # A chat waits for its next input when done; a failed one is failed (the
+    # family sees it in the status) until new input wakes it.
     def run_job(job)
       task = (id = DB.task_id(job["payload"])) && @db.task(id)
-      @logger.info("job #{job["id"]} start (#{job["message_id"].to_i.positive? ? "message #{job["message_id"]}" : job["answer_as"]}, #{job["mindset"]})")
-      agent = @agent_factory.call(->(text) { @current = text; publish_status })
+      chat = job["mindset"] == Mindsets::CHAT.name
+      @logger.info("job #{job["id"]} start (#{chat ? "chat" : job["answer_as"]}, #{job["mindset"]})")
+      publish_status("Thinking")
+      on_record = ->(r) { @chats&.publish(r) }
+      agent = @agent_factory.call(->(text) { @current = text; publish_status }, on_record)
       answer = agent.run(job)
       if job["answer_as"] == "verdict"
+        @db.finish_job(job["id"], status: "done")
         verdict_on(job, task, answer)
+      elsif chat
+        rest(job)
       else
-        # What the job changed goes with the reply, so the history shows it.
-        actions = agent.respond_to?(:actions) ? agent.actions : nil
-        msg = answer && @db.add_message(role: "assistant", content: answer, reply_to: job["reply_to"], actions: actions)
-        @hub.publish("message", msg) if msg
-        link_document(job, task) if msg
-        @logger.info("job #{job["id"]} done#{" (nothing to say)" unless msg}")
+        @db.finish_job(job["id"], status: "done")
       end
-      @db.finish_job(job["id"], status: "done")
     rescue StandardError => e
       @logger.error("job #{job["id"]} failed: #{e.class}: #{e.message}\n#{e.backtrace&.first(5)&.join("\n")}")
       @db.finish_job(job["id"], status: "failed", error: "#{e.class}: #{e.message}")
-      if (content = failure_note(job, task))
-        msg = @db.add_message(role: "assistant", kind: "error", content: content, reply_to: job["reply_to"])
-        @hub.publish("message", msg)
-      end
+      # The check could not be made: the task ends without a result.
+      end_task(task, "failed", "its result could not be checked") if job["answer_as"] == "verdict" && task
     ensure
       @current = nil
       publish_status
     end
 
-    def failure_note(job, task)
-      return nil if job["tell"] == "tell_if" || (task && Prompts.tell_if?(task))
-      return @persona.error_message unless task
-      "#{@persona.error_message} (research: #{Tasks.question(task)})"
+    # The chat has answered everything: it waits, unless input came after
+    # it last looked (then it is queued again), or another chat has taken
+    # over (then it ends).
+    def rest(job)
+      @db.rest_job(job["id"])
+      if @chats && @chats.current&.dig("id") != job["id"]
+        @db.finish_job(job["id"], status: "done")
+      elsif @chats&.pending?(job)
+        @db.wake_job(job["id"])
+      end
+      @logger.info("job #{job["id"]} waits")
     end
 
-    # Moves the task's document by the verdict (Prompts.verdict). A checked
-    # one is born, and the family is told (Router#result_job); a
-    # quarantined one is not, for now.
+    # Moves the task's document by the verdict (Prompts.verdict), and ends
+    # the task: done when its result passed the check; failed when it did
+    # not (a quarantined result does not exist for the inside). The chat
+    # hears of it (an event).
     def verdict_on(job, task, answer)
       verdict = Prompts.verdict(answer)
       @documents.move(task["document"], verdict) if task["document"]
       @logger.info("job #{job["id"]} done: #{task["document"] || "task #{task["id"]}'s result"} is #{verdict}")
-      return unless verdict == "checked"
-      spec = @router.result_job(task, @documents)
-      @db.enqueue(0, mindset: spec.delete(:mindset), payload: { "task_id" => task["id"] }, **spec)
+      if verdict == "checked"
+        end_task(task, "done")
+      else
+        end_task(task, "failed", "its result did not pass the safety check")
+      end
     end
 
-    # "Document: <title>" under the reply, when the job's task left a
-    # checked document that is still there. Never fails the job.
-    def link_document(job, task)
-      name = task&.dig("document") or return
-      return unless @documents&.locate(name) == "checked"
-      doc = @documents.read("checked", name) or return
-      msg = @db.add_message(role: "assistant", kind: "document_link", content: "Document: #{doc["title"]}", reply_to: job["reply_to"],
-                            document: name)
-      @hub.publish("message", msg)
-    rescue StandardError => e
-      @logger.error("job #{job["id"]}: could not link the document: #{e.class}: #{e.message}")
+    def end_task(task, status, error = nil)
+      @db.end_task(task["id"], status: status, error: error)
+      @chats&.post_event(*Prompts.task_event(@db.task(task["id"]), @documents))
     end
   end
 end

@@ -44,77 +44,68 @@ class LogsTest < Minitest::Test
     assert_equal ["later", "within the hour"], @db.logs.map { _1["text"] }
   end
 
-  # The chat job, its task's research and the report are three LLM
-  # sessions; research and report name the chat's as their parent. The
-  # research tool use is logged in the research session.
+  # The chat, its task's research and the check are three LLM sessions;
+  # research and check name the chat's as their parent. The research tool
+  # use is logged in the research session.
   def test_each_llm_run_logs_in_its_own_session
     dir = Dir.mktmpdir
     cleanser = Mio::Privacy::Cleanser.new(rules: Mio::Privacy::Rules.new, llm: FakeLLM.new(answer('{"verdict":"ok"}')))
     documents = Mio::Documents.new(dir)
+    sessions = Mio::Sessions.new(db: @db)
+    chats = Mio::Chats.new(db: @db, sessions: sessions, logger: @log)
     tools = Mio::Tools.new(db: @db, task_desk: Mio::TaskDesk.new(db: @db, cleanser: cleanser, logger: @log))
-    msg = @db.add_message(role: "user", content: "Look up tomorrow's weather")
-    @db.enqueue(msg["id"], mindset: "chat")
-    agent = Mio::Agent.new(db: @db, llm: FakeLLM.new(tool_call("create_task", { "question" => "Tomorrow's weather in Tokyo" }), answer("a"), answer("b")),
-                           tools: tools, persona: persona, config: default_config, logger: @log)
+    worker = lambda do |llm|
+      Mio::Worker.new(db: @db, hub: Mio::Hub.new, logger: @log, documents: documents, sessions: sessions, chats: chats,
+                      agent_factory: ->(*) { Mio::Agent.new(db: @db, llm: llm, tools: tools, persona: persona, config: default_config, logger: @log, sessions: sessions) })
+    end
+    say(chats, "Look up tomorrow's weather")
     chat = @db.claim_job(outside: false)
-    assert_nil chat["session"] # set when it starts
-    Mio::Worker.new(db: @db, agent_factory: ->(_) { agent }, hub: Mio::Hub.new, persona: persona, logger: @log).send(:run, chat)
-    chat_session = @db.job(chat["id"])["session"]
+    chat_session = chat["session"] # made with it
     assert_equal "chat", @db.session(chat_session)["kind"]
+    worker.(FakeLLM.new(tool_call("create_task", { "question" => "Tomorrow's weather in Tokyo" }), answer("a"))).send(:run, chat)
 
     research = @db.claim_job(outside: true)
     search = FakeSearch.new([{ title: "Weather", url: "https://ex.com/w", content: "Sunny" }])
     outside = FakeLLM.new(tool_call("web_search", { "query" => "Tokyo weather" }), answer("Sunny"))
-    Mio::ResearchWorker.new(db: @db, documents: documents, logger: @log,
+    Mio::ResearchWorker.new(db: @db, documents: documents, logger: @log, chats: chats,
                             research_factory: ->(_) { Mio::Research.new(llm: outside, http: { "tavily" => search }, fetcher: nil, max_tool_steps: 2, report_chars: 600, logger: @log) })
                        .run(research)
     research_session = @db.job(research["id"])["session"]
     assert_equal ["research", chat_session], @db.session(research_session).values_at("kind", "parent_id")
 
-    report = @db.claim_job(outside: false) # its document is inspected
-    Mio::Worker.new(db: @db, agent_factory: ->(_) { Mio::Agent.new(db: @db, llm: FakeLLM.new(answer("CHECKED")), tools: tools, persona: persona, config: default_config, logger: @log) },
-                    hub: Mio::Hub.new, persona: persona, logger: @log, documents: documents).send(:run, report)
-    report_session = @db.job(report["id"])["session"]
-    assert_equal ["verdict", chat_session], @db.session(report_session).values_at("kind", "parent_id")
-    assert_equal 3, [chat_session, research_session, report_session].uniq.size
+    check = @db.claim_job(outside: false) # its document is inspected
+    worker.(FakeLLM.new(answer("CHECKED"))).send(:run, check)
+    check_session = @db.job(check["id"])["session"]
+    assert_equal ["verdict", chat_session], @db.session(check_session).values_at("kind", "parent_id")
+    assert_equal 3, [chat_session, research_session, check_session].uniq.size
 
     assert(@db.logs(session: chat_session).any? { _1["text"].start_with?("tool create_task") })
     research_lines = @db.logs(session: research_session).map { _1["text"] }
     assert(research_lines.any? { _1.start_with?("research web_search") })
     assert(research_lines.any? { _1.start_with?("research job #{research["id"]} done") })
-    assert(@db.logs(session: report_session).any? { _1["text"] == "verdict: CHECKED" })
-    # The document is born; telling the family is a session of its own too.
+    assert(@db.logs(session: check_session).any? { _1["text"] == "verdict: CHECKED" })
+    # The result is told to the chat, in its session: no session of its own.
     told = @db.claim_job(outside: false)
-    Mio::Worker.new(db: @db, agent_factory: ->(_) { Mio::Agent.new(db: @db, llm: FakeLLM.new(answer("Sunny!")), tools: tools, persona: persona, config: default_config, logger: @log) },
-                    hub: Mio::Hub.new, persona: persona, logger: @log, documents: documents).send(:run, told)
-    told_session = @db.job(told["id"])["session"]
-    assert_equal ["reply", chat_session], @db.session(told_session).values_at("kind", "parent_id")
-    assert(@db.logs(session: told_session).any? { _1["text"] == "reply: Sunny!" })
+    assert_equal chat["id"], told["id"]
+    worker.(FakeLLM.new(answer("Sunny!"))).send(:run, told)
+    assert(@db.logs(session: chat_session).any? { _1["text"] == "answer: Sunny!" })
+    assert(@db.logs(session: chat_session).any? { _1["text"] == "job #{chat["id"]}: 1 event(s) delivered" })
   ensure
     FileUtils.rm_rf(dir)
   end
 
-  def test_the_conversation_is_logged_message_and_reply
-    msg = @db.add_message(role: "user", content: "Morning", speaker: "user:1", speaker_name: "Emma")
-    @db.enqueue(msg["id"], mindset: "chat")
+  def test_the_conversation_is_logged_message_and_answer
+    chats = Mio::Chats.new(db: @db, sessions: Mio::Sessions.new(db: @db), logger: @log)
+    msg = say(chats, "Morning")
     agent = Mio::Agent.new(db: @db, llm: FakeLLM.new(answer("Morning!")), tools: Mio::Tools.new(db: @db),
                            persona: persona, config: default_config, logger: @log)
-    worker = Mio::Worker.new(db: @db, agent_factory: ->(_) { agent }, hub: Mio::Hub.new, persona: persona, logger: @log)
+    worker = Mio::Worker.new(db: @db, agent_factory: ->(*) { agent }, hub: Mio::Hub.new, logger: @log, chats: chats)
     chat = @db.claim_job
     worker.send(:run, chat)
-    texts = @db.logs(session: @db.job(chat["id"])["session"]).map { _1["text"] }.reverse
+    texts = @db.logs(session: chat["session"]).map { _1["text"] }.reverse
     assert_includes texts, "message #{msg["id"]} from Emma: Morning"
-    assert_includes texts, "reply: Morning!"
-
-    # A job that answers no message, with nothing to say: its input is not logged, its silence is.
-    @db.enqueue(0, mindset: "assistant", input: "(Not a message from the user.) Check the schedule", tell: "tell_if")
-    hb = @db.claim_job
-    quiet = Mio::Agent.new(db: @db, llm: FakeLLM.new(answer("NOTHING_TO_SAY")), tools: Mio::Tools.new(db: @db),
-                           persona: persona, config: default_config, logger: @log)
-    Mio::Worker.new(db: @db, agent_factory: ->(_) { quiet }, hub: Mio::Hub.new, persona: persona, logger: @log).send(:run, hb)
-    texts = @db.logs(session: @db.job(hb["id"])["session"]).map { _1["text"] }
-    assert_includes texts, "silent (NOTHING_TO_SAY): NOTHING_TO_SAY"
-    refute(texts.any? { _1.start_with?("message ", "reply:") })
+    assert_includes texts, "answer: Morning!"
+    assert_includes texts, "job #{chat["id"]} waits"
   end
 
   def test_jobs_from_before_sessions_are_in_none_until_they_run
@@ -124,13 +115,12 @@ class LogsTest < Minitest::Test
 
   def test_logs_api_lists_filters_pages_and_says_what_each_session_is
     sessions = Mio::Sessions.new(db: @db)
-    msg = @db.add_message(role: "user", content: "Hello")
-    @db.enqueue(msg["id"], mindset: "chat")
+    say(chats_for(@db, sessions: sessions), "Hello")
     chat = @db.claim_job
     chat_session = sessions.for_job(chat)
     task = @db.add_task(scope: "external", kind: "research", proposed: { "question" => "Take an umbrella" },
                         content: { "question" => "Take an umbrella" }, origin: "chat", tell: "tell")
-    @db.enqueue(0, mindset: "assistant", input: "x", payload: { "task_id" => task["id"] })
+    @db.enqueue(mindset: "assistant", input: "x", answer_as: "verdict", payload: { "task_id" => task["id"] })
     scheduled = @db.claim_job
     task_session = sessions.for_job(scheduled)
     @log.info("boot")
@@ -142,7 +132,7 @@ class LogsTest < Minitest::Test
     all = get.("/api/logs")
     assert_equal ["task", "chat 2", "chat 1", "boot"], all["logs"].map { _1["text"] }
     assert_equal %w[id at level job_id session text], all["logs"].first.keys
-    assert_equal [[task_session, "reply", "Take an umbrella", nil], [chat_session, "chat", "Hello", nil]],
+    assert_equal [[task_session, "verdict", "Take an umbrella", nil], [chat_session, "chat", "Hello", nil]],
                  all["sessions"].map { _1.values_at("id", "kind", "title", "parent_id") }
     assert_equal %w[id kind started_at ended_at parent_id title], all["sessions"].first.keys
 

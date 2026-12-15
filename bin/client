@@ -23,16 +23,18 @@ module MioClient
   ROOT = File.expand_path("..", __dir__)
   PROTOCOL_VERSION = "2025-06-18"
   POLL_SECONDS = 1
-  # The kinds of an assistant message that end a job's reply (Worker#run_job).
-  FINAL_KINDS = %w[chat error].freeze
+  # The chat's states in which it has done what it could with the message
+  # (Chats#state): it answered and waits, or it failed.
+  SETTLED = %w[waiting failed].freeze
 
   TOOLS = [
     {
       name: "send_message",
-      description: "Post a chat message to Mio as the signed-in family member (POST /api/messages), then wait for " \
-                   "Mio's reply: returns every message after it (the instant ack, research notices, the reply, " \
-                   "document links). replied is false if no reply came within wait_seconds (Mio may say nothing, " \
-                   "or still be working: use get_messages with after to catch up).",
+      description: "Post a chat message to Mio as the signed-in family member (POST /api/messages), then wait until " \
+                   "the chat has answered it: returns the message's record and every record of the chat after it (Mio's " \
+                   "tool calls and their results, events, the reply; an answer with silent: true is not shown in the app). " \
+                   "replied is false if the chat was still working after wait_seconds (use get_records with after to " \
+                   "catch up); state is the chat's state then (waiting: done; failed: it could not answer).",
       inputSchema: {
         type: "object",
         properties: {
@@ -43,22 +45,22 @@ module MioClient
       },
     },
     {
-      name: "get_messages",
-      description: "The chat messages (GET /api/messages): the latest 100, or those after a message id. With " \
-                   "wait_seconds, waits until at least one newer message than `after` arrives (for replies and " \
-                   "research results that come later).",
+      name: "get_records",
+      description: "The chat's records (GET /api/records): the latest 100, or those after a record id. With " \
+                   "wait_seconds, waits until at least one newer record than `after` arrives (for replies and " \
+                   "research results that come later, as events).",
       inputSchema: {
         type: "object",
         properties: {
-          after: { type: "integer", description: "Only messages with a larger id" },
-          wait_seconds: { type: "integer", description: "Wait up to this long for a new message (default 0)" },
+          after: { type: "integer", description: "Only records with a larger id" },
+          wait_seconds: { type: "integer", description: "Wait up to this long for a new record (default 0)" },
         },
       },
     },
     {
       name: "api",
       description: "Any other call of the JSON API, as the app makes it. Paths: GET /api/session, /api/status " \
-                   "(jobs, usage), /api/tasks, /api/logs?session=&before=&after=&limit=, /api/documents, " \
+                   "(jobs, usage, chat), /api/records?session=&after=&limit=, /api/tasks, /api/logs?session=&before=&after=&limit=, /api/documents, " \
                    "/api/documents/<state>/<name>, /api/mindsets, /api/mindsets/<state>/<name>, " \
                    "POST /api/mindsets/proposed/<name>/approve, DELETE /api/mindsets/<state>/<name>, the same for " \
                    "/api/toolsets, GET /api/credentials, PUT /api/credentials/<name> {value, expires_at?}, " \
@@ -172,7 +174,7 @@ module MioClient
     def call(name, args)
       case name
       when "send_message" then send_message(args["content"].to_s, wait(args, 300))
-      when "get_messages" then get_messages(args["after"], wait(args, 0))
+      when "get_records" then get_records(args["after"], wait(args, 0))
       when "api" then api(args["method"].to_s.upcase, args["path"].to_s, args["body"])
       else raise Error, "unknown tool #{name}"
       end
@@ -185,34 +187,48 @@ module MioClient
     def send_message(content, wait_seconds)
       status, posted = @api.call("POST", "/api/messages", { content: content })
       return [{ status: status, response: posted }, true] unless status == 201
-      id = posted["message"]["id"]
-      messages = []
+      record = posted["record"]
+      records = []
+      state = nil
       replied = poll(wait_seconds) do
-        messages.concat(fetch_after(messages.last&.fetch("id") || id))
-        messages.any? { _1["role"] == "assistant" && _1["reply_to"] == id && FINAL_KINDS.include?(_1["kind"]) }
+        state = chat_state
+        records.concat(fetch_after(records.last&.fetch("id") || record["id"]))
+        settled?(state, record)
       end
-      [{ message: posted["message"], replied: replied, messages: messages }, false]
+      [{ record: record, replied: replied, state: state&.dig("state"), records: records }, false]
     end
 
-    def get_messages(after, wait_seconds)
+    def get_records(after, wait_seconds)
       after = Integer(after, exception: false) if after
-      messages = []
+      records = []
       poll(after ? wait_seconds : 0) do
-        messages = after ? fetch_after(after) : fetch(nil)
-        !messages.empty?
+        records = after ? fetch_after(after) : fetch(nil)
+        !records.empty?
       end
-      [{ messages: messages }, false]
+      [{ records: records }, false]
+    end
+
+    # The chat that took the message has dealt with it: it is in the same
+    # session, settled, and its last record is not before the message.
+    def settled?(state, record)
+      state && state["session"] == record["session_id"] && SETTLED.include?(state["state"]) && state["through"].to_i >= record["id"]
+    end
+
+    def chat_state
+      status, res = @api.call("GET", "/api/status")
+      raise Error, "GET /api/status: #{status} #{res.inspect}" unless status == 200
+      res["chat"]
     end
 
     def api(method, path, body)
       raise Error, "method must be GET, POST, PUT or DELETE" unless %w[GET POST PUT DELETE].include?(method)
       raise Error, "path must start with /api/" unless path.start_with?("/api/")
-      raise Error, "/api/events is a never-ending stream; use get_messages" if path.split("?").first == "/api/events"
+      raise Error, "/api/events is a never-ending stream; use get_records" if path.split("?").first == "/api/events"
       status, res = @api.call(method, path, %w[POST PUT].include?(method) ? (body || {}) : nil)
       [{ status: status, response: res }, status >= 400]
     end
 
-    # Every message after `after`, however many.
+    # Every record after `after`, however many.
     def fetch_after(after)
       all = []
       loop do
@@ -224,9 +240,9 @@ module MioClient
     end
 
     def fetch(after)
-      status, res = @api.call("GET", after ? "/api/messages?after=#{after}" : "/api/messages")
-      raise Error, "GET /api/messages: #{status} #{res.inspect}" unless status == 200
-      res["messages"]
+      status, res = @api.call("GET", after ? "/api/records?after=#{after}" : "/api/records")
+      raise Error, "GET /api/records: #{status} #{res.inspect}" unless status == 200
+      res["records"]
     end
 
     # Runs the block until it is true or the time is up; true if it was.

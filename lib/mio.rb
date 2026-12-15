@@ -13,6 +13,7 @@ require_relative "mio/tools"
 require_relative "mio/inferences"
 require_relative "mio/logs"
 require_relative "mio/sessions"
+require_relative "mio/chats"
 require_relative "mio/privacy"
 require_relative "mio/research"
 require_relative "mio/mindsets"
@@ -73,24 +74,28 @@ module Mio
     # --- inside ---
     # Which LLM session each job runs in; chat sessions are cut by time.
     sessions = Sessions.new(db: db, gap_minutes: config.session_gap_minutes)
+    # The family's chat: one job that lives on; messages and events go to it.
+    chats = Chats.new(db: db, sessions: sessions, hub: hub, logger: logger)
     rules = Privacy::Rules.new(path: config.private_terms_path, db: db)
     cleanser = Privacy::Cleanser.new(rules: rules, llm: llm, logger: logger)
     # Proposed by Mio, made active by the family (in the app).
     mindsets = Mindsets::Store.new(config.mindsets_dir, llms: config.llms.to_h { [_1.name, _1.data] }, rules: rules,
                                    definable: -> { Mindsets::DEFINABLE.merge(toolsets.active_all.to_h { [_1.name, _1.toolset] }) })
     logger.info("mindsets: #{config.mindsets_dir}")
-    desk = TaskDesk.new(db: db, cleanser: cleanser, hub: hub, logger: logger)
+    desk = TaskDesk.new(db: db, cleanser: cleanser, logger: logger)
     tools = Tools.new(db: db, assistant_name: persona.name, task_desk: desk, documents: documents,
-                      sessions: sessions, mindsets: mindsets, credentials: credentials, hub: hub, toolsets: toolsets)
+                      sessions: sessions, mindsets: mindsets, credentials: credentials, toolsets: toolsets)
 
-    factory = lambda do |on_status|
+    factory = lambda do |on_status, on_record|
       Agent.new(db: db, llm: llm, tools: tools, persona: persona, config: config, logger: logger, on_status: on_status,
-                sessions: sessions)
+                on_record: on_record, sessions: sessions)
     end
-    # Hands out the inside's jobs to Mindsets: documents to inspect and to tell.
-    router = Router.new(llm: llm, logger: logger)
-    worker = Worker.new(db: db, agent_factory: factory, hub: hub, persona: persona, logger: logger, documents: documents,
-                        sessions: sessions, router: router).start
+    worker = Worker.new(db: db, agent_factory: factory, hub: hub, logger: logger, documents: documents,
+                        sessions: sessions, chats: chats).start
+    chats.on_input = lambda do
+      worker.wake
+      worker.publish_status
+    end
 
     # A fresh Research per task: nothing carries over. The family's toolsets
     # as they are now.
@@ -102,7 +107,7 @@ module Mio
     end
     research_worker = ResearchWorker.new(db: db, research_factory: research_factory, documents: documents, logger: logger,
                                          on_report: -> { worker.wake }, on_status: -> { worker.publish_status },
-                                         sessions: sessions, mindsets: mindsets,
+                                         sessions: sessions, mindsets: mindsets, chats: chats,
                                          router: Router.new(llm: ->(m) { outside_llms[m.llm || config.research_llm] }, mindsets: mindsets,
                                                             logger: logger)).start
     desk.on_queued = lambda do
@@ -115,7 +120,7 @@ module Mio
     auth = Auth.new(db: db, origin: config.auth_origin, client_tokens: Auth.client_tokens?)
     logger.info("sign-in: passkeys at #{auth.origin}")
     logger.warn("sign-in: #{Auth::DEBUG_ENV}=1, so client tokens (bin/client) sign in without a passkey") if auth.client_tokens?
-    App.new(db: db, hub: hub, worker: worker, persona: persona, documents: documents,
+    App.new(db: db, hub: hub, worker: worker, persona: persona, documents: documents, chats: chats,
             sessions: sessions, usage_links: usage_links, auth: auth, logger: logger,
             mindsets: mindsets, credentials: credentials, toolsets: toolsets)
   end

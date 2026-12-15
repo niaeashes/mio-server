@@ -18,9 +18,9 @@ class StatusTest < Minitest::Test
   # A finished job with its inferences.
   def job(kind, status: "done", seconds: 52, error: nil, inferences: [])
     id = case kind
-         when "chat" then @db.enqueue(@db.add_message(role: "user", content: "x")["id"], mindset: "chat")
-         when "research" then @db.enqueue(0, mindset: "research", answer_as: "document")
-         else @db.enqueue(0, mindset: "assistant", input: "x", answer_as: kind == "verdict" ? "verdict" : "reply")
+         when "chat" then @db.enqueue(mindset: "chat")
+         when "research" then @db.enqueue(mindset: "research", answer_as: "document")
+         else @db.enqueue(mindset: "assistant", input: "x", answer_as: kind == "verdict" ? "verdict" : "reply")
          end
     started = Time.now - 600
     raw.execute("UPDATE jobs SET status = ?, error = ?, started_at = ?, finished_at = ? WHERE id = ?",
@@ -44,7 +44,7 @@ class StatusTest < Minitest::Test
   def test_everything_in_one_call
     job("chat", seconds: 52, inferences: [[5000, 200, 10_000], [5100, 100, 5000]])
     job("research", status: "failed", seconds: 190, error: "RuntimeError: #{"x" * 200}")
-    @db.enqueue(0, mindset: "assistant", input: "x", tainted: true, answer_as: "verdict") # still queued
+    @db.enqueue(mindset: "assistant", input: "x", tainted: true, answer_as: "verdict") # still queued
     task("Tomorrow's weather in Tokyo", status: "queued")
     task("Elementary school winter break", status: "done", document: "2026-12-13-0002.md", finished_at: (@now - 3600).iso8601(3))
     task("Sakura Elementary School event", status: "blocked", blocked_reason: "it contains the private term \"sakura elementary school\"", finished_at: (@now - 60).iso8601(3))
@@ -57,7 +57,7 @@ class StatusTest < Minitest::Test
     assert_match(/\A# Job history \(3, newest first\)\n- #3 verdict queued queued at .*\n/, jobs)
     assert_match(/- #2 research failed .* \(3m 10s\) error: RuntimeError: x+…$/, jobs)
     refute_includes jobs, "x" * 81 # errors are short
-    assert_match(/- #1 reply done \d+\/\d+ \d\d:\d\d–\d+\/\d+ \d\d:\d\d \(52s\) 2 inferences, 10100 in \/ 300 out tokens, 20\.0 tokens\/s$/, jobs)
+    assert_match(/- #1 chat done \d+\/\d+ \d\d:\d\d–\d+\/\d+ \d\d:\d\d \(52s\) 2 inferences, 10100 in \/ 300 out tokens, 20\.0 tokens\/s$/, jobs)
 
     assert_includes tasks, "In progress (1):\n- #1 external research queued \"Tomorrow's weather in Tokyo\""
     assert_includes tasks, "Finished in the last 24 hours (newest first):\n- #3 external research blocked from going outside \"Sakura Elementary School event (proposed) (still a proposal; not sent outside)\""
@@ -85,7 +85,7 @@ class StatusTest < Minitest::Test
     out = @tools.status
     assert_equal 3000, out.length
     assert out.end_with?("\n…(rest omitted)")
-    assert_equal 10, out.scan(/^- #\d+ (reply|message|verdict|research) /).size
+    assert_equal 10, out.scan(/^- #\d+ (chat|message|verdict|research) /).size
   end
 
   def test_any_job_may_read_it

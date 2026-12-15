@@ -1,13 +1,13 @@
 module Mio
   # Hands out jobs: for each job, it chooses the Mindset the job goes to,
   # among the candidates the code gives. Nothing else decides a job's
-  # Mindset, except for chat: a reply to a family message always runs
-  # Mindsets::CHAT.
+  # Mindset, except for the family's chat, which always runs Mindsets::CHAT
+  # (Chats).
   #
-  # The jobs it is given: the check of a document from outside; telling the
-  # family a task's result; an outside task, when its job starts
-  # (ResearchWorker). For now every inside job's only candidate is
-  # Mindsets::ASSISTANT.
+  # The jobs it is given: the check of a document from outside; an outside
+  # task, when its job starts (ResearchWorker). For now every inside job's
+  # only candidate is Mindsets::ASSISTANT. A task's result goes to the chat
+  # as an event (Chats#post_event), not as a job.
   #
   # choose: picks among the candidates (mindsets/router.md). It may only
   # pick one of them; for an outside task, the active Mindsets that run
@@ -41,13 +41,6 @@ module Mio
     def inspect_job(task, documents)
       input = Prompts.inspect_document(task, documents) or return nil
       { mindset: assign({ "question" => Tasks.question(task) }).name, input: input, tainted: true, answer_as: "verdict" }
-    end
-
-    # The job that tells the family a task's result (or that it failed),
-    # in the chat, as the task says; under the message that asked, if any.
-    def result_job(task, documents)
-      { mindset: assign({ "question" => Tasks.question(task) }).name, input: Prompts.result(task, documents),
-        tell: Prompts.tell_if?(task) ? "tell_if" : "tell", reply_to: task["reply_to"] }
     end
 
     # candidates: [Mindset], the default first. Returns one of them; with

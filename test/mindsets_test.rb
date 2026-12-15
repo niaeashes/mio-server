@@ -7,7 +7,7 @@ class MindsetsTest < Minitest::Test
   def names(defs) = defs.map { _1.dig(:function, :name) }
 
   def test_every_built_in_tool_is_in_exactly_one_toolset
-    all = [M::RECORDS, M::SESSION, M::TASKS, M::MINDSETS, M::CREDENTIALS, M::FETCH].flat_map(&:tools)
+    all = [M::RECORDS, M::EVENTS, M::SESSION, M::TASKS, M::MINDSETS, M::CREDENTIALS, M::FETCH].flat_map(&:tools)
     assert_equal names(M.catalog).sort, all.sort
     assert_equal all.uniq, all
   end
@@ -16,10 +16,10 @@ class MindsetsTest < Minitest::Test
   # that works), research and the router. What other jobs are (inspect,
   # report, ...) is their cause, not a Mindset.
   def test_the_built_in_mindsets
-    assert_equal %w[create_task status read_history search_history join_previous_session], names(M::CHAT.definitions)
-    assert_equal %w[status read_history search_history], names(M::CHAT.definitions(tainted: true))
+    assert_equal %w[create_task status fetch_events read_history search_history join_previous_session], names(M::CHAT.definitions)
+    assert_equal %w[status fetch_events read_history search_history], names(M::CHAT.definitions(tainted: true))
     assert_equal "inside", M::CHAT.side
-    assert_equal Mio::Tools::DEFINITIONS, M::ASSISTANT.definitions
+    assert_equal Mio::Tools::DEFINITIONS.reject { _1.dig(:function, :name) == "fetch_events" }, M::ASSISTANT.definitions
     assert_equal %w[status read_history search_history], names(M::ASSISTANT.definitions(tainted: true))
     assert_equal Mio::Research::TOOLS, M::RESEARCH.definitions
     assert_equal Mio::Mindsets.read_file(File.join(Mio::Mindsets::DIR, "research.md")).last, M::RESEARCH.prompt

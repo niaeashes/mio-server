@@ -1,4 +1,5 @@
 require "yaml"
+require_relative "prompts"
 
 module Mio
   # What a job may use, and how its tools are narrowed while it runs.
@@ -109,6 +110,10 @@ module Mio
     # --- inside ---
     RECORDS = Toolset.new(name: "records", tools: %w[status read_history search_history],
                           egress: :none, private_input: true, untrusted_output: false, effect: :read)
+    # What happened in the house since (Chats#post_event); only the chat
+    # fetches them. They tell of checked results only.
+    EVENTS = Toolset.new(name: "events", tools: %w[fetch_events],
+                         egress: :none, private_input: true, untrusted_output: false, effect: :read)
     # Moves the job into the session before (Sessions).
     SESSION = Toolset.new(name: "session", tools: %w[join_previous_session],
                           egress: :none, private_input: true, untrusted_output: false, effect: :write)
@@ -151,18 +156,19 @@ module Mio
                   llm: meta["llm"], max_tool_steps: meta["max_tool_steps"], timeout_seconds: meta["timeout_seconds"])
     end
 
-    # Answers the family's chat: every family message is the latest user
-    # message of a chat session run with it, and its answer is the reply.
-    # Only what a reply needs: answer at once, register and check tasks,
-    # find its way in the conversation (the sessions, the history).
+    # The family's chat (Chats): one job that lives on, taking in family
+    # messages and events. Only what a reply needs: answer at once, register
+    # and check tasks, hear what happened, find its way in the conversation
+    # (the sessions, the history).
     CHAT_PROMPT = <<~MD
       # This conversation
-      - You are in the family's chat. The latest user message is from a family member, and you are answering it.
-      - Your final answer (what you write without calling a tool) is sent to the user as it is, as your reply in the chat. Nothing else reaches them: not your thinking, not your tool calls or their results. Whatever they need to know goes in that answer.
+      - You are in the family's chat. User messages are from family members.
+      - Your final answer (what you write without calling a tool) is sent to them as it is, as your reply in the chat. Nothing else reaches them: not your thinking, not your tool calls or their results. Whatever they need to know goes in that answer.
+      - What happened in the house (a task finished, its result checked) comes as the result of fetch_events: facts you fetched, not messages from the family. Tell the family what is worth telling. An event that says to tell only if worth it, and is not: answer only #{Prompts::NOTHING_TO_SAY}, and nothing is sent.
       - Here you can: answer right away; register research with create_task; check how tasks and the rest stand with status; read earlier conversation with read_history / search_history; join the session before with join_previous_session.
       - Anything else cannot be done from here. Say so; do not pretend to have done it.
     MD
-    CHAT = Mindset.new(name: "chat", toolsets: [RECORDS, SESSION, TASKS], prompt: CHAT_PROMPT.strip,
+    CHAT = Mindset.new(name: "chat", toolsets: [RECORDS, EVENTS, SESSION, TASKS], prompt: CHAT_PROMPT.strip,
                        description: "Replies to the family in the chat")
     # The simplest one that works, there from the start: the persona's
     # voice, with the conversation as context. The Router gives it any
@@ -183,7 +189,7 @@ module Mio
     # Shipped Mindsets the family may replace with their own of the same name.
     PRESETS = [RESEARCH, ROUTER].to_h { [_1.name, _1] }.freeze
     # Every built-in toolset (a family's may not take their names).
-    TOOLSETS = [RECORDS, SESSION, TASKS, MINDSETS, CREDENTIALS, FETCH].freeze
+    TOOLSETS = [RECORDS, EVENTS, SESSION, TASKS, MINDSETS, CREDENTIALS, FETCH].freeze
 
     # An inside Mindset by name (a job's mindset).
     def self.inside(name) = INSIDE.fetch(name.to_s) { raise ArgumentError, "#{name} is not a Mindset of the inside" }

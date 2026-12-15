@@ -25,10 +25,11 @@ class ClientTest < Minitest::Test
     @auth = Mio::Auth.new(db: @db, origin: ORIGIN, client_tokens: true)
     @user, = sign_in_user(@db)
     worker = Struct.new(:x) { def wake; end; def publish_status; end }.new
-    @app = Mio::App.new(db: @db, hub: Mio::Hub.new, worker: worker, persona: persona, auth: @auth)
+    @chats = chats_for(@db)
+    @app = Mio::App.new(db: @db, hub: Mio::Hub.new, worker: worker, persona: persona, auth: @auth, chats: @chats)
     @token = @auth.issue_token(@user["id"], device: "bin/client")
     @now = 0
-    # Each wait: the worker answers the oldest unanswered family message.
+    # Each wait: what @on_sleep does (the worker answering).
     @tools = MioClient::Tools.new(RackAPI.new(@app, @token), clock: -> { @now }, sleeper: lambda { |s|
       @now += s
       @on_sleep&.call
@@ -109,7 +110,7 @@ class ClientTest < Minitest::Test
                       { jsonrpc: "2.0", id: 2, method: "tools/list" },
                       { jsonrpc: "2.0", id: 3, method: "nope" })
     assert_equal "2025-03-26", init["result"]["protocolVersion"]
-    assert_equal %w[send_message get_messages api], list["result"]["tools"].map { _1["name"] }
+    assert_equal %w[send_message get_records api], list["result"]["tools"].map { _1["name"] }
     assert_equal(-32_601, rpc({ jsonrpc: "2.0", id: 3, method: "nope" }).first["error"]["code"])
   end
 
@@ -121,7 +122,7 @@ class ClientTest < Minitest::Test
     out = StringIO.new
     MioClient::Server.new(@tools, input: StringIO.new("#{line}\n".b.force_encoding(Encoding::US_ASCII)), output: out).run
     res = JSON.parse(JSON.parse(out.string)["result"]["content"][0]["text"])
-    assert_equal "こんにちは", res["message"]["content"]
+    assert_equal "こんにちは", res["record"]["content"]
   end
 
   # A message that fails is answered with an error and the next one is still
@@ -138,34 +139,55 @@ class ClientTest < Minitest::Test
     assert_equal({ "jsonrpc" => "2.0", "id" => 2, "result" => {} }, ping)
   end
 
-  def test_send_message_waits_for_the_reply
-    @on_sleep = lambda do
+  # The chat answers, as the worker would: a tool call, its result, the answer; then it waits.
+  def answer_as_the_worker(text, fail: false)
+    lambda do
       job = @db.claim_job(outside: false) or return
-      @db.add_message(role: "assistant", content: "Hello, Emma", reply_to: job["reply_to"])
-      @db.finish_job(job["id"], status: "done")
+      if fail
+        @db.finish_job(job["id"], status: "failed", error: "x")
+        next
+      end
+      s = job["session"]
+      @db.add_record(session_id: s, role: "assistant", origin: "model", content: "",
+                     tool_calls: [{ "id" => "c", "function" => { "name" => "status", "arguments" => {} } }])
+      @db.add_record(session_id: s, role: "tool", origin: "model", content: "ok", tool_call_id: "c", name: "status")
+      @db.add_record(session_id: s, role: "assistant", origin: "model", content: text, said: true)
+      @db.rest_job(job["id"])
     end
+  end
+
+  def test_send_message_waits_for_the_reply
+    @on_sleep = answer_as_the_worker("Hello, Emma")
     res, error = tool("send_message", { content: "Hi" })
     refute error
     assert res["replied"]
-    assert_equal "Emma", res["message"]["speaker_name"]
-    assert_equal [%w[ack Got\ it], ["chat", "Hello, Emma"]], res["messages"].map { _1.values_at("kind", "content") }
+    assert_equal "waiting", res["state"]
+    assert_equal ["Emma", "family"], res["record"].values_at("speaker_name", "origin")
+    assert_equal [["assistant", ""], ["tool", "ok"], ["assistant", "Hello, Emma"]], res["records"].map { _1.values_at("role", "content") }
 
-    # No reply: gives up after wait_seconds.
+    # It failed: that is settled too, with the state.
+    @on_sleep = answer_as_the_worker(nil, fail: true)
+    res, = tool("send_message", { content: "Again" })
+    assert res["replied"]
+    assert_equal "failed", res["state"]
+    assert_empty res["records"]
+
+    # Nothing happens: gives up after wait_seconds.
     @on_sleep = nil
-    res, = tool("send_message", { content: "Again", wait_seconds: 3 })
+    res, = tool("send_message", { content: "And again", wait_seconds: 3 })
     refute res["replied"]
-    assert_equal ["ack"], res["messages"].map { _1["kind"] }
+    assert_equal "queued", res["state"]
 
     res, error = tool("send_message", { content: " " })
     assert error
     assert_equal 400, res["status"]
   end
 
-  def test_get_messages_and_api
-    @db.add_message(role: "user", content: "one")
-    last = @db.add_message(role: "assistant", content: "two")
-    assert_equal %w[one two], tool("get_messages", {})[0]["messages"].map { _1["content"] }
-    assert_empty tool("get_messages", { after: last["id"], wait_seconds: 2 })[0]["messages"]
+  def test_get_records_and_api
+    last = exchange(@db, @chats, "one", "two")
+    last = @db.last_record(last["session_id"])
+    assert_equal %w[one two], tool("get_records", {})[0]["records"].map { _1["content"] }
+    assert_empty tool("get_records", { after: last["id"], wait_seconds: 2 })[0]["records"]
     assert_equal 2, @now
 
     res, error = tool("api", { method: "GET", path: "/api/session" })
@@ -174,7 +196,7 @@ class ClientTest < Minitest::Test
     res, error = tool("api", { method: "GET", path: "/api/documents/checked/nothing" })
     assert error
     assert_equal 404, res["status"]
-    assert_equal ["/api/events is a never-ending stream; use get_messages", true], tool("api", { method: "GET", path: "/api/events" })
+    assert_equal ["/api/events is a never-ending stream; use get_records", true], tool("api", { method: "GET", path: "/api/events" })
     assert tool("api", { method: "GET", path: "/auth/login" })[1]
   end
 end

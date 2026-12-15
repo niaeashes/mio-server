@@ -155,16 +155,16 @@ class CredentialsTest < Minitest::Test
 
   # --- the chat asks; the app enters ---
 
-  def tools = Mio::Tools.new(db: @db, credentials: @store, hub: Mio::Hub.new)
+  def tools = Mio::Tools.new(db: @db, credentials: @store)
 
+  # The form is the call itself, in the chat's record: the app draws it.
   def test_the_chat_puts_a_form_in_the_chat
-    ask = @db.add_message(role: "user", content: "Set up search", speaker_name: "Emma")
+    ask = say(chats_for(@db), "Set up search")
     out = tools.call("request_credential", { "name" => "tavily" }, { speaker: "Emma", message_id: ask["id"] })
+    assert_includes out, "Put a form for tavily in the chat"
     assert_includes out, "only to https://api.tavily.com"
-    form = @db.messages.last
-    assert_equal ["credential_request", "tavily", ask["id"]], form.values_at("kind", "credential", "reply_to")
+    assert_equal [ask["id"]], @db.records.map { _1["id"] } # nothing else written
     assert_equal ["requested", "Emma"], @store.list.first.values_at("status", "requested_by")
-    assert_equal [[ask["id"]]], @db.history_turns(before: 1000).map { |t| t.map { _1["id"] } } # the form is not history
     assert_includes tools.status, "- tavily (Web search; used by web, sent only to https://api.tavily.com): asked for"
 
     assert_includes tools.call("request_credential", { "name" => "tavily" }, { message_id: 0 }), "only when replying"
@@ -191,11 +191,10 @@ class CredentialsTest < Minitest::Test
     assert_equal "set", JSON.parse(body)["credential"]["status"]
     refute_includes body, KEY
     refute_includes call.("/api/credentials")[1], KEY
-    assert_equal ["credential_note", "tavily"], @db.messages.last.values_at("kind", "credential")
     assert_equal 204, call.("/api/credentials/tavily", "DELETE")[0]
     assert_equal 404, call.("/api/credentials/tavily", "DELETE")[0]
     assert_equal "revoked", @store.list.first["status"]
     refute_includes io.string, KEY # the server never logs it
-    refute_includes JSON.generate(@db.messages), KEY
+    refute_includes JSON.generate(@db.records), KEY
   end
 end

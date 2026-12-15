@@ -9,35 +9,65 @@ module Mio
   # One connection shared behind a mutex: traffic is tiny, correctness matters more.
   class DB
     SCHEMA = <<~SQL
-      CREATE TABLE IF NOT EXISTS messages (
-        id         INTEGER PRIMARY KEY AUTOINCREMENT,
-        role       TEXT NOT NULL,             -- user / assistant
-        kind       TEXT NOT NULL DEFAULT 'chat', -- chat / ack / error / research ("Researching: …") / document_link ("Document: …") / credential_request (a form in the app) / credential_note (set / revoked)
-        speaker    TEXT,                      -- who sent it (user messages): "user:<id>" (passkey sign-in)
+      -- The record: what each LLM session is made of, one entry at a time, as
+      -- it happened (see Records). The chat is drawn from it; what is sent
+      -- to a model is chosen from it (Agent). The old messages table, if a
+      -- DB has one, is left as it was and no longer read.
+      CREATE TABLE IF NOT EXISTS records (
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id   INTEGER NOT NULL,          -- sessions.id
+        seq          INTEGER NOT NULL,          -- its place in the session, from 1
+        role         TEXT NOT NULL,             -- user / assistant / tool (never system)
+        origin       TEXT NOT NULL,             -- family (a family member wrote it) / model (the model answered it) / system (the server put it there: a job's input, an event delivered as fetch_events, a tool call cut off)
+        content      TEXT,                      -- user: as written (the time is added when sent); assistant: what the model said; tool: the result
+        tool_calls   TEXT,                      -- assistant: JSON [{id, function: {name, arguments}}]
+        tool_call_id TEXT,                      -- tool: the call it answers
+        name         TEXT,                      -- tool: the tool's name
+        speaker      TEXT,                      -- family: "user:<id>"
         speaker_name TEXT,
-        user_id    INTEGER,                   -- users.id of the sender
-        content    TEXT NOT NULL,
-        reply_to   INTEGER,                   -- assistant messages: the user message answered
-        document   TEXT,                      -- document_link: the document's file name
-        credential TEXT,                      -- credential_request / credential_note: the credential's name
-        actions    TEXT,                      -- assistant chat: JSON [{id, name, arguments, result}], what its job changed
-        created_at TEXT NOT NULL
+        user_id      INTEGER,
+        job_id       INTEGER,                   -- the job that wrote it (NULL: a family message)
+        said         INTEGER NOT NULL DEFAULT 0, -- 1: part of the conversation (a family message, or what Mio said to them); what the history tools read and search
+        created_at   TEXT NOT NULL,
+        UNIQUE (session_id, seq)
       );
+      CREATE INDEX IF NOT EXISTS records_said ON records(said, id);
+      -- Full-text index over what was said. trigram works for Japanese, which
+      -- has no spaces; terms shorter than 3 characters fall back to LIKE (see
+      -- search_records).
+      CREATE VIRTUAL TABLE IF NOT EXISTS records_fts USING fts5(
+        content, content='records', content_rowid='id', tokenize='trigram'
+      );
+      CREATE TRIGGER IF NOT EXISTS records_fts_insert AFTER INSERT ON records WHEN new.said = 1 BEGIN
+        INSERT INTO records_fts (rowid, content) VALUES (new.id, new.content);
+      END;
+      -- What happened in the house that the chat should hear of (see
+      -- Chats#post_event). Delivered to the chat running then, as the result
+      -- of fetch_events.
+      CREATE TABLE IF NOT EXISTS events (
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind         TEXT NOT NULL,             -- task_finished
+        body         TEXT NOT NULL,             -- JSON
+        created_at   TEXT NOT NULL,
+        session_id   INTEGER,                   -- the chat session it was delivered to; NULL: not yet
+        delivered_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS events_pending ON events(session_id, id);
       -- One run of one Mindset: an input, the tools it may use, and what its
       -- answer (the model's last turn) is for, all decided when it is made.
       CREATE TABLE IF NOT EXISTS jobs (
         id          INTEGER PRIMARY KEY AUTOINCREMENT,
-        message_id  INTEGER NOT NULL,         -- the family message it answers (its input); 0 when none
-        mindset     TEXT NOT NULL,            -- the Mindset it went to, decided by whoever made it (chat for a family message; else the Router): inside (Mindsets::INSIDE) or outside (research, a family Mindset)
-        input       TEXT,                     -- what it takes in when it answers no family message (Prompts); NULL for outside jobs (their task's card)
+        message_id  INTEGER NOT NULL,         -- no longer used (0); kept for older DBs
+        mindset     TEXT NOT NULL,            -- the Mindset it went to, decided by whoever made it (chat for the family's chat; else the Router): inside (Mindsets::INSIDE) or outside (research, a family Mindset)
+        input       TEXT,                     -- what it takes in, when it is not a chat (Prompts); its session's first record. NULL for outside jobs (their task's card)
         tainted     INTEGER NOT NULL DEFAULT 0, -- 1: its input is untrusted (a document from outside): it starts tainted
-        answer_as   TEXT NOT NULL DEFAULT 'reply', -- what its answer is for: reply (said in the chat) / verdict (on its task's document) / document (its task's result, outside)
-        tell        TEXT NOT NULL DEFAULT 'tell', -- a reply: tell (always) / tell_if (only when there is something to tell)
-        reply_to    INTEGER,                  -- a reply: the family message it answers in the chat
-        status      TEXT NOT NULL,            -- queued / running / done / failed
-        state       TEXT,                     -- JSON checkpoint of the agent loop; cleared when the job ends
+        answer_as   TEXT NOT NULL DEFAULT 'reply', -- what its answer is for: reply (the chat) / verdict (on its task's document) / document (its task's result, outside)
+        tell        TEXT NOT NULL DEFAULT 'tell', -- no longer used
+        reply_to    INTEGER,                  -- no longer used
+        status      TEXT NOT NULL,            -- queued / running / done / failed; a chat also waiting (for its next input), and failed is not its end (Chats)
+        state       TEXT,                     -- outside jobs: JSON checkpoint of the research loop; cleared when the job ends
         payload     TEXT,                     -- JSON {task_id} of the task it is for
-        session     INTEGER,                  -- the session it runs in (sessions.id); set when it starts
+        session     INTEGER,                  -- the session it runs in (sessions.id); a chat's is set when it is made
         error       TEXT,
         created_at  TEXT NOT NULL,
         started_at  TEXT,
@@ -63,14 +93,16 @@ module Mio
       CREATE INDEX IF NOT EXISTS inferences_job ON inferences(job_id);
       CREATE INDEX IF NOT EXISTS inferences_started ON inferences(started_at);
       -- One LLM session: one continuous history sent to a model (see
-      -- Sessions). Jobs run in one, log lines belong to one.
+      -- Sessions). Jobs run in one, log lines and records belong to one.
       CREATE TABLE IF NOT EXISTS sessions (
         id               INTEGER PRIMARY KEY AUTOINCREMENT,
-        kind             TEXT NOT NULL,       -- the Mindset its jobs run (chat / assistant / report / research ...)
+        kind             TEXT NOT NULL,       -- chat, or what its job's answer is for (verdict), or the Mindset of an outside job (research ...)
         started_at       TEXT NOT NULL,
-        start_message_id INTEGER,             -- chat: the first message of its history
-        parent_id        INTEGER,             -- research / report: the session the task was asked in
-        joined_into      INTEGER              -- chat: the session it was joined into (its jobs and logs moved there)
+        start_message_id INTEGER,             -- no longer used
+        parent_id        INTEGER,             -- research / verdict: the session the task was asked in
+        joined_into      INTEGER,             -- no longer used (older DBs: the session it was joined into)
+        continues        INTEGER,             -- chat: the session before, joined with join_previous_session; the model sees that one first
+        window_start     INTEGER              -- chat: the first record sent to the model (Agent#window)
       );
       -- What the server logged (Logs::Recorder), with the job and session
       -- it was logged in (NULL: outside any job). Deleted after logs.keep_days.
@@ -84,15 +116,6 @@ module Mio
       );
       CREATE INDEX IF NOT EXISTS logs_session ON logs(session, id);
       CREATE INDEX IF NOT EXISTS logs_at ON logs(at);
-      -- Full-text index over chat messages (not acks/errors). trigram works
-      -- for Japanese, which has no spaces; terms shorter than 3 characters
-      -- fall back to LIKE (see search_messages).
-      CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
-        content, content='messages', content_rowid='id', tokenize='trigram'
-      );
-      CREATE TRIGGER IF NOT EXISTS messages_fts_insert AFTER INSERT ON messages WHEN new.kind = 'chat' BEGIN
-        INSERT INTO messages_fts (rowid, content) VALUES (new.id, new.content);
-      END;
       -- Work the family asked for (see Tasks). scope: external (its content
       -- goes out; cleansed first) / internal (stays in the house).
       -- proposed is what the model wrote; content is what the task works
@@ -106,9 +129,9 @@ module Mio
         requested_by   TEXT,
         origin         TEXT NOT NULL,         -- what asked for it: chat / report
         origin_job_id  INTEGER,
-        reply_to       INTEGER,               -- chat: the family message that asked
-        url_sources    TEXT,                  -- JSON {url => message id it was pasted in}; stays inside
-        status         TEXT NOT NULL,         -- proposed / cleansed / queued / running / done / failed / blocked
+        reply_to       INTEGER,               -- chat: the family message (records.id) it was asked after
+        url_sources    TEXT,                  -- JSON {url => records.id of the family message it was pasted in}; stays inside
+        status         TEXT NOT NULL,         -- proposed / cleansed / queued / running (until its result is checked) / done / failed / blocked
         tell           TEXT,                  -- tell (always tell the family) / tell_if (only when there is something to tell)
         blocked_reason TEXT,
         document       TEXT,                  -- the result's file name (see Documents)
@@ -196,6 +219,7 @@ module Mio
       @db.busy_timeout = 5000
       @db.execute("PRAGMA journal_mode=WAL") unless path == ":memory:"
       @db.execute_batch(SCHEMA)
+      migrate
       @mutex = Mutex.new
     end
 
@@ -203,112 +227,157 @@ module Mio
 
     def sync(&) = @mutex.synchronize(&)
 
-    # --- messages -----------------------------------------------------------
+    # --- records (see Records) ----------------------------------------------
 
-    # actions: what the job behind an assistant reply changed (Agent#actions).
-    def add_message(role:, content:, kind: "chat", speaker: nil, speaker_name: nil, user_id: nil, reply_to: nil, document: nil,
-                    actions: nil, credential: nil)
-      actions = actions && !actions.empty? ? JSON.generate(actions) : nil
+    # Appends one record at the end of its session. tool_calls: [{id,
+    # function: {name, arguments}}]. said: whether it is part of the
+    # conversation (Records.said?).
+    def add_record(session_id:, role:, origin:, content: nil, tool_calls: nil, tool_call_id: nil, name: nil, speaker: nil,
+                   speaker_name: nil, user_id: nil, job_id: nil, said: false)
+      calls = tool_calls && !tool_calls.empty? ? JSON.generate(tool_calls) : nil
       sync do
-        @db.execute(<<~SQL, [role, kind, speaker, speaker_name, user_id, content, reply_to, document, actions, credential, now])
-          INSERT INTO messages (role, kind, speaker, speaker_name, user_id, content, reply_to, document, actions, credential, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        SQL
-        row(@db.execute("SELECT * FROM messages WHERE id = ?", [@db.last_insert_row_id]).first)
+        @db.transaction do
+          seq = @db.get_first_value("SELECT COALESCE(MAX(seq), 0) + 1 FROM records WHERE session_id = ?", [session_id])
+          @db.execute(<<~SQL, [session_id, seq, role, origin, content, calls, tool_call_id, name, speaker, speaker_name, user_id, job_id, said ? 1 : 0, now])
+            INSERT INTO records (session_id, seq, role, origin, content, tool_calls, tool_call_id, name, speaker, speaker_name, user_id,
+                                 job_id, said, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          SQL
+        end
+        record_row(@db.execute("SELECT * FROM records WHERE id = ?", [@db.last_insert_row_id]).first)
       end
     end
 
-    def message(id) = sync { row(@db.execute("SELECT * FROM messages WHERE id = ?", [id]).first) }
+    def record(id) = sync { record_row(@db.execute("SELECT * FROM records WHERE id = ?", [id]).first) }
 
-    def messages(after: nil, limit: 100)
+    # Records in id order: the latest `limit`, or those after `after`. Of
+    # one session, or (chat_only) of chat sessions only.
+    def records(after: nil, session: nil, chat_only: false, limit: 100)
+      conds = []
+      params = []
+      if session
+        conds << "session_id = ?"
+        params << session
+      end
+      conds << "session_id IN (SELECT id FROM sessions WHERE kind = 'chat')" if chat_only
+      if after
+        conds << "id > ?"
+        params << after
+      end
+      where = conds.empty? ? "" : "WHERE #{conds.join(" AND ")}"
       sync do
         rows = if after
-          @db.execute("SELECT * FROM messages WHERE id > ? ORDER BY id LIMIT ?", [after, limit])
+          @db.execute("SELECT * FROM records #{where} ORDER BY id LIMIT ?", [*params, limit])
         else
-          @db.execute("SELECT * FROM (SELECT * FROM messages ORDER BY id DESC LIMIT ?) ORDER BY id", [limit])
+          @db.execute("SELECT * FROM (SELECT * FROM records #{where} ORDER BY id DESC LIMIT ?) ORDER BY id", [*params, limit])
         end
-        rows.map { row(_1) }
+        rows.map { record_row(_1) }
       end
     end
 
-    # Conversation turns for the LLM: each user chat message with id in
-    # [from, before), followed by the reply to it, as [[user, reply...], ...].
-    # Acks and errors are UI-only. Grouping by thread keeps roles alternating
-    # even when several messages were sent before the first reply arrived.
-    # Assistant chat messages that answer nothing (a report speaking up)
-    # are turns of their own, [[assistant]], in id order.
-    # With limit, only the last `limit` user turns (and the unanswering
-    # messages after the first of them).
-    def history_turns(before:, from: 0, limit: nil)
+    # Every record of these sessions, in id order.
+    def session_records(ids)
+      ids = Array(ids)
+      return [] if ids.empty?
       sync do
-        users = if limit
-          @db.execute(<<~SQL, [from, before, limit]).reverse
-            SELECT * FROM messages
-            WHERE role = 'user' AND kind = 'chat' AND id >= ? AND id < ?
-            ORDER BY id DESC LIMIT ?
-          SQL
-        else
-          @db.execute(<<~SQL, [from, before])
-            SELECT * FROM messages
-            WHERE role = 'user' AND kind = 'chat' AND id >= ? AND id < ?
-            ORDER BY id
-          SQL
-        end
-        lower = limit && users.any? ? users.first["id"] : from
-        spoken = @db.execute(<<~SQL, [lower, before]).map { [row(_1)] }
-          SELECT * FROM messages
-          WHERE role = 'assistant' AND kind = 'chat' AND reply_to IS NULL AND id >= ? AND id < ?
-          ORDER BY id
-        SQL
-        next spoken if users.empty?
-        ids = users.map { _1["id"] }
-        replies = @db.execute(<<~SQL, ids).group_by { _1["reply_to"] }
-          SELECT * FROM messages
-          WHERE role = 'assistant' AND kind = 'chat' AND reply_to IN (#{(["?"] * ids.size).join(",")})
-          ORDER BY id
-        SQL
-        turns = users.map { |u| [row(u), *Array(replies[u["id"]]).map { row(_1) }] }
-        (turns + spoken).sort_by { _1.first["id"] }
+        @db.execute("SELECT * FROM records WHERE session_id IN (#{(["?"] * ids.size).join(",")}) ORDER BY id", ids).map { record_row(_1) }
       end
     end
 
-    # An id greater than every message's, for a prompt that is not stored.
-    def next_message_id = sync { @db.get_first_value("SELECT COALESCE(MAX(id), 0) + 1 FROM messages") }
+    def last_record(session_id)
+      sync { record_row(@db.execute("SELECT * FROM records WHERE session_id = ? ORDER BY id DESC LIMIT 1", [session_id]).first) }
+    end
 
-    # Number of turns (user chat messages) before the given id, and when the
-    # oldest of them was sent.
-    def turns_summary(before:)
+    # The latest / first record of the session that was said (a family
+    # message, or what Mio said); family: only family messages.
+    def last_said(session_id, family: false)
+      sync { record_row(@db.execute("SELECT * FROM records WHERE session_id = ? AND said = 1 #{FAMILY if family} ORDER BY id DESC LIMIT 1", [session_id]).first) }
+    end
+
+    def first_said(session_id, family: false)
+      sync { record_row(@db.execute("SELECT * FROM records WHERE session_id = ? AND said = 1 #{FAMILY if family} ORDER BY id LIMIT 1", [session_id]).first) }
+    end
+
+    # Whether a family message came into the session after record `id`.
+    def family_record_after?(session_id, id)
+      sync { !@db.execute("SELECT 1 FROM records WHERE session_id = ? AND id > ? #{FAMILY} LIMIT 1", [session_id, id]).empty? }
+    end
+
+    # What was said with id in [from, before), in id order. With limit, from
+    # the last `limit` family messages on (and what was said after the first
+    # of them).
+    def said_records(before:, from: 0, limit: nil)
       sync do
-        r = @db.execute("SELECT COUNT(*) AS n, MIN(created_at) AS oldest FROM messages WHERE role = 'user' AND kind = 'chat' AND id < ?", [before]).first
+        if limit
+          first = @db.execute("SELECT id FROM records WHERE said = 1 #{FAMILY} AND id >= ? AND id < ? ORDER BY id DESC LIMIT 1 OFFSET ?",
+                              [from, before, limit - 1]).first
+          from = first["id"] if first
+        end
+        @db.execute("SELECT * FROM records WHERE said = 1 AND id >= ? AND id < ? ORDER BY id", [from, before]).map { record_row(_1) }
+      end
+    end
+
+    # How many family messages there are before the given id, and when the
+    # oldest of them was written.
+    def said_summary(before:)
+      sync do
+        r = @db.execute("SELECT COUNT(*) AS n, MIN(created_at) AS oldest FROM records WHERE said = 1 #{FAMILY} AND id < ?", [before]).first
         { count: r["n"], oldest_at: r["oldest"] }
       end
     end
 
-    # Chat messages (both sides) matching any of the terms, belonging to turns
-    # before `before`. Messages matching more terms come first, then newer ones.
-    def search_messages(terms, before:, limit:)
+    # What was said (both sides) before `before`, matching any of the terms.
+    # Records matching more terms come first, then newer ones.
+    def search_records(terms, before:, limit:)
       return [] if terms.empty?
       conds = []
       params = []
       terms.each do |t|
         if t.length >= 3
-          conds << "(m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?))"
+          conds << "(r.id IN (SELECT rowid FROM records_fts WHERE records_fts MATCH ?))"
           params << %("#{t.gsub('"', '""')}")
         else
-          conds << "(m.content LIKE ? ESCAPE '\\')"
+          conds << "(r.content LIKE ? ESCAPE '\\')"
           params << "%#{t.gsub(/[\\%_]/) { "\\#{_1}" }}%"
         end
       end
       sync do
-        @db.execute(<<~SQL, [*params, before, limit]).map { row(_1).except("score") }
+        @db.execute(<<~SQL, [*params, before, limit]).map { record_row(_1.except("score")) }
           SELECT * FROM (
-            SELECT m.*, (#{conds.join(" + ")}) AS score FROM messages m
-            WHERE m.kind = 'chat' AND COALESCE(m.reply_to, m.id) < ?
+            SELECT r.*, (#{conds.join(" + ")}) AS score FROM records r
+            WHERE r.said = 1 AND r.id < ?
           ) WHERE score > 0
           ORDER BY score DESC, id DESC LIMIT ?
         SQL
       end
     end
+
+    # --- events (see Chats) ---------------------------------------------------
+
+    def add_event(kind, body)
+      sync do
+        @db.execute("INSERT INTO events (kind, body, created_at) VALUES (?, ?, ?)", [kind, JSON.generate(body), now])
+        event_row(@db.execute("SELECT * FROM events WHERE id = ?", [@db.last_insert_row_id]).first)
+      end
+    end
+
+    def pending_events? = sync { !@db.execute("SELECT 1 FROM events WHERE session_id IS NULL LIMIT 1").empty? }
+
+    # The events not delivered yet, marked delivered to this session, in one
+    # transaction (each is delivered once).
+    def take_events(session_id)
+      sync do
+        rows = []
+        @db.transaction do
+          rows = @db.execute("SELECT * FROM events WHERE session_id IS NULL ORDER BY id")
+          @db.execute("UPDATE events SET session_id = ?, delivered_at = ? WHERE session_id IS NULL AND id <= ?",
+                      [session_id, now, rows.last["id"]]) unless rows.empty?
+        end
+        rows.map { event_row(_1) }
+      end
+    end
+
+    def events = sync { @db.execute("SELECT * FROM events ORDER BY id").map { event_row(_1) } }
 
     # --- meta ---------------------------------------------------------------
 
@@ -322,8 +391,9 @@ module Mio
 
     # mindset: the name of the Mindset it goes to, decided by whoever makes
     # the job; never guessed here. spec: its input and the rest (insert_job).
-    def enqueue(message_id, mindset:, payload: nil, **spec)
-      sync { insert_job(message_id, mindset, payload, spec) }
+    # Returns the job's id.
+    def enqueue(mindset:, payload: nil, **spec)
+      sync { insert_job(mindset, payload, spec) }
     end
 
     # Oldest queued job, marked running atomically. outside: false takes only
@@ -332,7 +402,8 @@ module Mio
       sync do
         job = @db.execute("SELECT * FROM jobs WHERE status = 'queued' #{side_filter(outside)} ORDER BY id LIMIT 1").first
         next nil unless job
-        @db.execute("UPDATE jobs SET status = 'running', started_at = ? WHERE id = ?", [now, job["id"]])
+        @db.execute("UPDATE jobs SET status = 'running', started_at = COALESCE(started_at, ?), error = NULL WHERE id = ?",
+                    [now, job["id"]])
         job_row(job.merge("status" => "running"))
       end
     end
@@ -347,6 +418,42 @@ module Mio
     # The checkpoint is only for resuming: an ended job does not keep it.
     def finish_job(id, status:, error: nil)
       sync { @db.execute("UPDATE jobs SET status = ?, error = ?, finished_at = ?, state = NULL WHERE id = ?", [status, error, now, id]) }
+    end
+
+    # A chat that has answered everything waits for its next input
+    # (running -> waiting); false when it was not running.
+    def rest_job(id)
+      sync do
+        @db.execute("UPDATE jobs SET status = 'waiting', finished_at = ? WHERE id = ? AND status = 'running'", [now, id])
+        @db.changes == 1
+      end
+    end
+
+    # A chat with new input goes back to the queue (waiting / failed ->
+    # queued); false when it was not waiting for it (running or ended).
+    def wake_job(id)
+      sync do
+        @db.execute("UPDATE jobs SET status = 'queued' WHERE id = ? AND status IN ('waiting', 'failed')", [id])
+        @db.changes == 1
+      end
+    end
+
+    # The newest chat job that has not ended (queued / running / waiting /
+    # failed), or nil.
+    def latest_chat_job
+      sync do
+        r = @db.execute("SELECT * FROM jobs WHERE mindset = 'chat' AND message_id = 0 AND status != 'done' ORDER BY id DESC LIMIT 1").first
+        r && job_row(r)
+      end
+    end
+
+    # Ends the chat jobs that have not ended, but `except` (a new chat
+    # took over; a running one ends when it next rests).
+    def end_chat_jobs(except:)
+      sync do
+        @db.execute("UPDATE jobs SET status = 'done', finished_at = ? WHERE mindset = 'chat' AND status IN ('queued', 'waiting', 'failed') AND id != ?",
+                    [now, except])
+      end
     end
 
     def job(id) = sync { (r = @db.execute("SELECT * FROM jobs WHERE id = ?", [id]).first) && job_row(r) }
@@ -454,10 +561,9 @@ module Mio
 
     # --- sessions (see Sessions) ------------------------------------------
 
-    def add_session(kind:, start_message_id: nil, parent_id: nil)
+    def add_session(kind:, parent_id: nil)
       sync do
-        @db.execute("INSERT INTO sessions (kind, started_at, start_message_id, parent_id) VALUES (?, ?, ?, ?)",
-                    [kind, now, start_message_id, parent_id])
+        @db.execute("INSERT INTO sessions (kind, started_at, parent_id) VALUES (?, ?, ?)", [kind, now, parent_id])
         row(@db.execute("SELECT * FROM sessions WHERE id = ?", [@db.last_insert_row_id]).first)
       end
     end
@@ -468,38 +574,20 @@ module Mio
       sync { @db.execute("UPDATE jobs SET session = ? WHERE id = ?", [session_id, job_id]) }
     end
 
-    # The newest chat session not joined into another.
-    def latest_chat_session
-      sync { row(@db.execute("SELECT * FROM sessions WHERE kind = 'chat' AND joined_into IS NULL ORDER BY id DESC LIMIT 1").first) }
-    end
-
-    # The chat session just before this one (not joined into another).
+    # The chat session just before this one.
     def previous_chat_session(id)
-      sync do
-        row(@db.execute("SELECT * FROM sessions WHERE kind = 'chat' AND joined_into IS NULL AND id < ? ORDER BY id DESC LIMIT 1", [id]).first)
-      end
+      sync { row(@db.execute("SELECT * FROM sessions WHERE kind = 'chat' AND id < ? ORDER BY id DESC LIMIT 1", [id]).first) }
     end
 
-    # Whether another session was joined into this one.
-    def session_absorbed?(id) = sync { !@db.execute("SELECT 1 FROM sessions WHERE joined_into = ? LIMIT 1", [id]).empty? }
+    # The session that continues this one (joined it), or nil.
+    def continued_by(id) = sync { row(@db.execute("SELECT * FROM sessions WHERE continues = ? LIMIT 1", [id]).first) }
 
-    # Joins session `id` into `into`: its jobs, log lines and children move
-    # there, in one transaction.
-    def join_session(id, into:)
-      sync do
-        @db.transaction do
-          @db.execute("UPDATE sessions SET joined_into = ? WHERE id = ?", [into, id])
-          @db.execute("UPDATE sessions SET parent_id = ? WHERE parent_id = ?", [into, id])
-          @db.execute("UPDATE jobs SET session = ? WHERE session = ?", [into, id])
-          @db.execute("UPDATE logs SET session = ? WHERE session = ?", [into, id])
-        end
-      end
+    # Session `id` continues `prev` from now on (join_previous_session).
+    def continue_session(id, prev)
+      sync { @db.execute("UPDATE sessions SET continues = ?, window_start = NULL WHERE id = ?", [prev, id]) }
     end
 
-    # The latest chat message (either side) before this id.
-    def last_chat_message_before(id)
-      sync { row(@db.execute("SELECT * FROM messages WHERE kind = 'chat' AND id < ? ORDER BY id DESC LIMIT 1", [id]).first) }
-    end
+    def set_window_start(id, record_id) = sync { @db.execute("UPDATE sessions SET window_start = ? WHERE id = ?", [record_id, id]) }
 
     # Each session with the first of its jobs (first_job: the job row) and
     # when its last job ended (ended_at), newest first.
@@ -562,7 +650,7 @@ module Mio
         @db.transaction do
           @db.execute("UPDATE tasks SET status = 'queued' WHERE id = ? AND status = 'cleansed'", [id])
           raise ArgumentError, "task #{id} is not cleansed" unless @db.changes == 1
-          insert_job(0, mindset, { "task_id" => id }, answer_as: "document")
+          insert_job(mindset, { "task_id" => id }, answer_as: "document")
         end
       end
     end
@@ -571,21 +659,40 @@ module Mio
 
     def set_task_mindset(id, name) = sync { @db.execute("UPDATE tasks SET mindset = ? WHERE id = ?", [name, id]) }
 
-    def tasks_for_job(job_id) = sync { @db.get_first_value("SELECT COUNT(*) FROM tasks WHERE origin_job_id = ?", [job_id]) }
+    # How many tasks the job created after the family message reply_to (a
+    # record id; nil: after an event).
+    def tasks_for_reply(job_id, reply_to)
+      sync { @db.get_first_value("SELECT COUNT(*) FROM tasks WHERE origin_job_id = ? AND reply_to IS ?", [job_id, reply_to]) }
+    end
 
-    # Ends the task's job and the task (done / failed) and queues the
-    # inside's job that comes next (next_job: its mindset, input and spec;
-    # see insert_job), in one transaction, so it comes exactly once.
-    def finish_task(job_id, task_id, status:, next_job:, document: nil, error: nil)
+    # The task's outside job wrote its document: the job is done, the task
+    # keeps running with its document until that is checked, and the check
+    # (next_job: its mindset, input and spec; see insert_job) is queued, in
+    # one transaction, so it comes exactly once.
+    def research_done(job_id, task_id, document:, next_job:)
+      sync do
+        @db.transaction do
+          @db.execute("UPDATE tasks SET document = ? WHERE id = ?", [document, task_id])
+          @db.execute("UPDATE jobs SET status = 'done', finished_at = ?, state = NULL WHERE id = ?", [now, job_id])
+          if next_job
+            spec = next_job.dup
+            insert_job(spec.delete(:mindset), { "task_id" => task_id }, spec)
+          end
+        end
+      end
+    end
+
+    # Ends the task (done / failed); with job_id, its outside job too (it
+    # failed with the task).
+    def end_task(task_id, status:, error: nil, job_id: nil)
       sync do
         @db.transaction do
           t = now
-          @db.execute("UPDATE tasks SET status = ?, document = ?, error = ?, finished_at = ? WHERE id = ?",
-                      [status, document, error, t, task_id])
-          @db.execute("UPDATE jobs SET status = ?, error = ?, finished_at = ?, state = NULL WHERE id = ?",
-                      [status == "done" ? "done" : "failed", error, t, job_id])
-          spec = next_job.dup
-          insert_job(0, spec.delete(:mindset), { "task_id" => task_id }, spec)
+          @db.execute("UPDATE tasks SET status = ?, error = ?, finished_at = ? WHERE id = ?", [status, error, t, task_id])
+          if job_id
+            @db.execute("UPDATE jobs SET status = ?, error = ?, finished_at = ?, state = NULL WHERE id = ?",
+                        [status == "done" ? "done" : "failed", error, t, job_id])
+          end
         end
       end
     end
@@ -666,7 +773,7 @@ module Mio
     # the house.
     def speaker_names
       sync do
-        spoken = @db.execute("SELECT DISTINCT speaker_name FROM messages WHERE role = 'user'").map { _1["speaker_name"] }
+        spoken = @db.execute("SELECT DISTINCT speaker_name FROM records WHERE role = 'user' AND origin = 'family'").map { _1["speaker_name"] }
         users = @db.execute("SELECT name FROM users").map { _1["name"] }
         (spoken + users).compact.uniq
       end
@@ -782,9 +889,9 @@ module Mio
     # Signs the user out everywhere (bin/mio-user revoke).
     def delete_auth_tokens(user_id) = sync { @db.execute("DELETE FROM auth_tokens WHERE user_id = ?", [user_id]) }
 
-    # The id of the family chat message, among message_id (the one being
-    # answered) and those from `from` up to it (the visible window), where
-    # this URL was written (compared normalized, see URLs); the newest if
+    # The id of the family message (a record), among message_id (the latest
+    # one) and those from `from` up to it (the visible window), where this
+    # URL was written (compared normalized, see URLs); the newest if
     # several. nil if none: only such URLs may be put in a task that goes
     # out. The rest of the conversation is not searched.
     def url_source(url, message_id:, from: message_id)
@@ -793,8 +900,8 @@ module Mio
       pattern = "%#{host.gsub(/[\\%_]/) { "\\#{_1}" }}%"
       sync do
         @db.execute(<<~SQL, [[from, message_id].min, message_id, pattern])
-          SELECT id, content FROM messages
-          WHERE role = 'user' AND kind = 'chat' AND id BETWEEN ? AND ? AND content LIKE ? ESCAPE '\\'
+          SELECT id, content FROM records
+          WHERE said = 1 #{FAMILY} AND id BETWEEN ? AND ? AND content LIKE ? ESCAPE '\\'
           ORDER BY id DESC
         SQL
            .find { URLs.extract(_1["content"]).include?(url) }&.fetch("id")
@@ -802,6 +909,23 @@ module Mio
     end
 
     private
+
+    # Family messages only.
+    FAMILY = "AND role = 'user' AND origin = 'family'"
+
+    # Columns added since a DB was made; and the jobs of before the records
+    # (one per family message, or telling a task's result), which can no
+    # longer run, end.
+    def migrate
+      have = @db.execute("PRAGMA table_info(sessions)").map { _1["name"] }
+      { "continues" => "INTEGER", "window_start" => "INTEGER" }.each do |col, type|
+        @db.execute("ALTER TABLE sessions ADD COLUMN #{col} #{type}") unless have.include?(col)
+      end
+      @db.execute(<<~SQL, [Time.now.iso8601(3)])
+        UPDATE jobs SET status = 'failed', error = 'made before the records; not run', finished_at = ?
+        WHERE status NOT IN ('done', 'failed') AND (message_id > 0 OR (mindset IN ('chat', 'assistant') AND answer_as = 'reply' AND input IS NOT NULL))
+      SQL
+    end
 
     def side_filter(outside)
       return "" if outside.nil?
@@ -819,6 +943,19 @@ module Mio
 
     def row(h) = h && h.select { |k, _| k.is_a?(String) }
 
+    def record_row(h)
+      r = row(h)
+      return nil unless r
+      r["tool_calls"] = r["tool_calls"] && JSON.parse(r["tool_calls"])
+      r["said"] = r["said"] == 1
+      r
+    end
+
+    def event_row(h)
+      r = row(h)
+      r && r.merge("body" => JSON.parse(r["body"]))
+    end
+
     def job_row(h)
       r = row(h)
       r["state"] = r["state"] && JSON.parse(r["state"])
@@ -826,17 +963,16 @@ module Mio
       r
     end
 
-    JOB_SPEC = %i[input tainted answer_as tell reply_to].freeze
+    JOB_SPEC = %i[input tainted answer_as session].freeze
 
-    # Call inside sync. spec: input, tainted, answer_as, tell, reply_to (see
-    # the jobs table); a job answering a family message replies to it.
-    def insert_job(message_id, mindset, payload, spec = {})
+    # Call inside sync. spec: input, tainted, answer_as, session (see the
+    # jobs table). Returns the job's id.
+    def insert_job(mindset, payload, spec = {})
       unknown = spec.keys - JOB_SPEC
       raise ArgumentError, "unknown job fields: #{unknown.join(", ")}" unless unknown.empty?
-      reply_to = spec.fetch(:reply_to) { message_id.positive? ? message_id : nil }
-      @db.execute(<<~SQL, [message_id, mindset, spec[:input], spec[:tainted] ? 1 : 0, spec[:answer_as] || "reply", spec[:tell] || "tell", reply_to, payload && JSON.generate(payload), now])
-        INSERT INTO jobs (message_id, mindset, input, tainted, answer_as, tell, reply_to, status, payload, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)
+      @db.execute(<<~SQL, [mindset, spec[:input], spec[:tainted] ? 1 : 0, spec[:answer_as] || "reply", spec[:session], payload && JSON.generate(payload), now])
+        INSERT INTO jobs (message_id, mindset, input, tainted, answer_as, session, status, payload, created_at)
+        VALUES (0, ?, ?, ?, ?, ?, 'queued', ?, ?)
       SQL
       @db.last_insert_row_id
     end

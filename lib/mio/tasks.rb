@@ -44,16 +44,15 @@ module Mio
 
   # Where the inside's create_task lands. An external research task is
   # saved as proposed, cleansed (Privacy::Cleanser) and, unless blocked,
-  # queued as a research job and shown in the chat as "Researching: …"
-  # (the task as it went out).
+  # queued as a research job. What went out is in the call's result (the
+  # record), which the app shows.
   class TaskDesk
     # on_queued: called after a task is queued (wakes the research worker).
     attr_writer :on_queued
 
-    def initialize(db:, cleanser: nil, hub: nil, logger: nil, on_queued: -> {})
+    def initialize(db:, cleanser: nil, logger: nil, on_queued: -> {})
       @db = db
       @cleanser = cleanser
-      @hub = hub
       @logger = logger
       @on_queued = on_queued
     end
@@ -75,11 +74,8 @@ module Mio
       # The default; the Router may choose another outside one when it starts.
       @db.queue_task(task["id"], mindset: Mindsets::RESEARCH.name)
       @logger&.info("task #{task["id"]} queued")
-      task = @db.task(task["id"])
-      msg = @db.add_message(role: "assistant", kind: "research", content: "Researching: #{Tasks.describe(task["content"])}", reply_to: reply_to)
-      @hub&.publish("message", msg)
       @on_queued.call
-      task
+      @db.task(task["id"])
     end
   end
 
@@ -88,16 +84,19 @@ module Mio
   # (research_factory.call(mindset): the task's Mindset, chosen by the
   # Router when it starts) that is given the task's question / queries /
   # urls only. Its result is written to unchecked/ (Documents); then the
-  # task is done and the inside's inspect job is queued (or failed: no
-  # document, and a document job tells the family so).
+  # inside's inspect job is queued, and the task stays running until that
+  # has checked it (Worker#verdict_on). A task that failed ends here, and
+  # the chat hears of it (an event).
   class ResearchWorker
     # on_report: called after the inside's next job is queued (wakes its worker).
     # sessions: decides the session each job runs in (Sessions).
     # mindsets: a Mindsets::Store (the family's Mindsets, candidates too).
     # router: a Router; without one, every task runs with RESEARCH.
+    # chats: where a task's end is told (Chats#post_event).
     def initialize(db:, research_factory:, documents:, logger:, on_report: -> {}, on_status: -> {}, sessions: nil, mindsets: nil,
-                   router: nil)
+                   router: nil, chats: nil)
       @db = db
+      @chats = chats
       @mindsets = mindsets
       @router = router
       @sessions = sessions || Sessions.new(db: db)
@@ -156,22 +155,26 @@ module Mio
         end
         name = @documents.write(task_id: task_id, question: task["content"]["question"], markdown: note["markdown"],
                                 sources: note["sources"], origin: "research")
-        done = task.merge("status" => "done", "document" => name)
-        @db.finish_task(job["id"], task_id, status: "done", document: name,
-                                             next_job: next_router.inspect_job(done, @documents) || next_router.result_job(done, @documents))
+        inspect = next_router.inspect_job(task.merge("document" => name), @documents)
+        @db.research_done(job["id"], task_id, document: name, next_job: inspect)
         @logger.info("research job #{job["id"]} done (#{name}, #{note["markdown"].length} chars)")
+        # Not in unchecked/ any more (moved by hand): nothing to check.
+        end_task(task_id, "done") unless inspect
       rescue StandardError => e
         @logger.error("research job #{job["id"]} failed: #{e.class}: #{e.message}\n#{e.backtrace&.first(5)&.join("\n")}")
-        @db.finish_task(job["id"], task_id, status: "failed", error: "#{e.class}: #{e.message}",
-                                             next_job: next_router.result_job(task.merge("status" => "failed"), @documents))
+        end_task(task_id, "failed", error: "#{e.class}: #{e.message}", job_id: job["id"])
       end
       @on_report.call
       @on_status.call
     end
 
-    # Makes the inside's job that comes next: the check of the document, or
-    # telling the family the task failed.
+    # Makes the inside's job that comes next: the check of the document.
     def next_router = @router || Router.new(llm: nil, logger: @logger)
+
+    def end_task(task_id, status, error: nil, job_id: nil)
+      @db.end_task(task_id, status: status, error: error, job_id: job_id)
+      @chats&.post_event(*Prompts.task_event(@db.task(task_id), @documents))
+    end
 
     # The candidates are what may run outside: RESEARCH (the default) and
     # the active Mindsets of that side, checked again now. A resumed job

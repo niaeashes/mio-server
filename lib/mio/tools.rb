@@ -41,6 +41,15 @@ module Mio
       {
         type: "function",
         function: {
+          name: "fetch_events",
+          description: "Fetches what has happened in the house since it was last fetched (a task finished and its result was checked, and the like), " \
+                       "as a JSON list; [] when nothing has. Events are also fetched for you when they happen.",
+          parameters: { type: "object", properties: {} },
+        },
+      },
+      {
+        type: "function",
+        function: {
           name: "read_history",
           description: "Reads n exchanges with the user from before the visible conversation, newest first. Without before_id, it reads from just before the visible conversation. " \
                        "To read further back, pass the smallest ID returned as before_id.",
@@ -170,6 +179,7 @@ module Mio
       "join_previous_session" => "Recalling earlier conversation", "propose_mindset" => "Writing a proposal",
       "request_credential" => "Asking for a key", "propose_toolset" => "Writing a proposal",
       "find_practices" => "Looking for a way to set it up", "follow_practice" => "Setting it up",
+      "fetch_events" => "Checking what happened",
     }.freeze
 
     MAX_QUERIES = 3
@@ -188,19 +198,18 @@ module Mio
     # documents: a Documents, for status.
     # sessions: a Sessions, for join_previous_session.
     # mindsets: a Mindsets::Store, for propose_mindset, create_task and status.
-    # credentials: a Credentials::Store, for request_credential and status;
-    # hub: where the form in the chat is published.
+    # credentials: a Credentials::Store, for request_credential and status
+    # (the form in the chat is the call's record: the app draws it).
     # toolsets: an HTTPToolset::Store, for propose_toolset and status.
     # practices_dir: where the practices are (Practices).
     def initialize(db:, assistant_name: nil, history_max_chars: 3000, task_desk: nil,
-                   documents: nil, sessions: nil, mindsets: nil, credentials: nil, hub: nil, toolsets: nil,
+                   documents: nil, sessions: nil, mindsets: nil, credentials: nil, toolsets: nil,
                    practices_dir: Practices::DIR)
       @db = db
       @practices_dir = practices_dir
       @toolsets = toolsets
       @mindsets = mindsets
       @credentials = credentials
-      @hub = hub
       @sessions = sessions
       @task_desk = task_desk
       @documents = documents
@@ -216,14 +225,16 @@ module Mio
 
     def allowed?(name, mindset, tainted: false) = Mindsets.inside(mindset).allowed?(name, tainted:)
 
-    # context[:before]: id of the oldest turn the model can already see. The
-    # history tools only return what lies before it.
-    # context[:speaker]: who sent the message being answered (create_task
-    # notes it). context[:mindset] / [:origin] / [:tell] / [:job_id] /
-    # [:message_id]: the job; a tool outside definitions(mindset) is
-    # refused, and some only work in chat (from_family?). context[:tainted]:
-    # untrusted material came into the job (Mindsets). context[:session]:
-    # the session the job runs in (join_previous_session).
+    # context[:before]: id of the oldest record the model can already see.
+    # The history tools only return what lies before it.
+    # context[:speaker]: who sent the family message being answered
+    # (create_task notes it). context[:mindset] / [:origin] / [:job_id]: the
+    # job; a tool outside definitions(mindset) is refused.
+    # context[:message_id]: the family message (record id) being answered;
+    # 0 when the job answers none (an event, a job's input), and then some
+    # tools are refused (from_family?). context[:tainted]: untrusted
+    # material came into the job (Mindsets). context[:session]: the session
+    # the job runs in (join_previous_session, fetch_events).
     def call(name, args, context = {})
       args = JSON.parse(args) if args.is_a?(String)
       args ||= {}
@@ -234,6 +245,7 @@ module Mio
       when "search_history" then search_history(args["query"].to_s, before: context[:before])
       when "create_task" then create_task(args, context)
       when "status" then status
+      when "fetch_events" then fetch_events(context)
       when "join_previous_session" then join_previous_session(context)
       when "propose_mindset" then propose_mindset(args, context)
       when "propose_toolset" then propose_toolset(args["definition"], context)
@@ -254,23 +266,37 @@ module Mio
     # credentials be changed.
     def self.from_family?(context) = context.fetch(:message_id, 1).to_i.positive?
 
+    # The events not fetched yet, delivered to the chat's session (the chat
+    # only: the Mindset gives no other job the tool).
+    def fetch_events(context)
+      return "Error: events are only for the chat" unless context[:session]
+      self.class.events_text(@db.take_events(context[:session]))
+    end
+
+    # Events as the model reads them: a JSON list, [] when none.
+    def self.events_text(events)
+      JSON.generate(events.map { { "event" => _1["id"], "at" => Agent.stamp(_1["created_at"]), "kind" => _1["kind"] }.merge(_1["body"]) })
+    end
+
+    # n exchanges: from the n-th last family message before the cap on,
+    # with what was said after each.
     def read_history(before_id, n, before: nil)
       cap = before || NO_LIMIT
       id = [before_id.to_s[/\d+/]&.to_i || cap, cap].min
       n = (n.to_s[/\d+/]&.to_i || HISTORY_DEFAULT_TURNS).clamp(1, HISTORY_MAX_TURNS)
-      turns = @db.history_turns(before: id, limit: n)
-      return "There is no conversation before this." if turns.empty?
-      first = turns.first.first["id"]
-      rest = @db.turns_summary(before: first)[:count]
-      head = "(#{turns.size} exchanges before ##{id}"
+      said = @db.said_records(before: id, limit: n)
+      return "There is no conversation before this." if said.empty?
+      count = said.count { _1["role"] == "user" }
+      rest = @db.said_summary(before: said.first["id"])[:count]
+      head = "(#{count} exchanges before ##{id}"
       head += rest.positive? ? "; #{rest} more before these)" : "; nothing before these)"
-      truncate([head, *turns.flatten.map { format_message(_1) }].join("\n"), @history_max_chars)
+      truncate([head, *said.map { format_message(_1) }].join("\n"), @history_max_chars)
     end
 
     def search_history(query, before: nil)
       terms = query.split(/[\s　、,]+/).reject(&:empty?).uniq.first(MAX_SEARCH_TERMS)
       return "Error: query is empty" if terms.empty?
-      hits = @db.search_messages(terms, before: before || NO_LIMIT, limit: SEARCH_MAX_HITS)
+      hits = @db.search_records(terms, before: before || NO_LIMIT, limit: SEARCH_MAX_HITS)
       return "No earlier conversation containing \"#{query}\" was found." if hits.empty?
       lines = hits.map { format_message(_1, max: SEARCH_HIT_CHARS) }
       truncate(["Found #{hits.size} for \"#{query}\" (best match first, then newest first)", *lines].join("\n"), @history_max_chars)
@@ -284,9 +310,9 @@ module Mio
       "##{m["id"]} #{Agent.stamp(m["created_at"])} #{who}: #{text}"
     end
 
-    # Chat jobs only: other jobs are sessions of their own (Sessions). The
-    # definition is offered to them too, refused here, so that every
-    # untainted job sends the same tool list.
+    # The chat only: other jobs are sessions of their own (Sessions). The
+    # definition is offered to the assistant too, refused here, so that
+    # every untainted job of it sends the same tool list.
     def join_previous_session(context = {})
       return "Error: sessions are not available" unless @sessions
       return "Error: only available when replying in chat" unless self.class.from_family?(context)
@@ -300,7 +326,8 @@ module Mio
       kind = args["kind"].to_s.strip
       kind = "research" if kind.empty?
       return "Error: kind must be research" unless Tasks::KINDS.key?(kind)
-      if context[:job_id] && @db.tasks_for_job(context[:job_id]) >= MAX_TASKS_PER_JOB
+      reply_to = context[:message_id].to_i.positive? ? context[:message_id] : nil
+      if context[:job_id] && @db.tasks_for_reply(context[:job_id], reply_to) >= MAX_TASKS_PER_JOB
         return "Error: at most #{MAX_TASKS_PER_JOB} tasks can be created in one reply"
       end
       research_task(args, context)
@@ -324,9 +351,7 @@ module Mio
       task = @task_desk.research(
         { "question" => question, "queries" => queries, "urls" => sources.keys },
         origin: origin, origin_job_id: context[:job_id], requested_by: context[:speaker].to_s.empty? ? nil : context[:speaker],
-        reply_to: origin == "chat" ? context[:message_id] : nil, url_sources: sources,
-        # A job told only when there is something to tell asks for research told the same way.
-        tell: context[:tell] == "tell_if" ? "tell_if" : "tell",
+        reply_to: context[:message_id].to_i.positive? ? context[:message_id] : nil, url_sources: sources, tell: "tell",
       )
       if task["status"] == "blocked"
         "This cannot be researched because it contains something that must not go outside (#{task["blocked_reason"]}). " \
@@ -423,10 +448,6 @@ module Mio
       slot = @credentials.slot(name) or return "Error: there is no credential named #{name} (see status)"
       return "#{name} is already set. To replace it, a family member enters a new value in the app." if @credentials.usable?(name)
       @credentials.request(name, requested_by: context[:speaker].to_s.empty? ? nil : context[:speaker])
-      msg = @db.add_message(role: "assistant", kind: "credential_request", credential: name, reply_to: context[:message_id],
-                            content: "Credential needed: #{slot.purpose}. Enter it in this form in the app (not in the chat); " \
-                                     "it is sent only to #{slot.origin}.")
-      @hub&.publish("message", msg)
       "Put a form for #{name} in the chat. Its value is sent only to #{slot.origin}, and you will never see it. " \
         "Tell the user to enter it in the form, not in the chat."
     end

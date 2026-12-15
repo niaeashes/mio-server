@@ -15,16 +15,17 @@ module Mio
     ERROR_CHARS = 80
     QUESTION_CHARS = 80
     TITLE_CHARS = 40
-    # A job is shown by what it is: a reply to a family message; otherwise
-    # inside, what its answer is for (message: said in the chat unasked;
-    # verdict: on a document); outside, the Mindset it went to.
+    # A job is shown by what it is: the chat; otherwise inside, what its
+    # answer is for (verdict: on a document); outside, the Mindset it went
+    # to.
     def self.job_word(j)
-      return "reply" if j["message_id"].to_i.positive?
+      return "chat" if j["mindset"] == Mindsets::CHAT.name
       return j["mindset"] unless Mindsets::INSIDE.key?(j["mindset"])
       j["answer_as"] == "verdict" ? "verdict" : "message"
     end
 
-    JOB_STATUS = { "queued" => "queued", "running" => "running", "done" => "done", "failed" => "failed" }.freeze
+    JOB_STATUS = { "queued" => "queued", "running" => "running", "waiting" => "waiting for input", "done" => "done",
+                   "failed" => "failed" }.freeze
 
     # mindsets: a Mindsets::Store. credentials: a Credentials::Store.
     # toolsets: an HTTPToolset::Store.

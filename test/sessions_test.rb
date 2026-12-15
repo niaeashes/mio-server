@@ -4,145 +4,168 @@ require "stringio"
 class SessionsTest < Minitest::Test
   include TestHelpers
 
-  T0 = Time.iso8601("2026-12-14T10:00:00+09:00")
-
   def setup
     @db = Mio::DB.new(":memory:")
     @sessions = Mio::Sessions.new(db: @db, gap_minutes: 60)
+    @hub = Mio::Hub.new
+    @chats = Mio::Chats.new(db: @db, sessions: @sessions, hub: @hub)
     @log = Mio::Logs::Recorder.new(Logger.new(StringIO.new), db: @db, keep_days: 14)
     @tools = Mio::Tools.new(db: @db, sessions: @sessions)
   end
 
   def raw = @db.instance_variable_get(:@db)
 
-  # A message as if written at `at`.
-  def say(content, at:, role: "user", reply_to: nil)
-    m = @db.add_message(role: role, content: content, reply_to: reply_to, speaker_name: role == "user" ? "Emma" : nil)
-    raw.execute("UPDATE messages SET created_at = ? WHERE id = ?", [at.iso8601(3), m["id"]])
-    @db.message(m["id"])
+  # Moves everything said so far (and the sessions) back in time.
+  def hours_pass(hours)
+    back = ->(iso) { (Time.iso8601(iso) - hours * 3600).iso8601(3) }
+    raw.execute("SELECT id, created_at FROM records").each { raw.execute("UPDATE records SET created_at = ? WHERE id = ?", [back.(_1["created_at"]), _1["id"]]) }
+    raw.execute("SELECT id, started_at FROM sessions").each { raw.execute("UPDATE sessions SET started_at = ? WHERE id = ?", [back.(_1["started_at"]), _1["id"]]) }
   end
 
-  def turn(text, reply, at:)
-    m = say(text, at: at)
-    say(reply, at: at + 60, role: "assistant", reply_to: m["id"])
-    m
+  def worker(*answers)
+    @llm = FakeLLM.new(*answers)
+    factory = lambda do |on_status, on_record|
+      Mio::Agent.new(db: @db, llm: @llm, tools: @tools, persona: persona, config: default_config, logger: @log, sessions: @sessions,
+                     on_status: on_status, on_record: on_record)
+    end
+    Mio::Worker.new(db: @db, agent_factory: factory, hub: @hub, logger: @log, sessions: @sessions, chats: @chats)
   end
 
-  # Runs the job of a family message (or another job) through the worker;
-  # returns the fake model, which recorded what it was sent.
-  def run_job(job, *answers)
-    llm = FakeLLM.new(*answers)
-    agent = Mio::Agent.new(db: @db, llm: llm, tools: @tools, persona: persona, config: default_config, logger: @log, sessions: @sessions)
-    Mio::Worker.new(db: @db, agent_factory: ->(_) { agent }, hub: Mio::Hub.new, persona: persona, logger: @log, sessions: @sessions)
-               .send(:run, job)
-    llm
+  # Runs the inside's next queued job, as the worker's thread does; the fake
+  # model it used.
+  def run_next(*answers)
+    w = worker(*answers)
+    job = @db.claim_job(outside: false) or flunk("nothing queued")
+    w.send(:run, job)
+    @llm
   end
 
-  def chat_job(message)
-    @db.enqueue(message["id"], mindset: "chat")
-    @db.claim_job
+  def test_a_chat_lives_on_and_is_cut_by_time
+    first = say(@chats, "Good morning")
+    job = @chats.current
+    assert_equal [first["session_id"], "queued", "chat"], [job["session"], job["status"], @db.session(job["session"])["kind"]]
+    run_next(answer("Morning!"))
+    assert_equal "waiting", @db.job(job["id"])["status"] # it waits; the thread is let go
+
+    second = say(@chats, "Sunny today?") # same chat, same job, queued again
+    assert_equal [first["session_id"], job["id"], "queued"], [second["session_id"], @chats.current["id"], @db.job(job["id"])["status"]]
+    run_next(answer("Yes!"))
+    assert_equal 1, @db.recent_jobs.size # no job per message
+
+    hours_pass(3) # its life is over: a new chat, and the one before ends
+    assert_nil @chats.current
+    third = say(@chats, "I'm home")
+    refute_equal first["session_id"], third["session_id"]
+    assert_equal "done", @db.job(job["id"])["status"]
+    assert_equal job["session"], @db.previous_chat_session(third["session_id"])["id"]
+
+    # A job that is not the chat is a session of its own, under the session the task was asked in.
+    @db.enqueue(mindset: "assistant", input: "Check this", answer_as: "verdict")
+    verdict = @db.claim_job(outside: false)
+    verdict = @db.claim_job(outside: false) while verdict["mindset"] == "chat"
+    s = @sessions.for_job(verdict)
+    assert_equal ["verdict", nil], @db.session(s).values_at("kind", "parent_id")
+    assert_equal s, @sessions.for_job(@db.job(verdict["id"])) # kept
   end
 
-  def test_chat_sessions_are_cut_by_time_and_other_jobs_are_their_own
-    a = turn("Good morning", "Morning", at: T0)
-    s1 = @sessions.chat_session_for(a)
-    assert_equal ["chat", a["id"]], @db.session(s1).values_at("kind", "start_message_id")
-    b = say("Sunny today?", at: T0 + 30 * 60) # 29 minutes after the reply
-    assert_equal s1, @sessions.chat_session_for(b)
-    c = say("I'm home", at: T0 + 3 * 3600)
-    s2 = @sessions.chat_session_for(c)
-    refute_equal s1, s2
-    assert_equal c["id"], @db.session(s2)["start_message_id"]
-    assert_equal s1, @db.previous_chat_session(s2)["id"]
-
-    # A job keeps the session it was given (a resumed job too).
-    job = chat_job(c)
-    assert_equal s2, @sessions.for_job(job)
-    assert_equal s2, @sessions.for_job(@db.job(job["id"]))
-    @db.enqueue(0, mindset: "assistant", input: "(Not a message from the user.) Check the schedule", tell: "tell_if")
-    hb = @db.claim_job
-    s3 = @sessions.for_job(hb)
-    assert_equal ["reply", nil], @db.session(s3).values_at("kind", "start_message_id")
-    assert_equal s2, @db.latest_chat_session["id"] # a job answering no message does not end the chat session
+  # Events neither keep a chat alive nor wait for one: they make one.
+  def test_an_event_goes_to_the_chat_alive_or_a_new_one
+    say(@chats, "Hi")
+    run_next(answer("Hello"))
+    hours_pass(2)
+    @chats.post_event("task_finished", { "task" => 1, "status" => "done" })
+    chat = @chats.current
+    assert_equal "queued", chat["status"]
+    llm = run_next(answer("Your research is done."))
+    assert_equal %w[assistant tool], @db.session_records([chat["session"]]).first(2).map { _1["role"] }
+    assert_includes llm.requests.first[:messages].last["content"], "task_finished"
+    hours_pass(2)
+    assert_nil @chats.current # the answer to an event counted, but no longer
   end
 
-  def test_a_new_chat_session_sees_only_itself_and_hears_of_the_one_before
-    @sessions.chat_session_for(turn("Let's have curry for dinner", "Sounds good", at: T0))
-    c = say("I'm home", at: T0 + 3 * 3600)
-    llm = run_job(chat_job(c), answer("Welcome back!"))
+  def test_a_failed_chat_waits_for_input_and_tells_by_its_state
+    statuses = []
+    @hub.define_singleton_method(:publish) { |ev, data| statuses << data if ev == "status" }
+    say(@chats, "Hi")
+    run_next # no answer: the model fails
+    job = @chats.current
+    assert_equal "failed", job["status"]
+    assert_equal "failed", statuses.last.dig("chat", "state")
+    assert_equal %w[user], @db.session_records([job["session"]]).map { _1["role"] } # nothing recorded for it
+    say(@chats, "Are you there?")
+    llm = run_next(answer("Sorry, yes!"))
+    # The message it did not answer is sent with the new one.
+    assert_equal ["Hi", "Are you there?"], llm.requests.first[:messages].drop(1).map { _1["content"].lines.last }
+    assert_equal "waiting", @db.job(job["id"])["status"]
+    assert_equal({ "session" => job["session"], "job" => job["id"], "state" => "waiting",
+                   "through" => @db.last_record(job["session"])["id"] }, statuses.last["chat"])
+  end
+
+  # Input that comes after the chat last looked is not lost.
+  def test_input_that_came_while_resting_queues_the_chat_again
+    say(@chats, "Hi")
+    w = worker(answer("Hello"))
+    job = @db.claim_job(outside: false)
+    @chats.define_singleton_method(:pending?) { |_| true } # as if input came just as it rested
+    w.send(:run, job)
+    assert_equal "queued", @db.job(job["id"])["status"]
+  end
+
+  def test_a_new_chat_sees_only_itself_and_hears_of_the_one_before
+    exchange(@db, @chats, "Let's have curry for dinner", "Sounds good")
+    hours_pass(3)
+    say(@chats, "I'm home")
+    llm = run_next(answer("Welcome back!"))
     sent = llm.requests.first[:messages]
     assert_equal %w[system user], sent.map { _1["role"] } # nothing of the earlier session
     latest = sent.last["content"]
     assert_includes latest, "A new session starts here"
     assert_includes latest, "\"Let's have curry for dinner\" -> \"Sounds good\""
+    assert_includes latest, "up to 3h before"
     assert_includes latest, "join_previous_session"
     assert_includes latest, "I'm home"
-
-    # A job answering no message is a session of its own, with the latest chat session as its preface.
-    @db.enqueue(0, mindset: "assistant", input: "(Not a message from the user.) Check the schedule", tell: "tell_if")
-    hb = run_job(@db.claim_job, answer("NOTHING_TO_SAY"))
-    contents = hb.requests.first[:messages].map { _1["content"].to_s }
-    assert(contents.any? { _1.include?("I'm home") })
-    refute(contents.any? { _1.include?("curry for dinner") })
-    refute(contents.last.include?("join_previous_session")) # only chat jobs may join
   end
 
-  def test_joining_the_previous_session_shows_it_at_once_and_moves_the_job_there
-    first = turn("Let's have curry for dinner", "Sounds good", at: T0)
-    s1 = @sessions.chat_session_for(first)
-    c = say("Actually, forget what I said earlier", at: T0 + 3 * 3600)
-    job = chat_job(c)
-    llm = run_job(job, tool_call("join_previous_session", {}), answer("No curry, then!"))
-    s2 = @db.session(s1 + 1)
-    assert_equal ["chat", s1], s2.values_at("kind", "joined_into")
+  def test_joining_the_previous_session_shows_it_from_then_on
+    first = exchange(@db, @chats, "Let's have curry for dinner", "Sounds good")
+    s1 = first["session_id"]
+    hours_pass(3)
+    say(@chats, "Actually, forget what I said earlier")
+    s2 = @chats.current["session"]
+    llm = run_next(tool_call("join_previous_session", {}), answer("No curry, then!"))
+    assert_equal s1, @db.session(s2)["continues"]
 
-    # After the tool, the request carries the earlier session's turns.
+    # After the tool, the request carries the earlier session's records first; the note is gone.
     before, after = llm.requests[0][:messages], llm.requests[1][:messages]
-    refute(before.any? { _1["role"] == "user" && _1["content"].end_with?("Let's have curry for dinner") })
-    assert(after.any? { _1["role"] == "user" && _1["content"].end_with?("Let's have curry for dinner") })
-    assert_equal "tool", after.last["role"]
+    refute(before.any? { _1["content"].end_with?("Let's have curry for dinner") })
+    assert_equal ["Let's have curry for dinner", "Sounds good"], after[1, 2].map { _1["content"].lines.last }
+    refute(after.any? { _1["content"].include?("A new session starts here") })
     assert_includes after.last["content"], "Joined the previous session"
 
-    # The job, its log lines (also those after the join) and the window moved.
-    assert_equal s1, @db.job(job["id"])["session"]
-    lines = @db.logs.select { _1["job_id"] == job["id"] }
-    assert_equal [s1], lines.map { _1["session"] }.uniq
-    assert(lines.any? { _1["text"] == "reply: No curry, then!" })
-    assert_equal first["id"], @db.meta(Mio::Agent::WINDOW_META_KEY).to_i
-    assert_equal s1, @sessions.resolve(s2["id"])
+    # Nothing moved: each record stays in its session.
+    assert_equal [s1, s1], @db.session_records([s1]).map { _1["session_id"] }
+    assert_equal [s1, s2], @sessions.chain(s2)
 
-    # The next message continues there; that session cannot go further back.
-    d = say("So what shall we have?", at: Time.iso8601(@db.messages.last["created_at"]) + 600) # the reply was stored just now
-    assert_equal s1, @sessions.chat_session_for(d)
-    assert_nil @sessions.joinable_previous(s1)
-  end
-
-  # Joined in the DB, but the job stopped before its state was saved: on
-  # resuming, the history is rebuilt from the session it is in now.
-  def test_a_job_resumed_after_joining_sees_the_joined_history
-    @sessions.chat_session_for(turn("Let's have curry for dinner", "Sounds good", at: T0))
-    c = say("Forget what I said earlier", at: T0 + 3 * 3600)
-    job = chat_job(c)
-    s2 = @sessions.for_job(job)
-    agent = Mio::Agent.new(db: @db, llm: FakeLLM.new, tools: @tools, persona: persona, config: default_config, sessions: @sessions)
-    @db.save_job_state(job["id"], agent.send(:initial_state, c, session: s2))
-    @sessions.join_previous(s2)
-    llm = run_job(@db.job(job["id"]), answer("Forgotten"), answer("Forgotten!"))
-    assert(llm.requests.first[:messages].any? { _1["role"] == "user" && _1["content"].end_with?("Let's have curry for dinner") })
+    # The next message continues there; it cannot be joined again.
+    say(@chats, "So what shall we have?")
+    assert_equal s2, @chats.current["session"]
+    assert_nil @sessions.joinable_previous(s2)
   end
 
   def test_who_may_join
-    @sessions.chat_session_for(turn("Earlier topic", "Yeah", at: T0))
-    c = say("New topic", at: T0 + 3 * 3600)
-    s2 = @sessions.chat_session_for(c)
+    exchange(@db, @chats, "Earlier topic", "Yeah")
+    hours_pass(3)
+    say(@chats, "New topic")
+    s2 = @chats.current["session"]
     s1 = @db.previous_chat_session(s2)["id"]
     assert_nil @sessions.joinable_previous(s1) # nothing before the first
     refute_includes @tools.call("join_previous_session", {}, { message_id: 0, session: s2 }), "Joined the previous session"
     refute_includes @tools.call("join_previous_session", {}, { message_id: 0, tainted: true, session: s2 }), "Joined the previous session"
     refute(@tools.definitions("assistant", tainted: true).any? { _1.dig(:function, :name) == "join_previous_session" })
     assert(@tools.definitions("assistant").any? { _1.dig(:function, :name) == "join_previous_session" }) # same list
-    assert_nil @db.session(s2)["joined_into"]
+    assert_nil @db.session(s2)["continues"]
     assert_includes @tools.call("join_previous_session", {}, { session: s2 }), "Joined the previous session"
-    assert_includes @tools.call("join_previous_session", {}, { session: s1 }), "Error" # once
+    assert_includes @tools.call("join_previous_session", {}, { session: s2 }), "Error" # once
+    assert_nil @sessions.joinable_previous(s1) # one that was joined cannot join further back either
   end
 end

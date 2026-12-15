@@ -18,7 +18,7 @@ class PracticesTest < Minitest::Test
 
   def teardown = FileUtils.rm_rf(@dir)
 
-  def tools = Mio::Tools.new(db: @db, hub: @hub, toolsets: @toolsets, mindsets: @mindsets, credentials: @credentials)
+  def tools = Mio::Tools.new(db: @db, toolsets: @toolsets, mindsets: @mindsets, credentials: @credentials)
 
   def follow(context = {}) = tools.call("follow_practice", { "name" => "tavily" }, { speaker: "Emma" }.merge(context))
 
@@ -59,8 +59,7 @@ class PracticesTest < Minitest::Test
 
     @toolsets.approve("tavily", by: "Ken")
     out = follow
-    form = @db.messages.last
-    assert_equal ["credential_request", "tavily"], form.values_at("kind", "credential")
+    assert_equal "requested", @credentials.list.find { _1["name"] == "tavily" }["status"] # the app shows the form for it
     assert_includes out, "- enter the credential tavily (Web search (Tavily API key)): waiting: a family member enters it in the form in the chat"
 
     @credentials.set("tavily", "tvly-0123456789", by: "Emma")

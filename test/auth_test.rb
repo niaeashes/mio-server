@@ -83,7 +83,8 @@ class AuthTest < Minitest::Test
 
     s, posted = call("POST", "/api/messages", body: { content: "Hello" }, token: token, origin: nil)
     assert_equal 201, s
-    assert_equal ["user:#{user["id"]}", "Emma", user["id"]], posted["message"].values_at("speaker", "speaker_name", "user_id")
+    assert_equal ["Emma", user["id"]], posted["record"].values_at("speaker_name", "user_id")
+    assert_equal "user:#{user["id"]}", @db.record(posted["record"]["id"])["speaker"]
     # The name is a private term.
     assert_equal ["Emma"], @db.speaker_names
 
@@ -96,12 +97,12 @@ class AuthTest < Minitest::Test
 
   def test_api_needs_a_token
     assert_equal 401, call("GET", "/api/session", origin: nil)[0]
-    assert_equal 401, call("GET", "/api/messages", token: "nope", origin: nil)[0]
+    assert_equal 401, call("GET", "/api/records", token: "nope", origin: nil)[0]
     assert_equal 401, call("GET", "/api/events", origin: nil)[0]
     assert_equal 401, call("POST", "/api/invites", origin: nil)[0]
     s, = call("POST", "/api/messages", body: { content: "x" }, token: "nope", origin: nil)
     assert_equal 401, s
-    assert_equal 0, @db.messages.size
+    assert_equal 0, @db.records.size
   end
 
   def test_code_needs_its_verifier_and_is_used_once
@@ -300,6 +301,6 @@ class AuthTest < Minitest::Test
     assert_equal 401, @app.call(Rack::MockRequest.env_for("/api/session", proxy))[0]
     posted = Rack::MockRequest.env_for("/api/messages", proxy.merge(method: "POST", input: JSON.generate(content: "x")))
     assert_equal 401, @app.call(posted)[0]
-    assert_equal 0, @db.messages.size
+    assert_equal 0, @db.records.size
   end
 end
