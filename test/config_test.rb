@@ -15,6 +15,14 @@ class ConfigTest < Minitest::Test
     e
   end
 
+  # An unknown key only warns, naming its path, and is left out.
+  def warning(values, path)
+    io = StringIO.new
+    cfg = config(values, logger: Logger.new(io))
+    assert_includes io.string, "#{path}: unknown key"
+    cfg
+  end
+
   # The example is copied to mio.yml; its auth.origin is a placeholder to replace.
   def example(origin: nil)
     text = File.read(File.join(Mio::Config.root, "mio.example.yml"))
@@ -56,7 +64,7 @@ class ConfigTest < Minitest::Test
     assert_equal 3, config(logs: { keep_days: 3 }).log_keep_days
     error({ logs: { keep_days: "3" } }, "logs.keep_days")
     error({ logs: { keep_days: 0 } }, "logs.keep_days")
-    error({ logs: { keep: 3 } }, "logs.keep")
+    assert_equal 14, warning({ logs: { keep: 3 } }, "logs.keep").log_keep_days
   end
 
   def test_auth_origin
@@ -73,7 +81,7 @@ class ConfigTest < Minitest::Test
       error({ auth: { origin: bad } }, "auth.origin")
     end
     error({ auth: { origin: 1 } }, "auth.origin")
-    error({ auth: { orign: "https://x" } }, "auth.orign")
+    assert_equal ORIGIN, warning({ auth: { origin: ORIGIN, orign: "https://x" } }, "auth.orign").auth_origin
   end
 
   def test_defaults
@@ -91,12 +99,16 @@ class ConfigTest < Minitest::Test
   end
 
   def test_unknown_keys_at_each_level
-    error({ typoo: true }, "typoo")
-    error({ agent: { reply_char: 80 } }, "agent.reply_char")
-    error({ llms: { local: { modle: "m" } } }, "llms.local.modle")
-    error({ fetch: { max_char: 3000 } }, "fetch.max_char")
-    error({ heartbeat: { interval: 7200 } }, "heartbeat")
-    error({ llms: { local: { url: "http://x", model: "m", prices: { cached: 0.04 } } } }, "llms.local.prices.cached")
+    warning({ typoo: true }, "typoo")
+    assert_equal 80, warning({ agent: { reply_char: 100 } }, "agent.reply_char").reply_target_chars
+    warning({ llms: { local: { url: "http://x", model: "m", modle: "m", data: "private" } } }, "llms.local.modle")
+    warning({ fetch: { max_char: 3000 } }, "fetch.max_char")
+    warning({ heartbeat: { interval: 7200 } }, "heartbeat")
+    prices = { input: 0.35, cached_input: 0.04, cached: 0.04 }
+    cfg = warning({ llms: { local: { url: "http://x", model: "m", data: "private", prices: prices } } }, "llms.local.prices.cached")
+    assert_nil cfg.llm.prices # still missing output
+    # A misspelled required key is still missing.
+    error({ llms: { local: { modle: "m" } } }, "llms.local.url")
   end
 
   def test_missing_or_unknown_endpoint
@@ -106,14 +118,14 @@ class ConfigTest < Minitest::Test
 
   # Every endpoint is OpenAI-compatible; there is nothing to choose.
   def test_api_num_ctx_and_keep_alive_are_unknown
-    error({ llms: { local: { api: "openai", url: "http://x", model: "m", data: "private" } } }, "llms.local.api")
-    error({ llms: { local: { num_ctx: 16_384, url: "http://x", model: "m", data: "private" } } }, "llms.local.num_ctx")
-    error({ llms: { local: { keep_alive: "24h", url: "http://x", model: "m", data: "private" } } }, "llms.local.keep_alive")
+    warning({ llms: { local: { api: "openai", url: "http://x", model: "m", data: "private" } } }, "llms.local.api")
+    warning({ llms: { local: { num_ctx: 16_384, url: "http://x", model: "m", data: "private" } } }, "llms.local.num_ctx")
+    warning({ llms: { local: { keep_alive: "24h", url: "http://x", model: "m", data: "private" } } }, "llms.local.keep_alive")
   end
 
   # Web search is a toolset the family adds (the tavily practice), not a setting.
   def test_search_is_unknown
-    error({ search: { api: "tavily", api_key_env: "TAVILY_API_KEY" } }, "search")
+    warning({ search: { api: "tavily", api_key_env: "TAVILY_API_KEY" } }, "search")
   end
 
   def test_url_and_model_are_required

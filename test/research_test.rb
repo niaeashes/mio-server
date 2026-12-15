@@ -507,9 +507,10 @@ class ResearchTest < Minitest::Test
     assert_includes e.message, "research.llm"
     e = assert_raises(Mio::Config::Error) { Mio::Config.new({ "research" => { "max_tool_steps" => "x" } }, env: {}) }
     assert_includes e.message, "research.max_tool_steps"
-    e = assert_raises(Mio::Config::Error) { Mio::Config.new({ "research" => { "typo" => 1 } }, env: {}) }
-    assert_includes e.message, "research.typo"
-    e = assert_raises(Mio::Config::Error) { Mio::Config.new({ "documents" => { "path" => "x" } }, env: {}) }
-    assert_includes e.message, "documents.path"
+    # Unknown keys only warn.
+    io = StringIO.new
+    Mio::Config.new(config_values("research" => { "typo" => 1 }, "documents" => { "path" => "x" }), env: {}, logger: Logger.new(io))
+    assert_includes io.string, "research.typo: unknown key"
+    assert_includes io.string, "documents.path: unknown key"
   end
 end

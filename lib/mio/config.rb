@@ -61,8 +61,9 @@ module Mio
     end
 
     def initialize(values = {}, logger: nil, env: ENV)
+      @logger = logger
       values = normalize_map(values, "")
-      reject_unknown(values, %w[llms agent research documents mindsets toolsets credentials fetch logs auth db persona time_zone], "")
+      values = drop_unknown(values, %w[llms agent research documents mindsets toolsets credentials fetch logs auth db persona time_zone], "")
       # Without llms: an OpenAI-compatible API on this machine, which may see everything.
       llms = normalize_map(values.fetch("llms", { "local" => { "url" => "http://127.0.0.1:11434/v1", "model" => "muse-glimmer:30b-mlx",
                                                                 "timeout" => 900, "data" => "private" } }), "llms")
@@ -71,8 +72,8 @@ module Mio
       @llms = llms.to_h do |name, settings|
         prefix = "llms.#{name}"
         settings = normalize_map(settings, prefix)
-        reject_unknown(settings, %w[url model api_key_env timeout reasoning_effort rewrite_reasoning_effort prices usage data],
-                       prefix)
+        settings = drop_unknown(settings, %w[url model api_key_env timeout reasoning_effort rewrite_reasoning_effort prices usage data],
+                                prefix)
         settings = { "timeout" => 180 }.merge(settings)
         %w[url model].each do |key|
           value = string(settings, key, "#{prefix}.#{key}")
@@ -81,7 +82,8 @@ module Mio
         numbers(settings, prefix, { "timeout" => :integer })
         if (prices = settings["prices"])
           prices = normalize_map(prices, "#{prefix}.prices")
-          reject_unknown(prices, %w[input cached_input output], "#{prefix}.prices")
+          prices = drop_unknown(prices, %w[input cached_input output], "#{prefix}.prices")
+          settings["prices"] = prices
           numbers(prices, "#{prefix}.prices", { "input" => :float, "cached_input" => :float, "output" => :float })
         end
         settings["api_key_env"] = string(settings, "api_key_env", "#{prefix}.api_key_env")
@@ -211,14 +213,15 @@ module Mio
 
     def section(values, name, defaults)
       section = normalize_map(values.fetch(name, {}), name)
-      reject_unknown(section, defaults.keys, name)
-      defaults.merge(section)
+      defaults.merge(drop_unknown(section, defaults.keys, name))
     end
 
-    def reject_unknown(values, allowed, prefix)
-      values.each_key do |key|
-        next if allowed.include?(key)
-        raise Error, "#{[prefix, key].reject(&:empty?).join(".")}: unknown key"
+    # Unknown keys (typos, settings from before) are only warned about and left out.
+    def drop_unknown(values, allowed, prefix)
+      values.reject do |key, _|
+        next false if allowed.include?(key)
+        @logger&.warn("#{[prefix, key].reject(&:empty?).join(".")}: unknown key, ignored")
+        true
       end
     end
 
