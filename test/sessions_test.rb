@@ -15,11 +15,11 @@ class SessionsTest < Minitest::Test
 
   def raw = @db.instance_variable_get(:@db)
 
-  # Moves everything said so far (and the sessions) back in time.
+  # Moves everything said so far (and when the jobs were made) back in time.
   def hours_pass(hours)
     back = ->(iso) { (Time.iso8601(iso) - hours * 3600).iso8601(3) }
     raw.execute("SELECT id, created_at FROM records").each { raw.execute("UPDATE records SET created_at = ? WHERE id = ?", [back.(_1["created_at"]), _1["id"]]) }
-    raw.execute("SELECT id, started_at FROM sessions").each { raw.execute("UPDATE sessions SET started_at = ? WHERE id = ?", [back.(_1["started_at"]), _1["id"]]) }
+    raw.execute("SELECT id, created_at FROM jobs").each { raw.execute("UPDATE jobs SET created_at = ? WHERE id = ?", [back.(_1["created_at"]), _1["id"]]) }
   end
 
   def worker(*answers)
@@ -65,7 +65,7 @@ class SessionsTest < Minitest::Test
     verdict = @db.claim_job
     verdict = @db.claim_job while verdict["mindset"] == "chat"
     s = @sessions.for_job(verdict)
-    assert_nil @db.session(s)["parent_id"]
+    assert_nil @sessions.parent(verdict)
     refute @db.chat_session?(s)
     assert_equal s, @sessions.for_job(@db.job(verdict["id"])) # kept
   end
@@ -212,7 +212,7 @@ class SessionsTest < Minitest::Test
     say(@chats, "Actually, forget what I said earlier")
     s2 = @chats.current["session"]
     llm = run_next(tool_call("join_previous_session", {}), answer("No curry, then!"))
-    assert_equal s1, @db.session(s2)["continues"]
+    assert_equal s1, @db.session_continues(s2)
 
     # After the tool, the request carries the earlier session's records first; the note is gone.
     before, after = llm.requests[0][:messages], llm.requests[1][:messages]
@@ -242,7 +242,7 @@ class SessionsTest < Minitest::Test
     refute_includes @tools.call("join_previous_session", {}, { message_id: 0, tainted: true, session: s2 }), "Joined the previous session"
     refute(@tools.definitions("assistant", tainted: true).any? { _1.dig(:function, :name) == "join_previous_session" })
     assert(@tools.definitions("assistant").any? { _1.dig(:function, :name) == "join_previous_session" }) # same list
-    assert_nil @db.session(s2)["continues"]
+    assert_nil @db.session_continues(s2)
     assert_includes @tools.call("join_previous_session", {}, { session: s2 }), "Joined the previous session"
     assert_includes @tools.call("join_previous_session", {}, { session: s2 }), "Error" # once
     assert_nil @sessions.joinable_previous(s1) # one that was joined cannot join further back either

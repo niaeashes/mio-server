@@ -19,7 +19,7 @@ module Mio
       -- DB has one, is left as it was and no longer read.
       CREATE TABLE IF NOT EXISTS records (
         id           INTEGER PRIMARY KEY AUTOINCREMENT,
-        session_id   INTEGER NOT NULL,          -- sessions.id
+        session_id   INTEGER NOT NULL,          -- the session (a number; see Sessions)
         seq          INTEGER NOT NULL,          -- its place in the session, from 1
         role         TEXT NOT NULL,             -- user / assistant / tool (never system)
         origin       TEXT NOT NULL,             -- family (a family member wrote it) / model (the model answered it) / system (the server put it there: a job's input, an event delivered as fetch_events, a tool call cut off)
@@ -57,8 +57,8 @@ module Mio
         delivered_at TEXT
       );
       CREATE INDEX IF NOT EXISTS events_pending ON events(session_id, id);
-      -- One run of one Mindset: an input, the tools it may use, and what its
-      -- answer (the model's last turn) is for, all decided when it is made.
+      -- One run of one Mindset: an input (what it is to do) and the Mindset
+      -- it runs with, decided when it is made (a task's Mindset when it starts).
       CREATE TABLE IF NOT EXISTS jobs (
         id          INTEGER PRIMARY KEY AUTOINCREMENT,
         message_id  INTEGER NOT NULL,         -- no longer used (0); kept for older DBs
@@ -71,7 +71,9 @@ module Mio
         status      TEXT NOT NULL,            -- queued / running / done / failed; a chat also waiting (for its next input), and failed is not its end (Chats)
         state       TEXT,                     -- JSON: what the job may open on the Web, and the titles it saw (WebTools); cleared when the job ends
         payload     TEXT,                     -- JSON {task_id} of the task it is for; {task_id, document} for the check of that document
-        session     INTEGER,                  -- the session it runs in (sessions.id); a chat's is set when it is made
+        session     INTEGER,                  -- the session it runs in (a number; see Sessions); a chat's is set when it is made
+        continues   INTEGER,                  -- the chat: the session before, joined with join_previous_session; the model sees that one first
+        window_start INTEGER,                 -- the chat: the first record sent to the model (Agent#window)
         error       TEXT,
         created_at  TEXT NOT NULL,
         started_at  TEXT,
@@ -96,17 +98,6 @@ module Mio
       );
       CREATE INDEX IF NOT EXISTS inferences_job ON inferences(job_id);
       CREATE INDEX IF NOT EXISTS inferences_started ON inferences(started_at);
-      -- One LLM session: one continuous history sent to a model (see
-      -- Sessions). Jobs run in one, log lines and records belong to one.
-      CREATE TABLE IF NOT EXISTS sessions (
-        id               INTEGER PRIMARY KEY AUTOINCREMENT,
-        started_at       TEXT NOT NULL,
-        start_message_id INTEGER,             -- no longer used
-        parent_id        INTEGER,             -- a task's jobs: the session the task was asked in
-        joined_into      INTEGER,             -- no longer used (older DBs: the session it was joined into)
-        continues        INTEGER,             -- chat: the session before, joined with join_previous_session; the model sees that one first
-        window_start     INTEGER              -- chat: the first record sent to the model (Agent#window)
-      );
       -- What the server logged (Logs::Recorder), with the job and session
       -- it was logged in (NULL: outside any job). Deleted after logs.keep_days.
       CREATE TABLE IF NOT EXISTS logs (
@@ -603,23 +594,30 @@ module Mio
     def prune_logs(before:) = sync { @db.execute("DELETE FROM logs WHERE at < ?", [before]) }
 
     # --- sessions (see Sessions) ------------------------------------------
+    # A session is only a number: records, log lines and jobs carry it.
+    # What there is to know of one is its jobs'.
 
-    def add_session(parent_id: nil)
+    # A new session's number.
+    def new_session
       sync do
-        @db.execute("INSERT INTO sessions (started_at, parent_id) VALUES (?, ?)", [now, parent_id])
-        row(@db.execute("SELECT * FROM sessions WHERE id = ?", [@db.last_insert_row_id]).first)
+        @db.execute("INSERT INTO meta (key, value) VALUES ('last_session', '1') ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1")
+        @db.get_first_value("SELECT value FROM meta WHERE key = 'last_session'").to_i
       end
     end
-
-    def session(id) = sync { row(@db.execute("SELECT * FROM sessions WHERE id = ?", [id]).first) }
 
     def set_job_session(job_id, session_id)
       sync { @db.execute("UPDATE jobs SET session = ? WHERE id = ?", [session_id, job_id]) }
     end
 
-    # The chat session just before this one.
+    # When the session started: when its first job was made.
+    def session_started_at(id) = sync { @db.get_first_value("SELECT MIN(created_at) FROM jobs WHERE session = ?", [id]) }
+
+    # The chat session just before this one: {id, started_at}, or nil.
     def previous_chat_session(id)
-      sync { row(@db.execute("SELECT * FROM sessions WHERE id IN (#{CHAT_SESSIONS}) AND id < ? ORDER BY id DESC LIMIT 1", [id]).first) }
+      sync do
+        prev = @db.get_first_value("SELECT MAX(session) FROM jobs WHERE #{CHAT_JOB} AND session < ?", [id])
+        prev && { "id" => prev, "started_at" => @db.get_first_value("SELECT MIN(created_at) FROM jobs WHERE session = ?", [prev]) }
+      end
     end
 
     # Whether the chat runs in this session (a job with the chat Mindset).
@@ -627,29 +625,37 @@ module Mio
       sync { !@db.execute("SELECT 1 FROM jobs WHERE session = ? AND #{CHAT_JOB} LIMIT 1", [id]).empty? }
     end
 
-    # The session that continues this one (joined it), or nil.
-    def continued_by(id) = sync { row(@db.execute("SELECT * FROM sessions WHERE continues = ? LIMIT 1", [id]).first) }
+    # The chat session this one continues (join_previous_session), or nil.
+    def session_continues(id) = sync { @db.get_first_value("SELECT MAX(continues) FROM jobs WHERE session = ? AND #{CHAT_JOB}", [id]) }
 
-    # Session `id` continues `prev` from now on (join_previous_session).
+    # Whether a chat session continues this one.
+    def continued?(id) = sync { !@db.execute("SELECT 1 FROM jobs WHERE continues = ? LIMIT 1", [id]).empty? }
+
+    # The chat in session `id` continues `prev` from now on (join_previous_session).
     def continue_session(id, prev)
-      sync { @db.execute("UPDATE sessions SET continues = ?, window_start = NULL WHERE id = ?", [prev, id]) }
+      sync { @db.execute("UPDATE jobs SET continues = ?, window_start = NULL WHERE session = ? AND #{CHAT_JOB}", [prev, id]) }
     end
 
-    def set_window_start(id, record_id) = sync { @db.execute("UPDATE sessions SET window_start = ? WHERE id = ?", [record_id, id]) }
+    # The first record the chat in this session sends to the model (Agent#window), or nil.
+    def window_start(id) = sync { @db.get_first_value("SELECT MAX(window_start) FROM jobs WHERE session = ? AND #{CHAT_JOB}", [id]) }
 
-    # Each session with the first of its jobs (first_job: the job row) and
-    # when its last job ended (ended_at), newest first.
+    def set_window_start(id, record_id)
+      sync { @db.execute("UPDATE jobs SET window_start = ? WHERE session = ? AND #{CHAT_JOB}", [record_id, id]) }
+    end
+
+    # Each session that has jobs, newest first: its first job (first_job:
+    # the job row), when it started and when its last job ended.
     def sessions_with_jobs(ids)
       ids = ids.compact.uniq
       return [] if ids.empty?
       sync do
         @db.execute(<<~SQL, ids).map do |r|
-          SELECT s.*, MIN(j.id) AS first_job_id, MAX(COALESCE(j.finished_at, j.started_at, j.created_at)) AS ended_at
-          FROM sessions s LEFT JOIN jobs j ON j.session = s.id
-          WHERE s.id IN (#{(["?"] * ids.size).join(",")}) GROUP BY s.id ORDER BY s.id DESC
+          SELECT session AS id, MIN(id) AS first_job_id, MIN(created_at) AS started_at,
+                 MAX(COALESCE(finished_at, started_at, created_at)) AS ended_at
+          FROM jobs WHERE session IN (#{(["?"] * ids.size).join(",")}) GROUP BY session ORDER BY session DESC
         SQL
-          first = r["first_job_id"] && @db.execute("SELECT * FROM jobs WHERE id = ?", [r["first_job_id"]]).first
-          row(r).except("first_job_id").merge("first_job" => first && job_row(first).except("state"))
+          first = @db.execute("SELECT * FROM jobs WHERE id = ?", [r["first_job_id"]]).first
+          row(r).except("first_job_id").merge("first_job" => job_row(first).except("state"))
         end
       end
     end
@@ -964,6 +970,7 @@ module Mio
     # sessions they run in.
     CHAT_JOB = "mindset = 'chat'"
     CHAT_SESSIONS = "SELECT session FROM jobs WHERE #{CHAT_JOB} AND session IS NOT NULL"
+    private_constant :CHAT_JOB, :CHAT_SESSIONS
 
     def quoted(list) = list.map { "'#{_1}'" }.join(", ")
 

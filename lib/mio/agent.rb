@@ -232,7 +232,7 @@ module Mio
     # the start jumps forward to fit the budget (the last unit always
     # stays), and is kept on the session.
     def window(session, records)
-      start = @db.session(session)&.dig("window_start")
+      start = @db.window_start(session)
       if start
         at = records.index { _1["id"] == start } || records.index { _1["id"] > start } || records.size
         records = records[at..]
