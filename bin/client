@@ -256,10 +256,10 @@ module MioClient
       @output.set_encoding(Encoding::UTF_8)
       @output.sync = true
       @input.each_line do |line|
-        next if line.strip.empty?
         msg = begin
+          next if line.strip.empty?
           JSON.parse(line)
-        rescue JSON::ParserError
+        rescue JSON::ParserError, ArgumentError, EncodingError # not JSON, or not UTF-8
           write(jsonrpc: "2.0", id: nil, error: { code: -32_700, message: "parse error" })
           next
         end
@@ -267,6 +267,8 @@ module MioClient
       end
     end
 
+    # A message that fails is answered with an error, and the next one is
+    # read: the host does not start this again once it has ended.
     def handle(msg)
       return unless msg.is_a?(Hash) && msg.key?("id") && msg["method"] # notifications need no answer
       result = case msg["method"]
@@ -280,6 +282,9 @@ module MioClient
                  return write(jsonrpc: "2.0", id: msg["id"], error: { code: -32_601, message: "method not found: #{msg["method"]}" })
                end
       write(jsonrpc: "2.0", id: msg["id"], result: result)
+    rescue StandardError => e
+      warn "bin/client: #{e.class}: #{e.message}"
+      write(jsonrpc: "2.0", id: msg["id"], error: { code: -32_603, message: "#{e.class}: #{e.message}" })
     end
 
     private
