@@ -277,6 +277,15 @@ class AuthTest < Minitest::Test
     assert_equal 401, call("POST", "/api/version", origin: nil)[0]
   end
 
+  # A monitor or a reverse proxy asks this to see that the server is up.
+  def test_health_needs_no_sign_in
+    s, v, h = call("GET", "/health", origin: nil)
+    assert_equal 200, s
+    assert_equal({ "status" => "ok" }, v)
+    assert_equal "no-store", h["cache-control"]
+    refute_equal 200, call("POST", "/health", origin: nil)[0]
+  end
+
   def test_tokens_are_stored_hashed
     token, = register("Emma")
     refute @db.instance_variable_get(:@db).execute("SELECT token_hash FROM auth_tokens").any? { _1["token_hash"] == token }
