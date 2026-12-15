@@ -55,7 +55,6 @@ class OpenAICompatibleTest < Minitest::Test
                  sent[-2]["tool_calls"].first)
     assert_equal "call_a", sent[-1]["tool_call_id"]
     assert_equal "tool", sent[-1]["role"]
-    refute sent[-1].key?("tool_name")
     # Every request starts with the same system prompt and tools.
     assert_equal 1, llm.bodies.map { [_1["messages"].first, _1["tools"]] }.uniq.size
   end
@@ -80,8 +79,8 @@ class OpenAICompatibleTest < Minitest::Test
       { "role" => "assistant", "content" => "", "thinking" => "x",
         "tool_calls" => [{ "function" => { "name" => "a", "arguments" => { "q" => 1 } } },
                          { "function" => { "name" => "b", "arguments" => {} } }] },
-      { "role" => "tool", "tool_name" => "a", "content" => "A" },
-      { "role" => "tool", "tool_name" => "b", "content" => "B" },
+      { "role" => "tool", "content" => "A" },
+      { "role" => "tool", "content" => "B" },
     ]
     out = Mio::OpenAICompatible.to_openai(msgs)
     ids = out[0]["tool_calls"].map { _1["id"] }
@@ -107,15 +106,14 @@ class OpenAICompatibleTest < Minitest::Test
     assert_nil Mio::OpenAICompatible.cost(usage, nil)
   end
 
-  def test_api_selection
-    cfg = Mio::Config.new(config_values(llms: { local: { api: "openai", url: "https://api.together.xyz/v1", model: "m",
+  def test_client_from_config
+    cfg = Mio::Config.new(config_values(llms: { local: { url: "https://api.together.xyz/v1", model: "m",
                                                            api_key_env: "TEST_LLM_KEY", timeout: 1, data: "private" } }),
                           env: { "TEST_LLM_KEY" => "secret" })
     io = StringIO.new
     client = Mio.llm(cfg.llm, logger: Logger.new(io))
     assert_instance_of Mio::OpenAICompatible, client
-    assert_includes io.string, "name=local api=openai url=https://api.together.xyz/v1 model=m"
+    assert_includes io.string, "name=local url=https://api.together.xyz/v1 model=m"
     refute_includes io.string, "secret"
-    assert_instance_of Mio::Ollama, Mio.llm(default_config.llm)
   end
 end

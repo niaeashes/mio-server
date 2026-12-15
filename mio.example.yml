@@ -3,17 +3,14 @@
 # data: what an endpoint may be given. private: the family's data too (agent.llm must be);
 # public (the default): only what may go outside. Mark private only endpoints you trust with it.
 # Relative paths are relative to the project root.
+# Every endpoint is an OpenAI-compatible /chat/completions; url is the base ("/chat/completions" is appended).
 llms:
   local:
-    api: ollama                  # Ollama's /api/chat (num_ctx and keep_alive are sent with every call)
-    url: http://<ollama-host>:11434
+    url: http://<llm-host>:<port>/v1
     model: muse-glimmer:30b-mlx
     data: private
-    num_ctx: 16384
-    keep_alive: 24h
     timeout: 900
   together:
-    api: openai                  # OpenAI-compatible /chat/completions
     url: https://api.together.xyz/v1
     model: meta-models/Muse-Glimmer-30B
     api_key_env: TOGETHER_API_KEY
