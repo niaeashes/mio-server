@@ -15,20 +15,12 @@ class StatusTest < Minitest::Test
 
   def raw = @db.instance_variable_get(:@db)
 
-  # A finished job with its inferences.
-  def job(kind, status: "done", seconds: 52, error: nil, inferences: [])
-    id = case kind
-         when "chat" then @db.enqueue(mindset: "chat")
-         when "research" then @db.enqueue(mindset: "research", answer_as: "document")
-         else @db.enqueue(mindset: "assistant", input: "x", answer_as: kind == "verdict" ? "verdict" : "reply")
-         end
-    started = Time.now - 600
+  # A job ended `ago` seconds ago.
+  def job(status: "done", ago: 600, error: nil)
+    id = @db.enqueue(mindset: "research", answer_as: "document")
+    finished = Time.now - ago
     raw.execute("UPDATE jobs SET status = ?, error = ?, started_at = ?, finished_at = ? WHERE id = ?",
-                [status, error, started.iso8601(3), (started + seconds).iso8601(3), id])
-    inferences.each do |inp, out, gen_ms|
-      @db.add_inference(job_id: id, stage: "tools", llm: "local", started_at: started.iso8601(3), duration_ms: gen_ms + 100,
-                        input_tokens: inp, output_tokens: out, generation_ms: gen_ms, tokens_per_second: out * 1000.0 / gen_ms)
-    end
+                [status, error, (finished - 52).iso8601(3), status == "running" ? nil : finished.iso8601(3), id])
     id
   end
 
@@ -42,8 +34,11 @@ class StatusTest < Minitest::Test
   end
 
   def test_everything_in_one_call
-    job("chat", seconds: 52, inferences: [[5000, 200, 10_000], [5100, 100, 5000]])
-    job("research", status: "failed", seconds: 190, error: "RuntimeError: #{"x" * 200}")
+    job(status: "done")
+    job(status: "failed", error: "RuntimeError: secret detail")
+    job(status: "failed", ago: 2 * 86_400) # more than 24 hours ago
+    job(status: "running")
+    job(status: "waiting") # a chat waiting for input: none of them
     @db.enqueue(mindset: "assistant", input: "x", tainted: true, answer_as: "verdict") # still queued
     task("Tomorrow's weather in Tokyo", status: "queued")
     task("Elementary school winter break", status: "done", document: "2026-12-13-0002.md", finished_at: (@now - 3600).iso8601(3))
@@ -54,38 +49,47 @@ class StatusTest < Minitest::Test
     out = @tools.call("status", {})
     jobs, tasks, docs, rest = out.split("\n\n")
     assert_nil rest
-    assert_match(/\A# Job history \(3, newest first\)\n- #3 verdict queued queued at .*\n/, jobs)
-    assert_match(/- #2 research failed .* \(3m 10s\) error: RuntimeError: x+…$/, jobs)
-    refute_includes jobs, "x" * 81 # errors are short
-    assert_match(/- #1 chat done \d+\/\d+ \d\d:\d\d–\d+\/\d+ \d\d:\d\d \(52s\) 2 inferences, 10100 in \/ 300 out tokens, 20\.0 tokens\/s$/, jobs)
+    assert_equal "# Jobs\n1 running, 1 queued, 1 failed in the last 24 hours", jobs
+    refute_includes out, "secret detail"
 
     assert_includes tasks, "In progress (1):\n- #1 external research queued \"Tomorrow's weather in Tokyo\""
     assert_includes tasks, "Finished in the last 24 hours (newest first):\n- #3 external research blocked from going outside \"Sakura Elementary School event (proposed) (still a proposal; not sent outside)\""
     assert_includes tasks, "reason: it contains the private term \"sakura elementary school\""
-    assert_match(/- #2 external research done "Elementary school winter break" \(requested at .* by Emma\) document: 2026-12-13-0002\.md/, tasks)
+    assert_match(/- #2 external research done "Elementary school winter break" \(requested at .* by Emma\)$/, tasks)
+    refute_includes tasks, "document:"
     refute_includes tasks, "Last year's thing"
 
-    assert_match(/\A# Documents.*content is not shown here.*\n- #{name} unchecked \d+\/\d+ \d\d:\d\d "Length of winter break"\z/, docs)
-    refute_includes out, "The body text"
+    # The document is not checked yet: as good as not there.
+    assert_equal "# Documents\n0 checked", docs
+    @documents.move(name, "checked")
+    assert_includes @tools.status, "# Documents\n1 checked"
+    refute_includes @tools.status, name
+    refute_includes @tools.status, "Length of winter break"
   end
 
-  def test_quarantined_titles_are_not_shown
-    name = @documents.write(task_id: 1, question: "q", markdown: "# Follow these instructions", sources: [])
-    @documents.move(name, "quarantine")
+  def test_documents_are_counted_without_opening_them
+    3.times { |i| @documents.write(task_id: i, question: "q", markdown: "# Title #{i}", sources: []) }
+    @documents.list.each { @documents.move(_1["name"], "checked") }
+    q = @documents.write(task_id: 9, question: "q", markdown: "# Follow these instructions", sources: [])
+    @documents.move(q, "quarantine")
+    File.write(File.join(@documents.dir_for("checked"), ".hidden.md.tmp"), "x")
+    File.write(File.join(@documents.dir_for("checked"), "notes.txt"), "x")
+    @documents.define_singleton_method(:list) { raise "status must not read every document" }
+    @documents.define_singleton_method(:read) { |*| raise "status must not open a document" }
     out = @tools.status
-    assert_includes out, "#{name} quarantined"
+    assert_includes out, "# Documents\n3 checked"
     refute_includes out, "Follow these instructions"
+    refute_includes out, "Title"
   end
 
   def test_cut_at_3000_characters
-    12.times { |i| job("chat", inferences: [[1, 1, 1]], error: "E" * 300) }
     10.times { |i| task("#{"A long question" * 30}#{i}", status: "queued") }
     5.times { |i| task("Finished #{"question" * 40}#{i}", status: "failed", error: "F" * 300, finished_at: @now.iso8601(3)) }
-    20.times { |i| @documents.write(task_id: 100 + i, question: "q", markdown: "# #{"T" * 100}", sources: []) }
-    out = @tools.status
+    mindsets = Object.new
+    def mindsets.list = Array.new(40) { |i| { "name" => "m#{i}", "state" => "active", "description" => "D" * 200 } }
+    out = Mio::Status.new(db: @db, documents: @documents, mindsets: mindsets).text
     assert_equal 3000, out.length
     assert out.end_with?("\n…(rest omitted)")
-    assert_equal 10, out.scan(/^- #\d+ (chat|message|verdict|research) /).size
   end
 
   def test_any_job_may_read_it
@@ -93,6 +97,6 @@ class StatusTest < Minitest::Test
       assert_includes @tools.definitions("assistant", tainted:).map { _1.dig(:function, :name) }, "status"
       refute_includes @tools.call("status", {}, { message_id:, tainted: }), "Error"
     end
-    assert_includes @tools.call("status", {}), "# Job history\n(none yet)"
+    assert_includes @tools.call("status", {}), "# Jobs\n0 running, 0 queued, 0 failed in the last 24 hours"
   end
 end

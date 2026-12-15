@@ -159,6 +159,10 @@ class ToolsetStoreTest < Minitest::Test
     slot = store.slot("weather")
     assert_equal ["X-Api-Key", nil, "https://api.open-meteo.com"], [slot.header, slot.scheme, slot.origin]
     assert_equal "requested", store.request("weather")["status"]
+    # status names it on the toolset, which is how the chat learns the name.
+    out = Mio::Tools.new(db: @db, toolsets: @toolsets, credentials: store).status
+    assert_includes out, "- weather (active; tools: forecast; credential: weather (asked for)): "
+    assert_includes out, "1 needed by active toolsets: 1 asked for"
   end
 
   # A mailbox-like API: the family's data, mail written by others, at a

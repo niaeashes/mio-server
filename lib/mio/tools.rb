@@ -32,8 +32,9 @@ module Mio
         type: "function",
         function: {
           name: "status",
-          description: "Shows the current state in one go (read only): the job history (last 10, with time taken and speed), tasks (in progress, and those finished in the last 24 hours), " \
-                       "and recent documents (name and location only; no content). " \
+          description: "Shows the current state in one go (read only): how many jobs are running, queued and failed in the last 24 hours, " \
+                       "tasks (in progress, and those finished in the last 24 hours), how many checked documents there are, " \
+                       "mindsets, toolsets (with the credential each uses) and how many credentials are set. " \
                        "Use it before saying whether research or a request is in progress, finished or registered.",
           parameters: { type: "object", properties: {} },
         },
@@ -160,12 +161,12 @@ module Mio
           name: "request_credential",
           description: "Asks the family to enter a credential (an API key or the like) that a tool needs. A form appears in the chat; " \
                        "the value goes from the app straight to the server, only ever to the place it is for, and you never see it. " \
-                       "Use it when the user asks, or when status shows a credential that is needed but not set. " \
+                       "Use it when the user asks, or when status shows a toolset whose credential is not set. " \
                        "Never ask the user to write a key or password in the chat.",
           parameters: {
             type: "object",
             properties: {
-              name: { type: "string", description: "Which credential (status lists them)" },
+              name: { type: "string", description: "Which credential (status shows it on each toolset that uses one)" },
             },
             required: %w[name],
           },
@@ -448,7 +449,7 @@ module Mio
     def request_credential(name, context = {})
       return "Error: credentials are not available" unless @credentials
       return "Error: a credential can be asked for only when replying to the user" unless self.class.from_family?(context)
-      slot = @credentials.slot(name) or return "Error: there is no credential named #{name} (see status)"
+      slot = @credentials.slot(name) or return unknown_credential(name)
       return "#{name} is already set. To replace it, a family member enters a new value in the app." if @credentials.usable?(name)
       @credentials.request(name, requested_by: context[:speaker].to_s.empty? ? nil : context[:speaker])
       "Put a form for #{name} in the chat. Its value is sent only to #{slot.origin}, and you will never see it. " \
@@ -488,6 +489,13 @@ module Mio
     end
 
     def truncate(text, max) = text.length > max ? "#{text[0, max]}\n…(rest omitted)" : text
+
+    # The names request_credential takes, so a wrong one can be put right.
+    def unknown_credential(name)
+      names = @credentials.slots.map(&:name).sort
+      return "Error: there is no credential named #{name}; no active toolset needs one" if names.empty?
+      "Error: there is no credential named #{name}. The names it takes: #{names.join(", ")}"
+    end
 
     # An array argument, also accepted as a JSON string or a single string.
     def list_arg(value)

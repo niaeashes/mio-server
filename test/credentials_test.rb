@@ -165,11 +165,12 @@ class CredentialsTest < Minitest::Test
     assert_includes out, "only to https://api.tavily.com"
     assert_equal [ask["id"]], @db.records.map { _1["id"] } # nothing else written
     assert_equal ["requested", "Emma"], @store.list.first.values_at("status", "requested_by")
-    assert_includes tools.status, "- tavily (Web search; used by web, sent only to https://api.tavily.com): asked for"
+    assert_includes tools.status, "# Credentials (ask for one with request_credential)\n1 needed by active toolsets: 1 asked for"
+    refute_includes tools.status, "api.tavily.com"
 
     assert_includes tools.call("request_credential", { "name" => "tavily" }, { message_id: 0 }), "only when replying"
     assert_equal "Error: request_credential cannot be used now", tools.call("request_credential", { "name" => "tavily" }, { message_id: 0, tainted: true })
-    assert_includes tools.call("request_credential", { "name" => "mail" }, {}), "no credential named mail"
+    assert_includes tools.call("request_credential", { "name" => "mail" }, {}), "no credential named mail. The names it takes: tavily"
     @store.set("tavily", KEY, by: "Emma")
     assert_includes tools.call("request_credential", { "name" => "tavily" }, {}), "already set"
   end
