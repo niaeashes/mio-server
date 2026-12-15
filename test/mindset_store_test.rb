@@ -138,32 +138,45 @@ class MindsetStoreTest < Minitest::Test
   # --- routing a task ---
 
   def queue_task(question = "Price of a 2L kettle")
-    @db.add_task(scope: "external", kind: "research", proposed: {}, origin: "chat")
+    @db.add_task(scope: "external", proposed: {}, origin: "chat")
     id = @db.tasks(limit: 1).first["id"]
-    @db.cleanse_task(id, { "question" => question, "queries" => [], "urls" => [] })
+    @db.cleanse_task(id, { "question" => question, "urls" => [] })
     @db.queue_task(id, mindset: "research")
     id
   end
 
   def research_worker(router: nil, &factory)
-    Mio::ResearchWorker.new(db: @db, research_factory: factory, documents: Mio::Documents.new(File.join(@dir, "documents")),
-                            logger: Logger.new(File::NULL), mindsets: @store, router: router)
+    outside_worker(db: @db, factory: factory, documents: Mio::Documents.new(File.join(@dir, "documents")), mindsets: @store, router: router)
   end
 
   def test_the_router_picks_among_the_candidates_only
-    research = Mio::Mindsets::RESEARCH
+    fake = Mio::Mindsets::FAKE_OUTSIDE
     price = propose
-    assert_same research, Mio::Router.new(llm: FakeLLM.new).choose({ "question" => "q" }, [research]) # one: nothing asked
+    assert_same fake, Mio::Router.new(llm: FakeLLM.new).choose({ "question" => "q" }, [fake]) # one: nothing asked
     llm = FakeLLM.new(answer("<think>kettle prices</think>price-compare"))
-    assert_equal "price-compare", Mio::Router.new(llm: llm).choose({ "question" => "Price of a 2L kettle" }, [research, price]).name
+    assert_equal "price-compare", Mio::Router.new(llm: llm).choose({ "question" => "Price of a 2L kettle" }, [fake, price]).name
     asked = llm.requests.first[:messages]
     assert_equal Mio::Mindsets::ROUTER.prompt, asked.first["content"]
     assert_includes asked.last["content"], "Question: Price of a 2L kettle"
     assert_includes asked.last["content"], "- price-compare: Compares prices of one product across shops"
     assert_nil llm.requests.first[:tools]
-    # Not a candidate, or no answer at all: the default.
-    assert_same research, Mio::Router.new(llm: FakeLLM.new(answer("chat"))).choose({ "question" => "q" }, [research, price])
-    assert_same research, Mio::Router.new(llm: FakeLLM.new).choose({ "question" => "q" }, [research, price])
+    # Not a candidate, or no answer at all: the default (the first).
+    assert_same price, Mio::Router.new(llm: FakeLLM.new(answer("chat"))).choose({ "question" => "q" }, [price, fake])
+    assert_same price, Mio::Router.new(llm: FakeLLM.new).choose({ "question" => "q" }, [price, fake])
+  end
+
+  # No Mindset of the family's can carry a task out: the stand-in says so,
+  # without a model or a tool, and its note is checked like any other.
+  def test_without_a_mindset_for_it_the_stand_in_says_it_cannot_be_done
+    id = queue_task
+    research_worker { raise "no Research is made" }.run(@db.claim_job(outside: true))
+    task = @db.task(id)
+    assert_equal ["running", "fake-outside-assistant"], task.values_at("status", "mindset")
+    docs = Mio::Documents.new(File.join(@dir, "documents"))
+    body = docs.read("unchecked", task["document"])["body"]
+    assert_includes body, "# Price of a 2L kettle"
+    assert_equal "This could not be carried out: no Mindset that can do it is set up yet.", Mio::Documents.conclusion_of(body)
+    assert_equal "verdict", @db.claim_job(outside: false)["answer_as"]
   end
 
   def test_a_task_runs_with_the_mindset_the_router_picked_and_keeps_it
@@ -178,9 +191,9 @@ class MindsetStoreTest < Minitest::Test
     assert_includes tools.status, "mindset: price-compare"
     # Only active Mindsets that run outside are candidates; nothing else is offered.
     queue_task("another")
-    seen = FakeLLM.new(answer("research"))
+    seen = FakeLLM.new(answer("price-compare"))
     research_worker(router: Mio::Router.new(llm: seen)) { raise "stop" }.run(@db.claim_job(outside: true))
-    assert_equal %w[research price-compare], seen.requests.first[:messages].last["content"].scan(/^- ([a-z-]+):/).flatten
+    assert_equal %w[price-compare fake-outside-assistant], seen.requests.first[:messages].last["content"].scan(/^- ([a-z-]+):/).flatten
   end
 
   def test_a_resumed_task_keeps_its_mindset_or_fails_if_it_was_retired

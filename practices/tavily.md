@@ -40,10 +40,22 @@ toolset:
           title: { from: title, kind: title }
           url: { from: url, kind: url }
           content: { from: content, max_chars: 300 }
-# Mindsets that should use the toolset once it is active.
+# Mindsets that should use the toolset once it is active. One that does
+# not exist yet is proposed as written here (description, toolsets, prompt).
 mindsets:
   - name: research
     add_toolsets: [tavily]
+    description: Looks into a question on the Web and writes a research note
+    toolsets: [fetch]
+    prompt: |
+      Look into the "Question" on the card with the tools you have, and write a research note.
+      - Do not settle on a single source; if you can, confirm with two or more. But do not dig too deep.
+      - Between Conclusion and Sources, write these two sections:
+
+      ## Findings
+      - (Bullet points. Write numbers, dates and proper nouns as the sources give them)
+      ## Caveats
+      - (How old the information is, disagreements between sources, what could not be found out. If none, "None")
 ---
 Tavily is a search API made for AI agents. With it, the researcher can search the Web instead of reading only the pages a family member pasted.
 

@@ -4,8 +4,9 @@ module Mio
   # Practices: how a service is best set up, shipped with the server
   # (practices/*.md). Front matter: what it provides (for finding it from
   # a need), the toolset definition to propose as is, and the Mindsets
-  # that should use it; the body is the guide for the family (where to get
-  # a key, what goes out).
+  # that should use it (with what to propose when one does not exist yet:
+  # description, toolsets, prompt); the body is the guide for the family
+  # (where to get a key, what goes out).
   #
   # A practice is followed as a walkthrough: its steps are worked out from
   # how things stand now (the toolset, its credential, the Mindsets), so
@@ -23,7 +24,10 @@ module Mio
       definition = meta["toolset"]
       toolset = definition && HTTPToolset.new(definition)
       raise HTTPToolset::Error, "#{path}: the toolset is named #{toolset.name}, not #{name}" if toolset && toolset.name != name
-      mindsets = Array(meta["mindsets"]).map { { "name" => _1["name"].to_s, "add_toolsets" => Array(_1["add_toolsets"]).map(&:to_s) } }
+      mindsets = Array(meta["mindsets"]).map do |m|
+        { "name" => m["name"].to_s, "add_toolsets" => Array(m["add_toolsets"]).map(&:to_s),
+          "description" => m["description"]&.to_s, "toolsets" => Array(m["toolsets"]).map(&:to_s), "prompt" => m["prompt"]&.to_s&.strip }
+      end
       Practice.new(name:, title: meta["title"].to_s, provides: Array(meta["provides"]).map(&:to_s), definition:, toolset:,
                    mindsets:, guide:)
     end

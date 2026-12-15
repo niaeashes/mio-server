@@ -3,8 +3,8 @@ require "time"
 require_relative "urls"
 
 module Mio
-  # Runs an outside job: one Mindset (Mindsets::RESEARCH, or the one the
-  # task names) on one card ({question, queries, urls}) and nothing else:
+  # Runs an outside job: one Mindset (the one chosen for the task, Worker)
+  # on one card ({question, urls}) and nothing else:
   # no DB, no history, no persona. One instance per card, thrown away after
   # it; nothing carries over between cards.
   #
@@ -14,8 +14,8 @@ module Mio
   # the card's urls and the URLs that tools returned (fields of kind url in
   # an HTTP toolset's file).
   #
-  # The result is a note in Markdown; the ResearchWorker keeps it as a
-  # file, not this class.
+  # The result is a note in Markdown; the Worker keeps it as a file, not
+  # this class.
   class Research
     WEB_FETCH = {
       type: "function",
@@ -53,21 +53,20 @@ module Mio
 
     WEEKDAYS = %w[Sun Mon Tue Wed Thu Fri Sat].freeze
 
-    def self.card(card) = card.to_h.transform_keys(&:to_s).slice("question", "queries", "urls")
+    def self.card(card) = card.to_h.transform_keys(&:to_s).slice("question", "urls")
 
     # The card as the models read it (Research and Router).
     def self.card_lines(card)
       card = self.card(card)
       lines = ["# Research card", "Question: #{card["question"]}"]
-      lines << "Candidate search terms: #{card["queries"].join(" / ")}" unless Array(card["queries"]).empty?
       lines << "URL: #{card["urls"].join(" ")}" unless Array(card["urls"]).empty?
       lines
     end
 
     # mindset: what it runs as; its limits come before max_tool_steps.
     # http: {toolset name => HTTPToolset::Client} for the HTTP toolsets.
-    def initialize(llm:, http:, fetcher:, max_tool_steps:, report_chars:, logger: nil, on_status: ->(_) {}, clock: -> { Time.now },
-                   mindset: Mindsets::RESEARCH)
+    def initialize(llm:, http:, fetcher:, max_tool_steps:, report_chars:, mindset:, logger: nil, on_status: ->(_) {},
+                   clock: -> { Time.now })
       @llm = llm
       @http = http
       @fetcher = fetcher
@@ -86,7 +85,7 @@ module Mio
 
     def system_prompt = format(FRAME, prompt: mindset.prompt, chars: @report_chars)
 
-    # card: {question, queries, urls}; anything else in it is dropped.
+    # card: {question, urls}; anything else in it is dropped.
     # state: a checkpoint from an earlier, interrupted run of the same card.
     # Yields the state after every step, to be saved. Returns the note:
     # {"markdown" => text at most report_chars long, "sources" => [url]}.
@@ -216,6 +215,26 @@ module Mio
       nl = head.rindex("\n")
       head = head[0, nl] if nl && nl > room / 2
       "#{head.rstrip}…"
+    end
+  end
+
+  # Runs a task's outside job as Mindsets::FAKE_OUTSIDE: no model, no tool.
+  # It writes, in Research's form, that the task could not be carried out
+  # because no Mindset can do it yet. A stand-in until Mio proposes the
+  # Mindset a task needs.
+  class FakeOutside
+    def run(card, state: nil)
+      question = Research.card(card)["question"].to_s.gsub(/\s+/, " ").strip
+      markdown = <<~MD.strip
+        # #{question}
+
+        ## Conclusion
+        This could not be carried out: no Mindset that can do it is set up yet.
+
+        ## Caveats
+        - Nothing was looked up. A Mindset for this kind of task (and the toolsets it needs) has to be designed and approved first.
+      MD
+      { "markdown" => markdown, "sources" => [] }
     end
   end
 end

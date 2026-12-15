@@ -63,7 +63,7 @@ module Mio
     def initialize(values = {}, logger: nil, env: ENV)
       @logger = logger
       values = normalize_map(values, "")
-      values = drop_unknown(values, %w[llms agent research documents mindsets toolsets credentials fetch logs auth db persona time_zone], "")
+      values = drop_unknown(values, %w[llms agent research workers documents mindsets toolsets credentials fetch logs auth db persona time_zone], "")
       # Without llms: an OpenAI-compatible API on this machine, which may see everything.
       llms = normalize_map(values.fetch("llms", { "local" => { "url" => "http://127.0.0.1:11434/v1", "model" => "muse-glimmer:30b-mlx",
                                                                 "timeout" => 900, "data" => "private" } }), "llms")
@@ -122,6 +122,8 @@ module Mio
       raise Error, "research.report_chars: must be at least 500" if @research["report_chars"] < 500
       @research["private_terms"] = string(@research, "private_terms", "research.private_terms") || ""
 
+      @workers = parse_workers(values.fetch("workers", [{ "takes" => DB::PRIORITIES }]))
+
       @documents = section(values, "documents", { "dir" => "data/documents" })
       @documents["dir"] = string(@documents, "dir", "documents.dir").to_s
       raise Error, "documents.dir: is required" if @documents["dir"].empty?
@@ -175,6 +177,9 @@ module Mio
     def research_llm = @research_llm
     def research_max_tool_steps = @research["max_tool_steps"]
     def research_report_chars = @research["report_chars"]
+    # The workers to run (Worker): for each, the job priorities it takes,
+    # the highest first.
+    def workers = @workers
     # Documents, one Markdown file each, in unchecked/ checked/ quarantine/;
     # the original, edited by hand freely.
     def documents_dir = project_path(@documents["dir"])
@@ -241,6 +246,24 @@ module Mio
     end
 
     def project_path(path) = File.expand_path(path, ROOT)
+
+    # workers: a list of {takes: [high / middle / low ...]}. One must take
+    # high: the family's chat runs nowhere else.
+    def parse_workers(list)
+      raise Error, "workers: must be a list of workers ({takes: [...]})" unless list.is_a?(Array) && !list.empty?
+      workers = list.each_with_index.map do |w, i|
+        prefix = "workers[#{i}]"
+        w = drop_unknown(normalize_map(w, prefix), %w[takes], prefix)
+        takes = w["takes"]
+        unless takes.is_a?(Array) && !takes.empty? && takes.all? { DB::PRIORITIES.include?(_1) }
+          raise Error, "#{prefix}.takes: must be a list of #{DB::PRIORITIES.join(" / ")}, got #{takes.inspect}"
+        end
+        DB::PRIORITIES & takes
+      end
+      raise Error, "workers: at least one worker must take high (the family's chat)" unless workers.any? { _1.include?("high") }
+      @logger&.warn("workers: none takes middle; tasks will not run") unless workers.any? { _1.include?("middle") }
+      workers
+    end
 
     # An http(s) URL with a host, or nil when empty: the app opens it, so
     # nothing else (javascript:, file:) is accepted.

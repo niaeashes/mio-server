@@ -7,7 +7,7 @@ The agent replies in the language the user writes in: the prompts are in English
 
 This repository contains only the server. The iOS / macOS apps will be distributed separately on the App Store (in preparation) and are not included here. The apps talk to the server only through a JSON API and SSE, so you can also write your own client.
 
-The system is split into the **inside**, which holds the family's data, and the **outside**, which talks to the outside world. The only boundary between them is the task: the only things that cross to the outside are a task's cleansed question / queries / urls. The outside has no access to the DB, the conversation history, the persona or the list of private terms.
+The system is split into the **inside**, which holds the family's data, and the **outside**, which talks to the outside world. The only boundary between them is the task: the only things that cross to the outside are a task's cleansed question / urls. The outside has no access to the DB, the conversation history, the persona or the list of private terms.
 
 ## License
 

@@ -29,7 +29,6 @@ class ResearchTest < Minitest::Test
 
   # The researcher with web search (the tavily practice followed).
   def research(llm, search: FakeSearch.new([]), fetcher: FakeFetcher.new, report_chars: 600, mindset: SEARCHING_RESEARCH)
-    mindset = SEARCHING_RESEARCH if mindset.equal?(Mio::Mindsets::RESEARCH)
     Mio::Research.new(llm: llm, http: { "tavily" => search }, fetcher: fetcher, max_tool_steps: 3, report_chars: report_chars, mindset: mindset)
   end
 
@@ -40,9 +39,10 @@ class ResearchTest < Minitest::Test
 
   def agent(llm, tools) = Mio::Agent.new(db: @db, llm: llm, tools: tools, persona: persona, config: @cfg, sessions: @sessions)
 
-  def research_worker(llm = nil, factory: nil, mindsets: nil, **opts)
-    Mio::ResearchWorker.new(db: @db, research_factory: factory || ->(m) { research(llm, mindset: m, **opts) }, documents: documents,
-                            logger: Logger.new(File::NULL), mindsets: mindsets, chats: @chats)
+  # A Worker for tasks' outside jobs; the family has the searching researcher.
+  def research_worker(llm = nil, factory: nil, logger: Logger.new(File::NULL), **opts)
+    outside_worker(db: @db, factory: factory || ->(m) { research(llm, mindset: m, **opts) }, documents: documents, logger: logger,
+                   chats: @chats)
   end
 
   def worker(agent) = Mio::Worker.new(db: @db, agent_factory: ->(*) { agent }, hub: @hub, logger: Logger.new(File::NULL),
@@ -72,14 +72,14 @@ class ResearchTest < Minitest::Test
     # Built-in tools first, then the ones a toolset brings.
     assert_equal %w[web_fetch web_search], SEARCHING_RESEARCH.definitions.map { _1.dig(:function, :name) }
     llm = FakeLLM.new(answer("Sunny.\nSources: https://w.example/"))
-    card = { "question" => "Weather in Tokyo on December 14, 2026", "queries" => ["Tokyo weather"], "urls" => [],
+    card = { "question" => "Weather in Tokyo on December 14, 2026", "urls" => [], "queries" => ["Tokyo weather"],
              "requested_by" => "Emma", "origin" => "chat", "result" => "earlier result" }
     research(llm).run(card)
     req = llm.requests.first
     assert_equal SEARCHING_RESEARCH.definitions, req[:tools]
     sent = req[:messages].map { _1["content"] }.join("\n")
     assert_includes sent, "Weather in Tokyo on December 14, 2026"
-    assert_includes sent, "Tokyo weather"
+    refute_includes sent, "Tokyo weather" # an older card's search terms do not go out
     refute_includes sent, "Emma"
     refute_includes sent, "earlier result"
     refute_includes sent, persona.body
@@ -167,13 +167,13 @@ class ResearchTest < Minitest::Test
     # The speaker's name stays in katakana: names are matched after NFKC, half-width kana included.
     chat("Hi", speaker_name: "カイト")
     r = rules
-    ok = ->(card) { r.check({ "question" => "", "queries" => [], "urls" => [] }.merge(card)) }
-    assert_nil ok.({ "question" => "Weather in Tokyo on December 14, 2026", "queries" => ["Tokyo weather 12-14"] })
+    ok = ->(card) { r.check({ "question" => "", "urls" => [] }.merge(card)) }
+    assert_nil ok.({ "question" => "Weather in Tokyo on December 14, 2026 (12-14)" })
     assert_match(/private term/, ok.({ "question" => "Sakura Elementary event" }))
-    assert_match(/private term/, ok.({ "queries" => ["ｶｲﾄ birthday"] }))      # a speaker; half-width kana
+    assert_match(/private term/, ok.({ "question" => "ｶｲﾄ birthday" }))      # a speaker; half-width kana
     assert_match(/phone number/, ok.({ "question" => "Whose number is 090-1234-5678" }))
     assert_match(/phone number/, ok.({ "question" => "０３（１２３４）５６７８" })) # full-width digits stay Japanese
-    assert_match(/email address/, ok.({ "queries" => ["foo.bar@example.co.jp"] }))
+    assert_match(/email address/, ok.({ "question" => "foo.bar@example.co.jp" }))
     # 〒 and 丁目 stay: Japanese postal codes and addresses.
     assert_match(/postal code/, ok.({ "question" => "Around 〒150-0001" }))
     assert_match(/street address/, ok.({ "question" => "A shop in Jingumae 3丁目" }))
@@ -190,7 +190,7 @@ class ResearchTest < Minitest::Test
     assert_includes out, "must not go outside"
     assert_empty llm.requests
     task = @db.task(1)
-    assert_equal ["blocked", "external", "research"], task.values_at("status", "scope", "kind")
+    assert_equal ["blocked", "external"], task.values_at("status", "scope")
     assert_match(/yamada/i, task["blocked_reason"])
     # What the model wrote is kept apart; nothing was made to go out.
     assert_equal "Hospitals near Mr. Yamada's house", task["proposed"]["question"]
@@ -209,14 +209,14 @@ class ResearchTest < Minitest::Test
   def test_external_task_moves_through_its_states
     seen = []
     status = -> { seen << @db.task(1)["status"] }
-    fixed = { "verdict" => "fixed", "question" => "Typical length of elementary school winter break", "queries" => [], "urls" => [] }
+    fixed = { "verdict" => "fixed", "question" => "Typical length of elementary school winter break", "urls" => [] }
     t = tools(desk(cleanser: Spy.new(cleanser(checker(fixed)), status)))
     t.create_task({ "question" => "Emma's school winter break" }, { message_id: 1 })
     task = @db.task(1)
     assert_equal "queued", task["status"]
     # What the model wrote and what goes out are kept apart.
-    assert_equal({ "question" => "Emma's school winter break", "queries" => [], "urls" => [] }, task["proposed"])
-    assert_equal({ "question" => "Typical length of elementary school winter break", "queries" => [], "urls" => [] }, task["content"])
+    assert_equal({ "question" => "Emma's school winter break", "urls" => [] }, task["proposed"])
+    assert_equal({ "question" => "Typical length of elementary school winter break", "urls" => [] }, task["content"])
 
     outside = FakeLLM.new(answer("# Winter break\n## Conclusion\nFrom late December"))
     research_worker(factory: ->(_) { Spy.new(research(outside), status) }).run(@db.claim_job(outside: true))
@@ -232,7 +232,7 @@ class ResearchTest < Minitest::Test
   end
 
   def test_tasks_only_move_forward
-    task = @db.add_task(scope: "internal", kind: "research", proposed: { "question" => "q" }, origin: "chat")
+    task = @db.add_task(scope: "internal", proposed: { "question" => "q" }, origin: "chat")
     assert_equal "proposed", task["status"]
     assert_raises(ArgumentError) { @db.queue_task(task["id"], mindset: "research") } # not cleansed yet
     @db.cleanse_task(task["id"], { "question" => "q" })
@@ -243,18 +243,17 @@ class ResearchTest < Minitest::Test
   end
 
   def test_model_generalizes_and_rules_run_again
-    fixed = { "verdict" => "fixed", "question" => "Typical length of elementary school winter break", "queries" => ["elementary school winter break length"],
+    fixed = { "verdict" => "fixed", "question" => "Typical length of elementary school winter break",
               "urls" => ["https://made.up/"], "reason" => "removed the name" }
-    out = tools(desk(checker(fixed))).create_task({ "question" => "When is Emma's school winter break", "queries" => ["Emma winter break"] },
-                                                  { message_id: 7 })
+    out = tools(desk(checker(fixed))).create_task({ "question" => "When is Emma's school winter break" }, { message_id: 7 })
     assert_includes out, "Typical length of elementary school winter break"
     task = @db.task(1)
     assert_equal "queued", task["status"]
-    assert_equal({ "question" => "Typical length of elementary school winter break", "queries" => ["elementary school winter break length"], "urls" => [] }, task["content"])
+    assert_equal({ "question" => "Typical length of elementary school winter break", "urls" => [] }, task["content"])
     assert_equal "When is Emma's school winter break", task["proposed"]["question"]
     assert_equal({ "task_id" => 1 }, @db.claim_job(outside: true)["payload"])
     # What went out is in the call's result (the app shows it); asked after message 7.
-    assert_includes out, "Typical length of elementary school winter break (search terms: elementary school winter break length)"
+    assert_includes out, "What went outside:\nTypical length of elementary school winter break\n"
     assert_equal 7, task["reply_to"]
     assert_equal 1, @queued
 
@@ -293,12 +292,10 @@ class ResearchTest < Minitest::Test
     [{ message_id: 0 }, { mindset: "assistant", message_id: 0 }, {}].each do |ctx|
       assert_includes t.create_task({ "question" => "q", "urls" => ["https://pasted.example/a"] }, ctx), "urls cannot be given", ctx.inspect
     end
-    assert_includes t.create_task({ "question" => "q", "queries" => %w[a b c d] }, chat), "at most 3"
-    assert_includes t.create_task({ "question" => "q", "kind" => "mail" }, chat), "must be research"
     assert_nil @db.task(1)
     # Normalized on both sides: the host's case and the fragment do not matter.
     urls = '["https://PASTED.example/a", "https://here.example/b"]'
-    assert_includes t.create_task({ "question" => "q", "urls" => urls }, chat), "Created research task"
+    assert_includes t.create_task({ "question" => "q", "urls" => urls }, chat), "Created task"
     task = @db.task(1)
     assert_equal ["https://pasted.example/a", "https://here.example/b"], task["content"]["urls"]
     # Where each came from is kept inside, not in what goes out.
@@ -306,7 +303,7 @@ class ResearchTest < Minitest::Test
     refute task["content"].key?("url_sources")
     # Without a window, only the message being answered counts.
     assert_includes t.create_task({ "question" => "q", "urls" => ["https://pasted.example/a"] }, chat.except(:before)), "URLs the user pasted"
-    assert_includes t.create_task({ "question" => "q", "urls" => ["https://later.example/"] }, { message_id: later["id"] }), "Created research task"
+    assert_includes t.create_task({ "question" => "q", "urls" => ["https://later.example/"] }, { message_id: later["id"] }), "Created task"
   end
 
   # --- the whole round ---------------------------------------------------------
@@ -316,14 +313,13 @@ class ResearchTest < Minitest::Test
     session = @chats.current["session"]
     cleanse = checker
     t = tools(desk(cleanse))
-    inside = run_inside(tool_call("create_task", { "kind" => "research", "question" => "Weather in Tokyo on December 14, 2026",
-                                                   "queries" => ["Tokyo weather December 14"], "urls" => ["https://w.example/tenki"] }),
+    inside = run_inside(tool_call("create_task", { "question" => "Weather in Tokyo on December 14, 2026", "urls" => ["https://w.example/tenki"] }),
                         answer("On it, looking it up!"), tools: t)
     # Everything is in the record: the call (the app shows it as research started), its result, the answer.
     records = @db.session_records([session])
     assert_equal %w[user assistant tool assistant], records.map { _1["role"] }
     assert_equal "create_task", records[1]["tool_calls"][0]["function"]["name"]
-    assert_includes records[2]["content"], "research task #1"
+    assert_includes records[2]["content"], "Created task #1"
     assert_equal "On it, looking it up!", records[3]["content"]
     assert_equal 1, cleanse.requests.size
     assert_equal [nil], cleanse.requests.map { _1[:tools] }.uniq
@@ -424,8 +420,7 @@ class ResearchTest < Minitest::Test
     ask_research
     log = Logger.new(File::NULL)
     log.define_singleton_method(:info) { |m = nil| raise "log broke" if m.to_s.include?("done (") }
-    w = Mio::ResearchWorker.new(db: @db, research_factory: ->(m) { research(FakeLLM.new(answer("Got it")), mindset: m) }, documents: documents,
-                                logger: log, chats: @chats)
+    w = research_worker(FakeLLM.new(answer("Got it")), logger: log)
     assert_raises(RuntimeError) { w.run(@db.claim_job(outside: true)) }
     assert_equal "running", @db.task(1)["status"]
     assert_empty told
@@ -478,15 +473,14 @@ class ResearchTest < Minitest::Test
     refute told.first.key?("document")
   end
 
-  # A task told only when there is something to tell says so in its event;
-  # the chat may answer that it has nothing to say, which is kept, not shown.
-  def test_a_task_told_only_if_worth_it_may_be_left_untold
-    task = @db.add_task(scope: "external", kind: "research", proposed: { "question" => "Rain tomorrow?" }, origin: "chat", tell: "tell_if")
+  # A task's event says nothing of how to tell it: the chat decides, and
+  # may answer that it has nothing to say, which is kept, not shown.
+  def test_the_chat_may_leave_a_task_untold
+    task = @db.add_task(scope: "external", proposed: { "question" => "Rain tomorrow?" }, origin: "chat")
     @db.end_task(task["id"], status: "done")
     @chats.post_event(*Mio::Prompts.task_event(@db.task(task["id"]), documents))
-    assert_equal "only if worth telling", told.first["tell"]
-    reporter = run_inside(answer(Mio::Prompts::NOTHING_TO_SAY))
-    assert_includes reporter.requests.first[:messages].last["content"], "only if worth telling"
+    refute told.first.key?("tell")
+    run_inside(answer(Mio::Prompts::NOTHING_TO_SAY))
     silent = @db.records.last
     assert_equal Mio::Prompts::NOTHING_TO_SAY, silent["content"]
     assert Mio::Records.json(silent)["silent"]

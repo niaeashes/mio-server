@@ -164,8 +164,8 @@ module Mio
       # This conversation
       - You are in the family's chat. User messages are from family members.
       - Your final answer (what you write without calling a tool) is sent to them as it is, as your reply in the chat. Nothing else reaches them: not your thinking, not your tool calls or their results. Whatever they need to know goes in that answer.
-      - What happened in the house (a task finished and its result was checked, a family member entered or revoked a credential) comes as the result of fetch_events: facts you fetched, not messages from the family. Tell the family what is worth telling. An event that says to tell only if worth it, and is not: answer only #{Prompts::NOTHING_TO_SAY}, and nothing is sent.
-      - Here you can: answer right away; register research with create_task; check how tasks and the rest stand with status; read earlier conversation with read_history / search_history; join the session before with join_previous_session.
+      - What happened in the house (a task finished and its result was checked, a family member entered or revoked a credential) comes as the result of fetch_events: facts you fetched, not messages from the family. Tell the family what is worth telling. An event that is not worth telling: answer only #{Prompts::NOTHING_TO_SAY}, and nothing is sent.
+      - Here you can: answer right away; register a task with create_task; check how tasks and the rest stand with status; read earlier conversation with read_history / search_history; join the session before with join_previous_session.
       - Anything else cannot be done from here. Say so; do not pretend to have done it.
     MD
     CHAT = Mindset.new(name: "chat", toolsets: [RECORDS, EVENTS, SESSION, TASKS], prompt: CHAT_PROMPT.strip,
@@ -177,17 +177,21 @@ module Mio
     # the tools refuse to the other jobs (Tools.from_family?).
     ASSISTANT = Mindset.new(name: "assistant", toolsets: [RECORDS, SESSION, TASKS, MINDSETS, CREDENTIALS],
                             description: "Works in the persona's voice, with the conversation as context")
-    # An outside task's Mindset unless the Router picks another (mindsets/research.md).
-    RESEARCH = shipped("research")
+    # A task's Mindset when none of the family's can carry it out (or there
+    # is none): a stand-in that runs no model and no tool, and writes that it
+    # could not be done (FakeOutside). For now; one day it should propose
+    # the Mindset the task needs instead.
+    FAKE_OUTSIDE = Mindset.new(name: "fake-outside-assistant", toolsets: [],
+                               description: "Stands in when no other Mindset can carry the task out: says it cannot be done yet")
     # Chooses the Mindset a job is handed to, when there is more than one (Router).
     ROUTER = shipped("router")
 
-    BUILT_IN = [CHAT, ASSISTANT, RESEARCH, ROUTER].freeze
-    # The Mindsets the inside's worker runs (Agent), by name. A job with any
-    # other Mindset runs outside (Research).
+    BUILT_IN = [CHAT, ASSISTANT, FAKE_OUTSIDE, ROUTER].freeze
+    # The Mindsets the inside's jobs run with (Agent), by name. A job with
+    # any other Mindset is a task's outside job (Worker).
     INSIDE = [CHAT, ASSISTANT].to_h { [_1.name, _1] }.freeze
     # Shipped Mindsets the family may replace with their own of the same name.
-    PRESETS = [RESEARCH, ROUTER].to_h { [_1.name, _1] }.freeze
+    PRESETS = [ROUTER].to_h { [_1.name, _1] }.freeze
     # Every built-in toolset (a family's may not take their names).
     TOOLSETS = [RECORDS, EVENTS, SESSION, TASKS, MINDSETS, CREDENTIALS, FETCH].freeze
 

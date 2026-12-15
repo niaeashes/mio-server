@@ -141,9 +141,9 @@ class InferencesTest < Minitest::Test
     agent.run(chat)
     outside = llm.(answer("Got it"))
     research = @db.claim_job(outside: true)
-    Mio::ResearchWorker.new(db: @db, documents: documents, logger: Logger.new(File::NULL),
-                            research_factory: ->(_) { Mio::Research.new(llm: outside, http: {}, fetcher: nil, max_tool_steps: 1, report_chars: 600) })
-                       .run(research)
+    outside_worker(db: @db, documents: documents, mindsets: ActiveMindsets.new([READING_RESEARCH]),
+                   factory: ->(m) { Mio::Research.new(llm: outside, http: {}, fetcher: nil, max_tool_steps: 1, report_chars: 600, mindset: m) })
+      .run(research)
     got = @db.inferences.map { _1.values_at("job_id", "stage") }
     assert_equal [[chat["id"], "tools"], [chat["id"], "cleanse"], [chat["id"], "tools"], [research["id"], "research"]], got
   ensure

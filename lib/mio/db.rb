@@ -8,6 +8,10 @@ module Mio
   # SQLite store for everything the server keeps (see SCHEMA).
   # One connection shared behind a mutex: traffic is tiny, correctness matters more.
   class DB
+    # A job's priority, the highest first (see Worker).
+    PRIORITIES = %w[high middle low].freeze
+    PRIORITY_RANK = "CASE priority #{PRIORITIES.each_with_index.map { "WHEN '#{_1}' THEN #{_2}" }.join(" ")} ELSE #{PRIORITIES.size} END"
+
     SCHEMA = <<~SQL
       -- The record: what each LLM session is made of, one entry at a time, as
       -- it happened (see Records). The chat is drawn from it; what is sent
@@ -62,6 +66,7 @@ module Mio
         input       TEXT,                     -- what it takes in, when it is not a chat (Prompts); its session's first record. NULL for outside jobs (their task's card)
         tainted     INTEGER NOT NULL DEFAULT 0, -- 1: its input is untrusted (a document from outside): it starts tainted
         answer_as   TEXT NOT NULL DEFAULT 'reply', -- what its answer is for: reply (the chat) / verdict (on its task's document) / document (its task's result, outside)
+        priority    TEXT NOT NULL DEFAULT 'middle', -- high (the family's chat) / middle (tasks) / low (reserved: scheduled work); see Worker
         tell        TEXT NOT NULL DEFAULT 'tell', -- no longer used
         reply_to    INTEGER,                  -- no longer used
         status      TEXT NOT NULL,            -- queued / running / done / failed; a chat also waiting (for its next input), and failed is not its end (Chats)
@@ -123,7 +128,6 @@ module Mio
       CREATE TABLE IF NOT EXISTS tasks (
         id             INTEGER PRIMARY KEY AUTOINCREMENT,
         scope          TEXT NOT NULL,
-        kind           TEXT NOT NULL,         -- research
         proposed       TEXT NOT NULL,         -- JSON
         content        TEXT,                  -- JSON
         requested_by   TEXT,
@@ -132,7 +136,6 @@ module Mio
         reply_to       INTEGER,               -- chat: the family message (records.id) it was asked after
         url_sources    TEXT,                  -- JSON {url => records.id of the family message it was pasted in}; stays inside
         status         TEXT NOT NULL,         -- proposed / cleansed / queued / running (until its result is checked) / done / failed / blocked
-        tell           TEXT,                  -- tell (always tell the family) / tell_if (only when there is something to tell)
         blocked_reason TEXT,
         document       TEXT,                  -- the result's file name (see Documents)
         mindset        TEXT,                  -- the Mindset it ran with, chosen when it starts (Router)
@@ -218,8 +221,8 @@ module Mio
       @db.results_as_hash = true
       @db.busy_timeout = 5000
       @db.execute("PRAGMA journal_mode=WAL") unless path == ":memory:"
+      # A DB made by an older schema is not carried over: start a new one.
       @db.execute_batch(SCHEMA)
-      migrate
       @mutex = Mutex.new
     end
 
@@ -396,11 +399,14 @@ module Mio
       sync { insert_job(mindset, payload, spec) }
     end
 
-    # Oldest queued job, marked running atomically. outside: false takes only
+    # A queued job, marked running atomically. priorities: only jobs of
+    # these, the highest first (Worker); nil: any. outside: false takes only
     # the inside's jobs (Mindsets::INSIDE), true only the outside's, nil any.
-    def claim_job(outside: nil)
+    # Oldest first within one priority.
+    def claim_job(priorities: nil, outside: nil)
+      by = priorities ? "AND priority IN (#{quoted(PRIORITIES & priorities)}) ORDER BY #{PRIORITY_RANK}, id" : "ORDER BY id"
       sync do
-        job = @db.execute("SELECT * FROM jobs WHERE status = 'queued' #{side_filter(outside)} ORDER BY id LIMIT 1").first
+        job = @db.execute("SELECT * FROM jobs WHERE status = 'queued' #{side_filter(outside)} #{by} LIMIT 1").first
         next nil unless job
         @db.execute("UPDATE jobs SET status = 'running', started_at = COALESCE(started_at, ?), error = NULL WHERE id = ?",
                     [now, job["id"]])
@@ -548,6 +554,15 @@ module Mio
       sync { @db.execute("UPDATE jobs SET status = 'queued' WHERE status = 'running'") }
     end
 
+    # A job given up for a more urgent one goes back to the queue, keeping
+    # its checkpoint; false when it was not running any more (it ended).
+    def requeue_job(id)
+      sync do
+        @db.execute("UPDATE jobs SET status = 'queued' WHERE id = ? AND status = 'running'", [id])
+        @db.changes == 1
+      end
+    end
+
     # The inside's queue.
     def queued_count = sync { @db.get_first_value("SELECT COUNT(*) FROM jobs WHERE status = 'queued' #{side_filter(false)}") }
 
@@ -648,16 +663,15 @@ module Mio
     # A task moves on through Tasks; see there.
 
     # url_sources: {url => message id}, where each URL of the task was pasted.
-    def add_task(scope:, kind:, proposed:, origin:, requested_by: nil, origin_job_id: nil, reply_to: nil, url_sources: nil,
-                 content: nil, status: "proposed", tell: nil)
+    def add_task(scope:, proposed:, origin:, requested_by: nil, origin_job_id: nil, reply_to: nil, url_sources: nil,
+                 content: nil, status: "proposed")
       sources = url_sources && !url_sources.empty? ? JSON.generate(url_sources) : nil
-      values = [scope, kind, JSON.generate(proposed), content && JSON.generate(content), requested_by, origin, origin_job_id, reply_to,
-                sources, status, tell, now]
+      values = [scope, JSON.generate(proposed), content && JSON.generate(content), requested_by, origin, origin_job_id, reply_to,
+                sources, status, now]
       sync do
         @db.execute(<<~SQL, values)
-          INSERT INTO tasks (scope, kind, proposed, content, requested_by, origin, origin_job_id, reply_to, url_sources, status,
-                             tell, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          INSERT INTO tasks (scope, proposed, content, requested_by, origin, origin_job_id, reply_to, url_sources, status, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         SQL
         task_row(@db.execute("SELECT * FROM tasks WHERE id = ?", [@db.last_insert_row_id]).first)
       end
@@ -944,20 +958,6 @@ module Mio
     # Family messages only.
     FAMILY = "AND role = 'user' AND origin = 'family'"
 
-    # Columns added since a DB was made; and the jobs of before the records
-    # (one per family message, or telling a task's result), which can no
-    # longer run, end.
-    def migrate
-      have = @db.execute("PRAGMA table_info(sessions)").map { _1["name"] }
-      { "continues" => "INTEGER", "window_start" => "INTEGER" }.each do |col, type|
-        @db.execute("ALTER TABLE sessions ADD COLUMN #{col} #{type}") unless have.include?(col)
-      end
-      @db.execute(<<~SQL, [Time.now.iso8601(3)])
-        UPDATE jobs SET status = 'failed', error = 'made before the records; not run', finished_at = ?
-        WHERE status NOT IN ('done', 'failed') AND (message_id > 0 OR (mindset IN ('chat', 'assistant') AND answer_as = 'reply' AND input IS NOT NULL))
-      SQL
-    end
-
     def side_filter(outside)
       return "" if outside.nil?
       "AND mindset #{"NOT " if outside}IN (#{quoted(Mindsets::INSIDE.keys)})"
@@ -994,16 +994,18 @@ module Mio
       r
     end
 
-    JOB_SPEC = %i[input tainted answer_as session].freeze
+    JOB_SPEC = %i[input tainted answer_as session priority].freeze
 
-    # Call inside sync. spec: input, tainted, answer_as, session (see the
-    # jobs table). Returns the job's id.
+    # Call inside sync. spec: input, tainted, answer_as, session, priority
+    # (default middle; see the jobs table). Returns the job's id.
     def insert_job(mindset, payload, spec = {})
       unknown = spec.keys - JOB_SPEC
       raise ArgumentError, "unknown job fields: #{unknown.join(", ")}" unless unknown.empty?
-      @db.execute(<<~SQL, [mindset, spec[:input], spec[:tainted] ? 1 : 0, spec[:answer_as] || "reply", spec[:session], payload && JSON.generate(payload), now])
-        INSERT INTO jobs (message_id, mindset, input, tainted, answer_as, session, status, payload, created_at)
-        VALUES (0, ?, ?, ?, ?, ?, 'queued', ?, ?)
+      priority = spec[:priority] || "middle"
+      raise ArgumentError, "priority: #{priority} (#{PRIORITIES.join(" / ")})" unless PRIORITIES.include?(priority)
+      @db.execute(<<~SQL, [mindset, spec[:input], spec[:tainted] ? 1 : 0, spec[:answer_as] || "reply", priority, spec[:session], payload && JSON.generate(payload), now])
+        INSERT INTO jobs (message_id, mindset, input, tainted, answer_as, priority, session, status, payload, created_at)
+        VALUES (0, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)
       SQL
       @db.last_insert_row_id
     end

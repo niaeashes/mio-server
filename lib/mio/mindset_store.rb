@@ -24,8 +24,8 @@ module Mio
     class Store
       STATES = %w[proposed active].freeze
       NAME = /\A[a-z][a-z0-9-]{1,39}\z/
-      # Built-in names a file may not take; a preset's (research, router)
-      # it may, to replace that preset.
+      # Built-in names a file may not take; a preset's (router) it may, to
+      # replace that preset.
       RESERVED = (BUILT_IN.map(&:name) - PRESETS.keys).freeze
       MAX_DESCRIPTION_CHARS = 200
       MAX_PROMPT_CHARS = 4000
@@ -166,7 +166,7 @@ module Mio
         raise ArgumentError, "llm: #{llm} is not in mio.yml's llms" unless llm.nil? || @llms.key?(llm.to_s)
         steps = limit(meta, "max_tool_steps", MAX_TOOL_STEPS)
         timeout = limit(meta, "timeout_seconds", MAX_TIMEOUT_SECONDS)
-        if @rules && (reason = @rules.check({ "question" => prompt, "queries" => [description] }))
+        if @rules && (reason = (@rules.check({ "question" => prompt }) || @rules.check({ "question" => description })))
           raise ArgumentError, "it contains something that must not go outside (#{reason})"
         end
         m = Mindset.new(name:, prompt:, toolsets: names.uniq.map { definable.fetch(_1.to_s) }, llm: llm&.to_s,

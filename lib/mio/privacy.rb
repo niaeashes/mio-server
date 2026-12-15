@@ -2,10 +2,10 @@ require "json"
 require "uri"
 
 module Mio
-  # Cleansing of external tasks (a research task's question / queries /
-  # urls: the "card" here), done inside before anything goes out.
+  # Cleansing of external tasks (a task's question / urls: the "card"
+  # here), done inside before anything goes out.
   module Privacy
-    CARD_FIELDS = %w[question queries urls].freeze
+    CARD_FIELDS = %w[question urls].freeze
 
     # The fixed rules: the last line of defence, applied to every field of
     # the card (URLs also percent-decoded, query and fragment included).
@@ -53,7 +53,7 @@ module Mio
 
       def texts(card)
         urls = Array(card["urls"]).flat_map { [_1, (URI.decode_www_form_component(_1) rescue _1)] }
-        [card["question"].to_s, *Array(card["queries"]), *urls]
+        [card["question"].to_s, *urls]
       end
 
       # Full-width letters and digits, and the many dashes, the plain way.
@@ -76,7 +76,7 @@ module Mio
         - You may remove urls, but do not rewrite them or add any.
         - If there is no problem, ok.
         Output only the following JSON:
-        {"verdict": "ok" or "fixed" or "blocked", "question": "the fixed text", "queries": ["the fixed search terms"], "urls": ["URLs to keep"], "reason": "why it was fixed or stopped (short)"}
+        {"verdict": "ok" or "fixed" or "blocked", "question": "the fixed text", "urls": ["URLs to keep"], "reason": "why it was fixed or stopped (short)"}
       MD
 
       def initialize(rules:, llm:, logger: nil)
@@ -85,7 +85,7 @@ module Mio
         @logger = logger
       end
 
-      # => { card: {question, queries, urls}, blocked: nil or reason }
+      # => { card: {question, urls}, blocked: nil or reason }
       def check(card)
         card = card.slice(*CARD_FIELDS)
         if (reason = @rules.check(card))
@@ -133,9 +133,8 @@ module Mio
       def fixed_card(card, verdict)
         question = verdict["question"].to_s.gsub(/\s+/, " ").strip
         return nil if question.empty? || question.length > Tools::MAX_QUESTION_CHARS
-        queries = Array(verdict["queries"]).map { _1.to_s.gsub(/\s+/, " ").strip }.reject(&:empty?).uniq.first(Tools::MAX_QUERIES)
         urls = Array(verdict["urls"]).map(&:to_s) & card["urls"].to_a # may drop, never add
-        { "question" => question, "queries" => queries, "urls" => urls }
+        { "question" => question, "urls" => urls }
       end
     end
   end

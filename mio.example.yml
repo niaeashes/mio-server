@@ -28,6 +28,15 @@ agent:                           # the family-facing agent
   reply_chars: 80
   session_gap_minutes: 60        # a family message this long after the last chat message starts a new chat session
 
+# Each worker runs one job at a time; a job's priority says which workers may take it:
+# high: the family's chat; middle: tasks; low: reserved (scheduled work). At least one must take high.
+# A worker that takes a lower priority gives that job up (it goes back to the queue) when a higher one comes.
+workers:
+  - takes: [high, middle, low]
+  # or a worker only for the chat, and one for the rest:
+  # - takes: [high]
+  # - takes: [middle, low]
+
 research:                        # the outside: the only part that talks to the Web
   llm: local                     # a name in llms; the same as agent.llm or another one
   max_tool_steps: 10

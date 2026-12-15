@@ -67,11 +67,11 @@ class LogsTest < Minitest::Test
     research = @db.claim_job(outside: true)
     search = FakeSearch.new([{ title: "Weather", url: "https://ex.com/w", content: "Sunny" }])
     outside = FakeLLM.new(tool_call("web_search", { "query" => "Tokyo weather" }), answer("Sunny"))
-    Mio::ResearchWorker.new(db: @db, documents: documents, logger: @log, chats: chats,
-                            research_factory: ->(_) { Mio::Research.new(llm: outside, http: { "tavily" => search }, fetcher: nil, max_tool_steps: 2, report_chars: 600, logger: @log) })
-                       .run(research)
+    outside_worker(db: @db, documents: documents, logger: @log, chats: chats, sessions: sessions,
+                   factory: ->(m) { Mio::Research.new(llm: outside, http: { "tavily" => search }, fetcher: nil, max_tool_steps: 2, report_chars: 600, logger: @log, mindset: m) })
+      .run(research)
     research_session = @db.job(research["id"])["session"]
-    assert_equal ["research", chat_session], @db.session(research_session).values_at("kind", "parent_id")
+    assert_equal ["task", chat_session], @db.session(research_session).values_at("kind", "parent_id")
 
     check = @db.claim_job(outside: false) # its document is inspected
     worker.(FakeLLM.new(answer("CHECKED"))).send(:run, check)
@@ -82,7 +82,7 @@ class LogsTest < Minitest::Test
     assert(@db.logs(session: chat_session).any? { _1["text"].start_with?("tool create_task") })
     research_lines = @db.logs(session: research_session).map { _1["text"] }
     assert(research_lines.any? { _1.start_with?("research web_search") })
-    assert(research_lines.any? { _1.start_with?("research job #{research["id"]} done") })
+    assert(research_lines.any? { _1.start_with?("outside job #{research["id"]} done") })
     assert(@db.logs(session: check_session).any? { _1["text"] == "verdict: CHECKED" })
     # The result is told to the chat, in its session: no session of its own.
     told = @db.claim_job(outside: false)
@@ -118,8 +118,8 @@ class LogsTest < Minitest::Test
     say(chats_for(@db, sessions: sessions), "Hello")
     chat = @db.claim_job
     chat_session = sessions.for_job(chat)
-    task = @db.add_task(scope: "external", kind: "research", proposed: { "question" => "Take an umbrella" },
-                        content: { "question" => "Take an umbrella" }, origin: "chat", tell: "tell")
+    task = @db.add_task(scope: "external", proposed: { "question" => "Take an umbrella" },
+                        content: { "question" => "Take an umbrella" }, origin: "chat")
     @db.enqueue(mindset: "assistant", input: "x", answer_as: "verdict", payload: { "task_id" => task["id"] })
     scheduled = @db.claim_job
     task_session = sessions.for_job(scheduled)

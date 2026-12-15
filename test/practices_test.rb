@@ -64,11 +64,12 @@ class PracticesTest < Minitest::Test
 
     @credentials.set("tavily", "tvly-0123456789", by: "Emma")
     out = follow
-    assert_includes out, "Just now: Proposed the mindset research with tavily added."
+    # There is no researcher yet: the one the practice writes is proposed.
+    assert_includes out, "Just now: Proposed the new mindset research (fetch, tavily)."
     proposal = @mindsets.read("proposed", "research")
     assert_equal [%w[fetch tavily], "Emma", nil], proposal.values_at("toolsets", "proposed_by", "error")
-    assert_equal Mio::Mindsets::RESEARCH.prompt, proposal["prompt"] # the preset's, with the toolset added
-    assert_same Mio::Mindsets::RESEARCH, @mindsets.effective("research") # until it is approved
+    assert_equal RESEARCH_SPEC["prompt"], proposal["prompt"]
+    assert_nil @mindsets.effective("research") # until it is approved
 
     @mindsets.approve("research", by: "Ken")
     out = follow
@@ -84,20 +85,20 @@ class PracticesTest < Minitest::Test
     assert_empty @toolsets.list
   end
 
-  # --- presets the family replaces ---
+  # --- the family's researcher, and presets the family replaces ---
 
   def research_worker(router: nil, &factory)
-    Mio::ResearchWorker.new(db: @db, research_factory: factory, documents: Mio::Documents.new(File.join(@dir, "documents")),
-                            logger: Logger.new(File::NULL), mindsets: @mindsets, router: router)
+    outside_worker(db: @db, factory: factory, documents: Mio::Documents.new(File.join(@dir, "documents")), mindsets: @mindsets,
+                   router: router)
   end
 
-  def test_a_replaced_researcher_runs_tasks
+  def test_the_familys_researcher_runs_tasks
     @toolsets.propose(YAML.dump(P.find("tavily").definition))
     @toolsets.approve("tavily", by: "Ken")
     @mindsets.propose(name: "research", description: "Researches with search", prompt: "Search, then read.", toolsets: %w[fetch tavily])
     @mindsets.approve("research", by: "Ken")
-    @db.add_task(scope: "external", kind: "research", proposed: {}, origin: "chat")
-    @db.cleanse_task(1, { "question" => "q", "queries" => [], "urls" => [] })
+    @db.add_task(scope: "external", proposed: {}, origin: "chat")
+    @db.cleanse_task(1, { "question" => "q", "urls" => [] })
     @db.queue_task(1, mindset: "research")
     used = []
     research_worker { |m| used << m; raise "stop" }.run(@db.claim_job(outside: true))
@@ -109,13 +110,13 @@ class PracticesTest < Minitest::Test
     notes = Mio::Mindsets::Toolset.new(name: "notes", tools: %w[find_notes], egress: :none, private_input: true,
                                        untrusted_output: false, effect: :read)
     store = Mio::Mindsets::Store.new(File.join(@dir, "m2"), llms: { "local" => "private" }, definable: { "notes" => notes })
-    e = assert_raises(ArgumentError) { store.propose(name: "research", description: "d", prompt: "p", toolsets: %w[notes], llm: "local") }
-    assert_includes e.message, "replaces the preset research, which runs outside"
+    e = assert_raises(ArgumentError) { store.propose(name: "router", description: "d", prompt: "p", toolsets: %w[notes], llm: "local") }
+    assert_includes e.message, "replaces the preset router, which runs outside"
 
     @mindsets.propose(name: "router", description: "Picks", prompt: "Pick the cheapest.", toolsets: [])
     @mindsets.approve("router", by: "Ken")
-    llm = FakeLLM.new(answer("research"))
-    Mio::Router.new(llm: llm, mindsets: @mindsets).choose({ "question" => "q" }, [Mio::Mindsets::RESEARCH, Mio::Mindsets::ROUTER])
+    llm = FakeLLM.new(answer("router"))
+    Mio::Router.new(llm: llm, mindsets: @mindsets).choose({ "question" => "q" }, [Mio::Mindsets::FAKE_OUTSIDE, Mio::Mindsets::ROUTER])
     assert_equal "Pick the cheapest.", llm.requests.first[:messages].first["content"]
     # Broken by hand: the preset runs again.
     path = File.join(@dir, "mindsets", "active", "router.md")
