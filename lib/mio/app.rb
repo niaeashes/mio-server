@@ -325,7 +325,7 @@ module Mio
       return json({ error: "too long" }, 413) if content.length > MAX_MESSAGE_CHARS
 
       msg = @db.add_message(role: "user", content: content, speaker: me[:login], speaker_name: me[:name], user_id: me[:user_id])
-      @db.enqueue(msg["id"])
+      @db.enqueue(msg["id"], mindset: Mindsets::CHAT.name)
       # The instant, LLM-free acknowledgement.
       ack = @db.add_message(role: "assistant", kind: "ack", content: @persona.ack, reply_to: msg["id"])
       @hub.publish("message", msg)

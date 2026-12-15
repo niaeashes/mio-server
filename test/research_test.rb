@@ -37,7 +37,7 @@ class ResearchTest < Minitest::Test
   # A family message. Pasted URLs are found in the messages themselves.
   def chat(text, speaker_name: "Emma")
     msg = @db.add_message(role: "user", content: text, speaker: "user:1", speaker_name: speaker_name)
-    @db.enqueue(msg["id"])
+    @db.enqueue(msg["id"], mindset: "chat")
     msg
   end
 
@@ -327,7 +327,7 @@ class ResearchTest < Minitest::Test
 
     # Meanwhile the family keeps talking: the inside takes chat, never research.
     thanks = chat("Thanks")
-    assert_equal [thanks["id"], "assistant"], @db.claim_job(outside: false).values_at("message_id", "mindset")
+    assert_equal [thanks["id"], "chat"], @db.claim_job(outside: false).values_at("message_id", "mindset")
     assert_equal 1, @db.research_count
 
     # The outside, on its own inference client.
@@ -465,7 +465,7 @@ class ResearchTest < Minitest::Test
 
   # A job told only when there is something to tell asks for research told the same way.
   def test_a_task_from_a_job_that_may_stay_silent_may_stay_silent_too
-    @db.enqueue(0, input: "(Not a message from the user.) Tell them only if it rains.", tell: "tell_if")
+    @db.enqueue(0, mindset: "assistant", input: "(Not a message from the user.) Tell them only if it rains.", tell: "tell_if")
     t = tools
     hb = Mio::Agent.new(db: @db, llm: FakeLLM.new(tool_call("create_task", { "question" => "Tomorrow's weather in Tokyo" }),
                                                         answer(Mio::Prompts::NOTHING_TO_SAY)),

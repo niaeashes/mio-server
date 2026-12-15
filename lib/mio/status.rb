@@ -20,7 +20,7 @@ module Mio
     # verdict: on a document); outside, the Mindset it went to.
     def self.job_word(j)
       return "reply" if j["message_id"].to_i.positive?
-      return j["mindset"] unless Mindsets::INSIDE.key?(j["mindset"] || Mindsets::ASSISTANT.name)
+      return j["mindset"] unless Mindsets::INSIDE.key?(j["mindset"])
       j["answer_as"] == "verdict" ? "verdict" : "message"
     end
 

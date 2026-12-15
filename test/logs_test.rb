@@ -53,7 +53,7 @@ class LogsTest < Minitest::Test
     documents = Mio::Documents.new(dir)
     tools = Mio::Tools.new(db: @db, task_desk: Mio::TaskDesk.new(db: @db, cleanser: cleanser, logger: @log))
     msg = @db.add_message(role: "user", content: "Look up tomorrow's weather")
-    @db.enqueue(msg["id"])
+    @db.enqueue(msg["id"], mindset: "chat")
     agent = Mio::Agent.new(db: @db, llm: FakeLLM.new(tool_call("create_task", { "question" => "Tomorrow's weather in Tokyo" }), answer("a"), answer("b")),
                            tools: tools, persona: persona, config: default_config, logger: @log)
     chat = @db.claim_job(outside: false)
@@ -96,7 +96,7 @@ class LogsTest < Minitest::Test
 
   def test_the_conversation_is_logged_message_and_reply
     msg = @db.add_message(role: "user", content: "Morning", speaker: "user:1", speaker_name: "Emma")
-    @db.enqueue(msg["id"])
+    @db.enqueue(msg["id"], mindset: "chat")
     agent = Mio::Agent.new(db: @db, llm: FakeLLM.new(answer("Morning!")), tools: Mio::Tools.new(db: @db),
                            persona: persona, config: default_config, logger: @log)
     worker = Mio::Worker.new(db: @db, agent_factory: ->(_) { agent }, hub: Mio::Hub.new, persona: persona, logger: @log)
@@ -107,7 +107,7 @@ class LogsTest < Minitest::Test
     assert_includes texts, "reply: Morning!"
 
     # A job that answers no message, with nothing to say: its input is not logged, its silence is.
-    @db.enqueue(0, input: "(Not a message from the user.) Check the schedule", tell: "tell_if")
+    @db.enqueue(0, mindset: "assistant", input: "(Not a message from the user.) Check the schedule", tell: "tell_if")
     hb = @db.claim_job
     quiet = Mio::Agent.new(db: @db, llm: FakeLLM.new(answer("NOTHING_TO_SAY")), tools: Mio::Tools.new(db: @db),
                            persona: persona, config: default_config, logger: @log)
@@ -118,14 +118,14 @@ class LogsTest < Minitest::Test
   end
 
   def test_jobs_from_before_sessions_are_in_none_until_they_run
-    @db.instance_variable_get(:@db).execute("INSERT INTO jobs (message_id, status, created_at) VALUES (0, 'done', 'x')")
+    @db.instance_variable_get(:@db).execute("INSERT INTO jobs (message_id, mindset, status, created_at) VALUES (0, 'assistant', 'done', 'x')")
     assert_nil @db.recent_jobs.first["session"]
   end
 
   def test_logs_api_lists_filters_pages_and_says_what_each_session_is
     sessions = Mio::Sessions.new(db: @db)
     msg = @db.add_message(role: "user", content: "Hello")
-    @db.enqueue(msg["id"])
+    @db.enqueue(msg["id"], mindset: "chat")
     chat = @db.claim_job
     chat_session = sessions.for_job(chat)
     task = @db.add_task(scope: "external", kind: "research", proposed: { "question" => "Take an umbrella" },

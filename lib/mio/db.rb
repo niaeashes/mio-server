@@ -28,7 +28,7 @@ module Mio
       CREATE TABLE IF NOT EXISTS jobs (
         id          INTEGER PRIMARY KEY AUTOINCREMENT,
         message_id  INTEGER NOT NULL,         -- the family message it answers (its input); 0 when none
-        mindset     TEXT NOT NULL DEFAULT 'assistant', -- the Mindset it went to (Router): inside (Mindsets::INSIDE) or outside (research, a family Mindset)
+        mindset     TEXT NOT NULL,            -- the Mindset it went to, decided by whoever made it (chat for a family message; else the Router): inside (Mindsets::INSIDE) or outside (research, a family Mindset)
         input       TEXT,                     -- what it takes in when it answers no family message (Prompts); NULL for outside jobs (their task's card)
         tainted     INTEGER NOT NULL DEFAULT 0, -- 1: its input is untrusted (a document from outside): it starts tainted
         answer_as   TEXT NOT NULL DEFAULT 'reply', -- what its answer is for: reply (said in the chat) / verdict (on its task's document) / document (its task's result, outside)
@@ -320,9 +320,9 @@ module Mio
 
     # --- jobs ---------------------------------------------------------------
 
-    # mindset: the name of the Mindset it goes to. spec: its input and the
-    # rest (insert_job).
-    def enqueue(message_id, mindset: Mindsets::ASSISTANT.name, payload: nil, **spec)
+    # mindset: the name of the Mindset it goes to, decided by whoever makes
+    # the job; never guessed here. spec: its input and the rest (insert_job).
+    def enqueue(message_id, mindset:, payload: nil, **spec)
       sync { insert_job(message_id, mindset, payload, spec) }
     end
 

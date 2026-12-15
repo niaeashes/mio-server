@@ -28,10 +28,13 @@ class MiscTest < Minitest::Test
 
   def test_no_persona_adds_nothing_to_the_system_prompt
     rules = format(Mio::Agent::RULES, chars: 80, max: 160)
-    none = Mio::Agent.new(db: nil, llm: nil, tools: nil, persona: Mio::Persona.new(""), config: default_config).system_prompt
-    assert_equal "#{Mio::Agent::SELF}\n\n#{rules}", none
-    some = Mio::Agent.new(db: nil, llm: nil, tools: nil, persona: persona, config: default_config).system_prompt
-    assert_equal "#{Mio::Agent::SELF}\nYou are Testy.\n\n#{rules}", some
+    none = Mio::Agent.new(db: nil, llm: nil, tools: nil, persona: Mio::Persona.new(""), config: default_config).system_prompt("assistant")
+    assert_equal "#{Mio::Agent::SELF.strip}\n\n#{rules}", none
+    some = Mio::Agent.new(db: nil, llm: nil, tools: nil, persona: persona, config: default_config).system_prompt("assistant")
+    assert_equal "#{Mio::Agent::SELF.strip}\n\n#{Mio::Agent::CHARACTER}You are Testy.\n\n#{rules}", some
+    # The chat Mindset's own prompt goes between how it works and the character.
+    chat = Mio::Agent.new(db: nil, llm: nil, tools: nil, persona: persona, config: default_config).system_prompt("chat")
+    assert_equal "#{Mio::Agent::SELF.strip}\n\n#{Mio::Mindsets::CHAT.prompt}\n\n#{Mio::Agent::CHARACTER}You are Testy.\n\n#{rules}", chat
   end
 
   def test_post_message_acks_enqueues_and_pasted_urls_count

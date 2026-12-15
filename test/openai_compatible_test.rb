@@ -36,7 +36,7 @@ class OpenAICompatibleTest < Minitest::Test
     old = db.add_message(role: "user", content: "Apparently it will be sunny tomorrow", speaker: "user:1")
     msg = db.add_message(role: "user", content: "What was tomorrow's weather we talked about?", speaker: "user:1")
     db.set_meta("history_start_id", msg["id"])
-    db.enqueue(msg["id"])
+    db.enqueue(msg["id"], mindset: "chat")
     llm = FakeServer.new(
       oa_tool_call("call_a", "search_history", { "query" => "tomorrow weather" }),
       oa_tool_call("call_b", "read_history", { "before_id" => msg["id"] }),

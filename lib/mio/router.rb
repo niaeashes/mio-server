@@ -2,7 +2,7 @@ module Mio
   # Hands out jobs: for each job, it chooses the Mindset the job goes to,
   # among the candidates the code gives. Nothing else decides a job's
   # Mindset, except for chat: a reply to a family message always runs
-  # Mindsets::ASSISTANT.
+  # Mindsets::CHAT.
   #
   # The jobs it is given: the check of a document from outside; telling the
   # family a task's result; an outside task, when its job starts

@@ -86,10 +86,20 @@ module Mio
       @on_status = on_status
     end
 
-    # The system prompt: the same for every request.
-    def system_prompt
-      @system_prompt ||= [SELF, @persona.body].reject(&:empty?).join("\n") +
-                         "\n\n#{format(RULES, chars: @config.reply_target_chars, max: @config.reply_target_chars * 2)}"
+    CHARACTER = <<~MD
+      # Your character
+      - Below is who you are. Be this character in every answer: the name, the way of talking, the manner. The rules on facts, tools and language in this prompt still come first.
+    MD
+
+    # The system prompt of a job going to this inside Mindset: the same for
+    # every request of it. How it works (SELF), the Mindset's own prompt,
+    # the character (the persona, when there is one), then RULES.
+    def system_prompt(mindset)
+      (@system_prompts ||= {})[mindset.to_s] ||= begin
+        character = "#{CHARACTER}#{@persona.body}" unless @persona.body.empty?
+        [SELF, Mindsets.inside(mindset).prompt, character].compact.map(&:strip).join("\n\n") +
+          "\n\n#{format(RULES, chars: @config.reply_target_chars, max: @config.reply_target_chars * 2)}"
+      end
     end
 
     def self.stamp(iso)
@@ -189,7 +199,7 @@ module Mio
     private
 
     # The name of the Mindset the job went to.
-    def mindset(job) = job["mindset"] || Mindsets::ASSISTANT.name
+    def mindset(job) = job.fetch("mindset")
 
     # The job answers a family message: only such a job may change what
     # wakes Mio, propose a Mindset or ask for a credential (Tools).
@@ -283,7 +293,7 @@ module Mio
       @logger&.info("job #{job["id"]} joined session #{session}; the history starts at message #{start}")
     end
 
-    def base_messages = [{ "role" => "system", "content" => system_prompt }]
+    def base_messages(job) = [{ "role" => "system", "content" => system_prompt(mindset(job)) }]
 
     # Every call to the model is recorded with the job and its stage (Inferences).
     def infer(job, stage, **kw) = Inferences.with(job_id: job["id"], stage: stage) { @llm.chat(**kw) }
@@ -291,7 +301,7 @@ module Mio
     def tool_phase(job, state)
       while state["phase"] == "tools"
         status("Thinking")
-        res = infer(job, "tools", messages: base_messages + state["messages"], tools: tool_definitions(job, state), think: true)
+        res = infer(job, "tools", messages: base_messages(job) + state["messages"], tools: tool_definitions(job, state), think: true)
         msg = res["message"] || {}
         calls = Array(msg["tool_calls"])
         if calls.empty? || state["steps"] >= @config.max_tool_steps

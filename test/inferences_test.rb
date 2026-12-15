@@ -135,7 +135,7 @@ class InferencesTest < Minitest::Test
     documents = Mio::Documents.new(dir)
     tools = Mio::Tools.new(db: @db, task_desk: Mio::TaskDesk.new(db: @db, cleanser: cleanser))
     msg = @db.add_message(role: "user", content: "Look it up")
-    @db.enqueue(msg["id"])
+    @db.enqueue(msg["id"], mindset: "chat")
     chat = @db.claim_job(outside: false)
     agent = Mio::Agent.new(db: @db, llm: llm.(tool_call("create_task", { "question" => "q" }), answer("a")),
                            tools: tools, persona: persona, config: default_config)

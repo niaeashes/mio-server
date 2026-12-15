@@ -18,9 +18,9 @@ class StatusTest < Minitest::Test
   # A finished job with its inferences.
   def job(kind, status: "done", seconds: 52, error: nil, inferences: [])
     id = case kind
-         when "chat" then @db.enqueue(@db.add_message(role: "user", content: "x")["id"])
+         when "chat" then @db.enqueue(@db.add_message(role: "user", content: "x")["id"], mindset: "chat")
          when "research" then @db.enqueue(0, mindset: "research", answer_as: "document")
-         else @db.enqueue(0, input: "x", answer_as: kind == "verdict" ? "verdict" : "reply")
+         else @db.enqueue(0, mindset: "assistant", input: "x", answer_as: kind == "verdict" ? "verdict" : "reply")
          end
     started = Time.now - 600
     raw.execute("UPDATE jobs SET status = ?, error = ?, started_at = ?, finished_at = ? WHERE id = ?",
@@ -44,7 +44,7 @@ class StatusTest < Minitest::Test
   def test_everything_in_one_call
     job("chat", seconds: 52, inferences: [[5000, 200, 10_000], [5100, 100, 5000]])
     job("research", status: "failed", seconds: 190, error: "RuntimeError: #{"x" * 200}")
-    @db.enqueue(0, input: "x", tainted: true, answer_as: "verdict") # still queued
+    @db.enqueue(0, mindset: "assistant", input: "x", tainted: true, answer_as: "verdict") # still queued
     task("Tomorrow's weather in Tokyo", status: "queued")
     task("Elementary school winter break", status: "done", document: "2026-12-13-0002.md", finished_at: (@now - 3600).iso8601(3))
     task("Sakura Elementary School event", status: "blocked", blocked_reason: "it contains the private term \"sakura elementary school\"", finished_at: (@now - 60).iso8601(3))
