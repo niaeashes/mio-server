@@ -21,8 +21,8 @@ module Mio
       MIN_AUTO_TERM = 2
 
       # path: the private terms file (one per line, "#" comments), edited by
-      # the family only and re-read every time. db: the speakers' names
-      # (and logins) are private terms too.
+      # the family only and re-read every time. db: the speakers' names are
+      # private terms too.
       def initialize(path: nil, db: nil, terms: [])
         @path = path
         @db = db
@@ -32,7 +32,7 @@ module Mio
       def terms
         from_file = @path && File.file?(@path) ? File.readlines(@path, chomp: true) : []
         from_file = from_file.map { _1.sub(/#.*/, "").strip }.reject(&:empty?)
-        speakers = @db ? @db.speaker_names.reject { _1 == "local" || _1.length < MIN_AUTO_TERM } : []
+        speakers = @db ? @db.speaker_names.reject { _1.length < MIN_AUTO_TERM } : []
         (@terms + from_file + speakers).map { normalize(_1) }.reject(&:empty?).uniq
       end
 

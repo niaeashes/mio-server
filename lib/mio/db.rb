@@ -13,9 +13,9 @@ module Mio
         id         INTEGER PRIMARY KEY AUTOINCREMENT,
         role       TEXT NOT NULL,             -- user / assistant
         kind       TEXT NOT NULL DEFAULT 'chat', -- chat / ack / error / research ("Researching: …") / document_link ("Document: …") / credential_request (a form in the app) / credential_note (set / revoked)
-        speaker    TEXT,                      -- who sent it (user messages): "user:<id>" (passkey sign-in); a login name from the proxy in messages from before sign-in was required
+        speaker    TEXT,                      -- who sent it (user messages): "user:<id>" (passkey sign-in)
         speaker_name TEXT,
-        user_id    INTEGER,                   -- users.id of the sender (passkey sign-in, or linked by bin/mio-user)
+        user_id    INTEGER,                   -- users.id of the sender
         content    TEXT NOT NULL,
         reply_to   INTEGER,                   -- assistant messages: the user message answered
         document   TEXT,                      -- document_link: the document's file name
@@ -37,7 +37,7 @@ module Mio
         status      TEXT NOT NULL,            -- queued / running / done / failed
         state       TEXT,                     -- JSON checkpoint of the agent loop; cleared when the job ends
         payload     TEXT,                     -- JSON {task_id} of the task it is for
-        session     INTEGER,                  -- the session it runs in (sessions.id); set when it starts; NULL in older jobs
+        session     INTEGER,                  -- the session it runs in (sessions.id); set when it starts
         error       TEXT,
         created_at  TEXT NOT NULL,
         started_at  TEXT,
@@ -56,11 +56,12 @@ module Mio
         output_tokens     INTEGER,
         generation_ms     INTEGER,            -- time spent producing the output
         tokens_per_second REAL,               -- output_tokens / generation time
-        model             TEXT,               -- the endpoint's model at the time; NULL in older rows
+        model             TEXT,               -- the endpoint's model at the time
         cached_tokens     INTEGER,            -- input tokens read from the provider's cache
-        cost_usd          REAL                -- what the call cost; NULL: not known (no prices, older rows)
+        cost_usd          REAL                -- what the call cost; NULL: not known (no prices)
       );
       CREATE INDEX IF NOT EXISTS inferences_job ON inferences(job_id);
+      CREATE INDEX IF NOT EXISTS inferences_started ON inferences(started_at);
       -- One LLM session: one continuous history sent to a model (see
       -- Sessions). Jobs run in one, log lines belong to one.
       CREATE TABLE IF NOT EXISTS sessions (
@@ -112,7 +113,6 @@ module Mio
         blocked_reason TEXT,
         document       TEXT,                  -- the result's file name (see Documents)
         mindset        TEXT,                  -- the Mindset it ran with, chosen when it starts (Router)
-        result         TEXT,                  -- old research cards only; now the result is a document
         error          TEXT,
         created_at     TEXT NOT NULL,
         finished_at    TEXT
@@ -189,54 +189,13 @@ module Mio
       );
     SQL
 
-    # logger: told what was migrated.
-    def initialize(path, logger: nil)
+    def initialize(path)
       FileUtils.mkdir_p(File.dirname(path)) unless path == ":memory:"
       @db = SQLite3::Database.new(path)
       @db.results_as_hash = true
       @db.busy_timeout = 5000
       @db.execute("PRAGMA journal_mode=WAL") unless path == ":memory:"
-      fts_existed = @db.get_first_value("SELECT 1 FROM sqlite_master WHERE name = 'messages_fts'")
       @db.execute_batch(SCHEMA)
-      # Databases created before the index existed: index what is already there.
-      @db.execute("INSERT INTO messages_fts (rowid, content) SELECT id, content FROM messages WHERE kind = 'chat'") unless fts_existed
-      # A job is a run of a Mindset with its input; it named a kind before
-      # (kept as legacy_kind: Worker#adopt gives a waiting one its input).
-      @db.execute("ALTER TABLE jobs RENAME COLUMN kind TO legacy_kind") if columns("jobs").include?("kind")
-      add_column("jobs", "mindset", "TEXT NOT NULL DEFAULT 'assistant'")
-      add_column("jobs", "input", "TEXT")
-      add_column("jobs", "tainted", "INTEGER NOT NULL DEFAULT 0")
-      add_column("jobs", "answer_as", "TEXT NOT NULL DEFAULT 'reply'")
-      add_column("jobs", "tell", "TEXT NOT NULL DEFAULT 'tell'")
-      add_column("jobs", "reply_to", "INTEGER")
-      add_column("jobs", "payload", "TEXT")
-      # ... and before replies kept what their job did.
-      add_column("messages", "actions", "TEXT")
-      migrate_documents_links
-      # ... and before tasks kept where their URLs came from.
-      add_column("tasks", "url_sources", "TEXT")
-      # ... and before jobs ran in sessions (older jobs are in none).
-      add_column("jobs", "session", "INTEGER")
-      # ... and before inferences kept the model and the cost (older rows
-      # stay NULL: their cost is not known).
-      add_column("inferences", "model", "TEXT")
-      add_column("inferences", "cached_tokens", "INTEGER")
-      add_column("inferences", "cost_usd", "REAL")
-      @db.execute("CREATE INDEX IF NOT EXISTS inferences_started ON inferences(started_at)")
-      # ... and before users signed in with passkeys.
-      add_column("messages", "user_id", "INTEGER")
-      # ... and before signed-in devices had names.
-      add_column("auth_tokens", "device", "TEXT")
-      # ... and before chat could ask for credentials.
-      add_column("messages", "credential", "TEXT")
-      # ... and before tasks were routed to a Mindset.
-      add_column("tasks", "mindset", "TEXT")
-      migrate_research_cards(logger)
-      # ... and before tasks said how the family is told.
-      add_column("tasks", "tell", "TEXT")
-      migrate_job_kinds if columns("jobs").include?("legacy_kind")
-      # allowed_urls, if an old database has it, is no longer read: a task's
-      # URLs are looked up in the messages it answers (url_source).
       @mutex = Mutex.new
     end
 
@@ -375,15 +334,6 @@ module Mio
         next nil unless job
         @db.execute("UPDATE jobs SET status = 'running', started_at = ? WHERE id = ?", [now, job["id"]])
         job_row(job.merge("status" => "running"))
-      end
-    end
-
-    # Gives a job its input and the rest (insert_job's spec), when it was
-    # queued without them (Worker#adopt).
-    def set_job_spec(id, input:, tainted: false, answer_as: "reply", tell: "tell", reply_to: nil)
-      sync do
-        @db.execute("UPDATE jobs SET input = ?, tainted = ?, answer_as = ?, tell = ?, reply_to = ? WHERE id = ?",
-                    [input, tainted ? 1 : 0, answer_as, tell, reply_to, id])
       end
     end
 
@@ -663,8 +613,8 @@ module Mio
       sync { @db.execute("SELECT * FROM tasks ORDER BY id DESC LIMIT ?", [limit]).map { task_row(_1) } }
     end
 
-    # A job's task: payloads from before tasks name it card_id.
-    def self.task_id(payload) = payload.is_a?(Hash) ? payload["task_id"] || payload["card_id"] : nil
+    # A job's task.
+    def self.task_id(payload) = payload.is_a?(Hash) ? payload["task_id"] : nil
 
     # --- credentials (see Credentials) ------------------------------------
 
@@ -712,14 +662,13 @@ module Mio
 
     def credential_uses(name) = sync { @db.execute("SELECT * FROM credential_uses WHERE name = ? ORDER BY id", [name]).map { row(_1) } }
 
-    # Who has spoken here, and the users: their names never leave the
-    # house. ("user:<id>" speakers are not names.)
+    # The names of who has spoken here, and of the users: they never leave
+    # the house.
     def speaker_names
       sync do
-        spoken = @db.execute("SELECT DISTINCT speaker, speaker_name FROM messages WHERE role = 'user'")
-                    .flat_map { [_1["speaker"], _1["speaker_name"]] }
+        spoken = @db.execute("SELECT DISTINCT speaker_name FROM messages WHERE role = 'user'").map { _1["speaker_name"] }
         users = @db.execute("SELECT name FROM users").map { _1["name"] }
-        (spoken + users).compact.reject { _1.match?(/\Auser:\d+\z/) }.uniq
+        (spoken + users).compact.uniq
       end
     end
 
@@ -833,14 +782,6 @@ module Mio
     # Signs the user out everywhere (bin/mio-user revoke).
     def delete_auth_tokens(user_id) = sync { @db.execute("DELETE FROM auth_tokens WHERE user_id = ?", [user_id]) }
 
-    # Old messages sent under a proxy login name become this user's (bin/mio-user link).
-    def link_speaker(login, user_id)
-      sync do
-        @db.execute("UPDATE messages SET user_id = ? WHERE role = 'user' AND speaker = ? AND user_id IS NULL", [user_id, login])
-        @db.changes
-      end
-    end
-
     # The id of the family chat message, among message_id (the one being
     # answered) and those from `from` up to it (the visible window), where
     # this URL was written (compared normalized, see URLs); the newest if
@@ -874,55 +815,6 @@ module Mio
       return nil unless r
       %w[proposed content url_sources].each { r[_1] = r[_1] && JSON.parse(r[_1]) }
       r
-    end
-
-    def columns(table) = @db.execute("PRAGMA table_info(#{table})").map { _1["name"] }
-
-    def add_column(table, name, type)
-      @db.execute("ALTER TABLE #{table} ADD COLUMN #{name} #{type}") unless columns(table).include?(name)
-    end
-
-    # Links to research notes ("report_link", column report) became links to
-    # documents.
-    def migrate_documents_links
-      cols = columns("messages")
-      return if cols.include?("document")
-      if cols.include?("report")
-        @db.execute("ALTER TABLE messages RENAME COLUMN report TO document")
-      else
-        @db.execute("ALTER TABLE messages ADD COLUMN document TEXT")
-      end
-      @db.execute("UPDATE messages SET kind = 'document_link' WHERE kind = 'report_link'")
-    end
-
-    # research_cards (before tasks) become external research tasks with the
-    # same ids, so jobs that name a card_id find their task. The old table
-    # is kept, renamed, out of the way.
-    def migrate_research_cards(logger)
-      return unless @db.get_first_value("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'research_cards'")
-      cols = columns("research_cards")
-      rows = @db.execute("SELECT * FROM research_cards ORDER BY id")
-      @db.transaction do
-        rows.each do |c|
-          sent = { "question" => c["question"], "queries" => JSON.parse(c["queries"] || "[]"), "urls" => JSON.parse(c["urls"] || "[]") }
-          proposed = (c["requested"] && JSON.parse(c["requested"]) rescue nil) || sent
-          @db.execute(<<~SQL, [c["id"], JSON.generate(proposed), c["status"] == "blocked" ? nil : JSON.generate(sent), c["requested_by"], c["origin"], c["origin_job_id"], c["reply_to"], c["status"], c["blocked_reason"], cols.include?("report_path") ? c["report_path"] : nil, c["result"], c["error"], c["created_at"], c["finished_at"]])
-            INSERT OR IGNORE INTO tasks (id, scope, kind, proposed, content, requested_by, origin, origin_job_id, reply_to, status,
-                                         blocked_reason, document, result, error, created_at, finished_at)
-            VALUES (?, 'external', 'research', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          SQL
-        end
-        @db.execute("ALTER TABLE research_cards RENAME TO research_cards_migrated")
-      end
-      logger&.info("moved #{rows.size} research cards to tasks (the old table is kept as research_cards_migrated)")
-    end
-
-    # Jobs that named a kind: research runs outside and leaves a document;
-    # a chat job replies to its message. The others waiting have no input
-    # yet (Worker#adopt).
-    def migrate_job_kinds
-      @db.execute("UPDATE jobs SET mindset = 'research', answer_as = 'document' WHERE legacy_kind = 'research' AND mindset = 'assistant'")
-      @db.execute("UPDATE jobs SET reply_to = message_id WHERE message_id > 0 AND reply_to IS NULL")
     end
 
     def row(h) = h && h.select { |k, _| k.is_a?(String) }

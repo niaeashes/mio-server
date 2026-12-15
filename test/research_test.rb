@@ -36,7 +36,7 @@ class ResearchTest < Minitest::Test
 
   # A family message. Pasted URLs are found in the messages themselves.
   def chat(text, speaker_name: "Emma")
-    msg = @db.add_message(role: "user", content: text, speaker: "emma@example.com", speaker_name: speaker_name)
+    msg = @db.add_message(role: "user", content: text, speaker: "user:1", speaker_name: speaker_name)
     @db.enqueue(msg["id"])
     msg
   end
@@ -62,7 +62,7 @@ class ResearchTest < Minitest::Test
   # --- the outside -------------------------------------------------------------
 
   def test_outside_has_only_web_tools_and_sees_only_the_card
-    assert_equal %w[web_fetch], Mio::Research::TOOLS.map { _1.dig(:function, :name) } # web search is a toolset now
+    assert_equal %w[web_fetch], Mio::Research::TOOLS.map { _1.dig(:function, :name) } # web search is a toolset
     # Built-in tools first, then the ones a toolset brings.
     assert_equal %w[web_fetch web_search], SEARCHING_RESEARCH.definitions.map { _1.dig(:function, :name) }
     llm = FakeLLM.new(answer("Sunny.\nSources: https://w.example/"))
@@ -159,7 +159,7 @@ class ResearchTest < Minitest::Test
 
   def test_rules_refuse_private_things
     # The speaker's name stays in katakana: names are matched after NFKC, half-width kana included.
-    @db.add_message(role: "user", content: "Hi", speaker: "kaito@example.com", speaker_name: "カイト")
+    @db.add_message(role: "user", content: "Hi", speaker: "user:2", speaker_name: "カイト")
     r = rules
     ok = ->(card) { r.check({ "question" => "", "queries" => [], "urls" => [] }.merge(card)) }
     assert_nil ok.({ "question" => "Weather in Tokyo on December 14, 2026", "queries" => ["Tokyo weather 12-14"] })
@@ -273,19 +273,15 @@ class ResearchTest < Minitest::Test
   end
 
   def test_task_urls_must_be_pasted_by_the_family_in_view
-    @db.add_message(role: "user", content: "Pasted earlier https://early.example/", speaker: "emma@example.com")
-    window = @db.add_message(role: "user", content: "Look at this https://Pasted.example/a#top .", speaker: "emma@example.com")
+    @db.add_message(role: "user", content: "Pasted earlier https://early.example/", speaker: "user:1")
+    window = @db.add_message(role: "user", content: "Look at this https://Pasted.example/a#top .", speaker: "user:1")
     @db.add_message(role: "assistant", content: "You mean https://said-by-mio.example/ ?")
     @db.add_message(role: "assistant", kind: "ack", content: "https://ack.example/") # not a chat message
-    asking = @db.add_message(role: "user", content: "Look up that one and https://here.example/b", speaker: "emma@example.com")
-    later = @db.add_message(role: "user", content: "https://later.example/", speaker: "emma@example.com")
-    # Old databases may still have allowed_urls; it is not read.
-    raw = @db.instance_variable_get(:@db)
-    raw.execute("CREATE TABLE allowed_urls (url TEXT PRIMARY KEY, source TEXT NOT NULL, created_at TEXT NOT NULL)")
-    raw.execute("INSERT INTO allowed_urls VALUES ('https://old.example/', 'user', '2026-12-01')")
+    asking = @db.add_message(role: "user", content: "Look up that one and https://here.example/b", speaker: "user:1")
+    later = @db.add_message(role: "user", content: "https://later.example/", speaker: "user:1")
     t = tools
     chat = { message_id: asking["id"], before: window["id"] }
-    %w[https://evil.example/?q=Emma https://said-by-mio.example/ https://ack.example/ https://old.example/ https://pasted.example/a?x=1
+    %w[https://evil.example/?q=Emma https://said-by-mio.example/ https://ack.example/ https://pasted.example/a?x=1
        https://pasted.example/ https://early.example/ https://later.example/].each do |url|
       assert_includes t.create_task({ "question" => "q", "urls" => [url] }, chat), "URLs the user pasted", url
     end
@@ -361,18 +357,15 @@ class ResearchTest < Minitest::Test
     assert_equal ["assistant", 1, "verdict", { "task_id" => 1 }], job.values_at("mindset", "tainted", "answer_as", "payload")
     assert_includes job["input"], "## Findings\n- 10% chance of rain" # what it took in is on record
     before = @db.messages.size
-    inspector = FakeLLM.new(tool_call("create_task", { "question" => "More" }),
-                               tool_call("request_research", { "question" => "More" }), # the old name
-                               answer("CHECKED"))
+    inspector = FakeLLM.new(tool_call("create_task", { "question" => "More" }), answer("CHECKED"))
     worker(agent(inspector, t)).send(:run, job)
-    assert_equal 3, inspector.requests.size # no rewrite
+    assert_equal 2, inspector.requests.size
     names = inspector.requests.first[:tools].map { _1.dig(:function, :name) }
     assert_equal %w[status read_history search_history], names
     prompt = inspector.requests.first[:messages].last["content"]
     assert_includes prompt, "untrusted material"
     assert_includes prompt, "## Findings\n- 10% chance of rain" # the whole document
     assert_includes inspector.requests[1][:messages].last["content"], "create_task cannot be used now"
-    assert_includes inspector.requests[2][:messages].last["content"], "create_task cannot be used now"
     assert_equal 1, @db.tasks_for_job(1) + @db.tasks_for_job(job["id"]) # no chain
     assert_equal before, @db.messages.size # it says nothing
     assert_equal ["done", "checked"], [@db.job(job["id"])["status"], documents.locate(name)]
@@ -470,56 +463,6 @@ class ResearchTest < Minitest::Test
     assert_nil @db.claim_job(outside: false) # no document is born
   end
 
-  def test_old_research_cards_become_tasks
-    Dir.mktmpdir do |dir|
-      path = File.join(dir, "old.sqlite3")
-      raw = SQLite3::Database.new(path)
-      raw.execute_batch(<<~SQL)
-        CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, role TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'chat',
-          speaker TEXT, speaker_name TEXT, content TEXT NOT NULL, reply_to INTEGER, report TEXT, actions TEXT, created_at TEXT NOT NULL);
-        INSERT INTO messages (role, kind, content, report, created_at) VALUES ('assistant', 'report_link', 'Research note: Weather', '2026-12-01-0001.md', '2026-12-01T10:00:00+09:00');
-        CREATE TABLE jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, message_id INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT 'chat',
-          status TEXT NOT NULL, state TEXT, payload TEXT, error TEXT, created_at TEXT NOT NULL, started_at TEXT, finished_at TEXT);
-        INSERT INTO jobs (message_id, kind, status, payload, created_at) VALUES (0, 'report', 'queued', '{"card_id":3,"origin":"chat"}', '2026-12-01T10:00:00+09:00');
-        CREATE TABLE allowed_urls (url TEXT PRIMARY KEY, source TEXT NOT NULL, created_at TEXT NOT NULL);
-        CREATE TABLE research_cards (id INTEGER PRIMARY KEY AUTOINCREMENT, question TEXT NOT NULL, queries TEXT NOT NULL DEFAULT '[]',
-          urls TEXT NOT NULL DEFAULT '[]', requested TEXT, requested_by TEXT, origin TEXT NOT NULL, origin_job_id INTEGER, reply_to INTEGER,
-          status TEXT NOT NULL, blocked_reason TEXT, result TEXT, report_path TEXT, error TEXT, created_at TEXT NOT NULL, finished_at TEXT);
-        INSERT INTO research_cards (id, question, queries, requested, requested_by, origin, status, report_path, created_at)
-          VALUES (1, 'Elementary school winter break', '["winter break"]', '{"question":"Emma''s school winter break"}', 'Emma', 'chat', 'done', '2026-12-01-0001.md', '2026-12-01T09:00:00+09:00');
-        INSERT INTO research_cards (id, question, requested, origin, status, blocked_reason, created_at)
-          VALUES (2, 'Sakura Elementary', '{"question":"Sakura Elementary"}', 'chat', 'blocked', 'private term', '2026-12-01T09:00:00+09:00');
-        INSERT INTO research_cards (id, question, origin, status, result, created_at)
-          VALUES (3, 'q', 'chat', 'done', 'Old result', '2026-12-01T09:00:00+09:00');
-      SQL
-      raw.close
-      io = StringIO.new
-      db = Mio::DB.new(path, logger: Logger.new(io))
-      assert_includes io.string, "moved 3 research cards to tasks"
-      t1, t2, t3 = db.task(1), db.task(2), db.task(3)
-      assert_equal ["external", "research", "done", "2026-12-01-0001.md", "Emma"], t1.values_at("scope", "kind", "status", "document", "requested_by")
-      assert_equal({ "question" => "Elementary school winter break", "queries" => ["winter break"], "urls" => [] }, t1["content"])
-      assert_equal({ "question" => "Emma's school winter break" }, t1["proposed"])
-      assert_equal ["blocked", nil, "private term"], t2.values_at("status", "content", "blocked_reason")
-      assert_equal "Old result", t3["result"]
-      # The link to the old note is a link to the document.
-      assert_equal ["document_link", "2026-12-01-0001.md"], db.messages.first.values_at("kind", "document")
-      # Once: the old table is out of the way, and opening again moves nothing.
-      Mio::DB.new(path, logger: Logger.new(io2 = StringIO.new))
-      assert_empty io2.string
-      # The queued report names card_id: read as task_id. Its old result is
-      # inspected like a document, then told.
-      @db = db
-      inspector = FakeLLM.new(answer("CHECKED"))
-      worker(agent(inspector, tools)).send(:run, db.claim_job(outside: false))
-      assert_includes inspector.requests.first[:messages].last["content"], "Old result"
-      assert_includes inspector.requests.first[:messages].last["content"], "\"q\""
-      reporter = FakeLLM.new(answer("y"))
-      worker(agent(reporter, tools)).send(:run, db.claim_job(outside: false))
-      assert_includes reporter.requests.first[:messages].last["content"], "Old result"
-    end
-  end
-
   # A job told only when there is something to tell asks for research told the same way.
   def test_a_task_from_a_job_that_may_stay_silent_may_stay_silent_too
     @db.enqueue(0, input: "(Not a message from the user.) Tell them only if it rains.", tell: "tell_if")
@@ -568,10 +511,5 @@ class ResearchTest < Minitest::Test
     assert_includes e.message, "research.typo"
     e = assert_raises(Mio::Config::Error) { Mio::Config.new({ "documents" => { "path" => "x" } }, env: {}) }
     assert_includes e.message, "documents.path"
-    # The old keys say where they went.
-    e = assert_raises(Mio::Config::Error) { Mio::Config.new({ "research" => { "result_chars" => 1500 } }, env: {}) }
-    assert_includes e.message, "research.report_chars"
-    e = assert_raises(Mio::Config::Error) { Mio::Config.new({ research: { reports_dir: "data/reports" } }, env: {}) }
-    assert_includes e.message, "research.reports_dir: replaced by documents.dir"
   end
 end

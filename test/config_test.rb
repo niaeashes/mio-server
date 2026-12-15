@@ -76,14 +76,13 @@ class ConfigTest < Minitest::Test
     error({ auth: { orign: "https://x" } }, "auth.orign")
   end
 
-  def test_defaults_match_the_old_environment_defaults
+  def test_defaults
     cfg = config
     assert_equal ["local", "http://127.0.0.1:11434/v1", "muse-glimmer:30b-mlx", 900],
                  [cfg.llm.name, cfg.llm.url, cfg.llm.model, cfg.llm.timeout]
     remote = config(llms: { other: { url: "http://x", model: "m", data: "private" } }, agent: { llm: "other" })
     assert_equal 180, remote.llm.timeout
     assert_equal [6, 4000, 80], [cfg.max_tool_steps, cfg.history_tokens, cfg.reply_target_chars]
-    refute cfg.search_given?
     assert_nil cfg.container_runtime
     assert_equal ["mio-fetcher", 3000, 60], [cfg.fetcher_image, cfg.fetch_max_chars, cfg.fetch_timeout]
     assert_equal File.join(Mio::Config.root, "data/mio.sqlite3"), cfg.db_path
@@ -112,12 +111,9 @@ class ConfigTest < Minitest::Test
     error({ llms: { local: { keep_alive: "24h", url: "http://x", model: "m", data: "private" } } }, "llms.local.keep_alive")
   end
 
-  # Web search is a toolset the family adds now; an old file still starts,
-  # and the server says the section is not read (Mio.boot).
-  def test_an_old_search_section_is_noticed_not_read
-    cfg = example(origin: "https://mio.example.net")
-    refute cfg.search_given?
-    assert config(search: { api: "tavily", api_key_env: "TAVILY_API_KEY", max_results: 5 }).search_given?
+  # Web search is a toolset the family adds (the tavily practice), not a setting.
+  def test_search_is_unknown
+    error({ search: { api: "tavily", api_key_env: "TAVILY_API_KEY" } }, "search")
   end
 
   def test_url_and_model_are_required
@@ -158,7 +154,7 @@ class ConfigTest < Minitest::Test
 
   def test_api_keys_are_read_by_environment_variable_name
     cfg = config({ llms: { local: { url: "http://x", model: "m", api_key_env: "REMOTE_KEY", data: "private" } } },
-                 env: { "REMOTE_KEY" => "secret", "TAVILY_API_KEY" => "tavily-secret" })
+                 env: { "REMOTE_KEY" => "secret" })
     assert_equal "secret", cfg.llm.api_key
     assert_nil config(llms: { local: { url: "http://x", model: "m", api_key_env: "UNSET", data: "private" } }).llm.api_key
   end
@@ -167,14 +163,6 @@ class ConfigTest < Minitest::Test
     io = StringIO.new
     config({ llms: { local: { url: "http://x", model: "m", api_key_env: "UNSET_KEY", data: "private" } } }, logger: Logger.new(io))
     assert_includes io.string, "UNSET_KEY is not set"
-  end
-
-  def test_legacy_variables_warn_and_are_ignored
-    io = StringIO.new
-    cfg = config({}, env: { "MIO_MODEL" => "obsolete-model", "MIO_LLM_URL" => "http://obsolete" }, logger: Logger.new(io))
-    assert_includes io.string, "MIO_MODEL"
-    assert_includes io.string, "ignored"
-    assert_equal "muse-glimmer:30b-mlx", cfg.llm.model
   end
 
   def test_load_uses_only_the_selected_file_and_mio_config_can_select_it

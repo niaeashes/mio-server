@@ -7,8 +7,7 @@ module Mio
   # Inferences.with (per thread: the inside and the outside have their own).
   # The workers also put the job's session there, for the log (Logs).
   module Inferences
-    # rewrite: recorded before replies were made in one pass; kept for those rows.
-    STAGES = %w[tools rewrite cleanse route research].freeze
+    STAGES = %w[tools cleanse route research].freeze
 
     def self.context = Thread.current[:mio_inference] || {}
 

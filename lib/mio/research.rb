@@ -95,7 +95,6 @@ module Mio
       card = self.class.card(card)
       state ||= { "steps" => 0, "allowed" => Array(card["urls"]).filter_map { URLs.normalize(_1) }, "fetched" => [],
                   "titles" => {}, "messages" => [{ "role" => "user", "content" => card_text(card) }] }
-      state["titles"] ||= {} # checkpoints from before notes
       state["started_at"] ||= @clock.call.iso8601
       loop do
         final = state["steps"] >= @max_tool_steps || out_of_time?(state)

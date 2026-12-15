@@ -79,15 +79,13 @@ class AuthTest < Minitest::Test
 
     s, session = call("GET", "/api/session", token: token, origin: nil)
     assert_equal 200, s
-    assert_equal "passkey", session["auth"]
     assert_equal "Emma", session["me"]["name"]
 
     s, posted = call("POST", "/api/messages", body: { content: "Hello" }, token: token, origin: nil)
     assert_equal 201, s
     assert_equal ["user:#{user["id"]}", "Emma", user["id"]], posted["message"].values_at("speaker", "speaker_name", "user_id")
-    # The name is a private term; the "user:N" login is not a name.
-    assert_includes @db.speaker_names, "Emma"
-    refute @db.speaker_names.any? { _1.start_with?("user:") }
+    # The name is a private term.
+    assert_equal ["Emma"], @db.speaker_names
 
     # The same passkey signs in again, as the same user.
     s, t = sign_in(user)
@@ -269,20 +267,6 @@ class AuthTest < Minitest::Test
     assert_equal 401, call("GET", "/api/auth/devices", origin: nil)[0]
   end
 
-  def test_tokens_from_before_device_names_are_kept
-    Dir.mktmpdir do |dir|
-      path = File.join(dir, "mio.sqlite3")
-      old = SQLite3::Database.new(path)
-      old.execute("CREATE TABLE auth_tokens (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, " \
-                  "token_hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, last_used_at TEXT NOT NULL)")
-      old.execute("INSERT INTO auth_tokens (user_id, token_hash, created_at, last_used_at) VALUES (1, 'h', '2026-12-14', '2026-12-14')")
-      old.close
-      db = Mio::DB.new(path)
-      rows = db.auth_tokens_of(1, since: "2026-01-01")
-      assert_equal [["h", nil]], rows.map { _1.values_at("token_hash", "device") }
-    end
-  end
-
   # The app asks this before signing in, to say which side to update.
   def test_version_needs_no_sign_in
     s, v, h = call("GET", "/api/version", origin: nil)
@@ -308,14 +292,5 @@ class AuthTest < Minitest::Test
     posted = Rack::MockRequest.env_for("/api/messages", proxy.merge(method: "POST", input: JSON.generate(content: "x")))
     assert_equal 401, @app.call(posted)[0]
     assert_equal 0, @db.messages.size
-  end
-
-  def test_link_old_messages_to_a_user
-    @db.add_message(role: "user", content: "An earlier message", speaker: "emma@example.com", speaker_name: "Emma")
-    register("Emma")
-    user = @db.user_named("Emma")
-    assert_equal 1, @db.link_speaker("emma@example.com", user["id"])
-    assert_equal user["id"], @db.messages.first["user_id"]
-    assert_equal 0, @db.link_speaker("emma@example.com", user["id"])
   end
 end

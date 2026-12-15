@@ -52,7 +52,6 @@ module Mio
 
     # What is logged during the job belongs to it and its session (Logs).
     def run(job)
-      job = adopt(job) or return
       session = @sessions.for_job(job)
       Inferences.with(job_id: job["id"], session: session) { run_job(job.merge("session" => session)) }
     end
@@ -108,25 +107,6 @@ module Mio
       return unless verdict == "checked"
       spec = @router.result_job(task, @documents)
       @db.enqueue(0, mindset: spec.delete(:mindset), payload: { "task_id" => task["id"] }, **spec)
-    end
-
-    # A job queued before jobs carried their input (it named a kind; DB)
-    # gets its input now, as it would be made today; any other is dropped.
-    # Returns the job to run, or nil.
-    def adopt(job)
-      return job unless job["input"].nil? && job["message_id"].to_i.zero? && job["answer_as"] == "reply" && job["legacy_kind"]
-      task = (id = DB.task_id(job["payload"])) && @db.task(id)
-      spec = case job["legacy_kind"]
-             when "report"
-               task && ((task["status"] == "done" && @router.inspect_job(task, @documents)) || @router.result_job(task, @documents))
-             end
-      unless spec
-        @db.finish_job(job["id"], status: "failed", error: "a #{job["legacy_kind"]} job from before jobs carried their input")
-        return nil
-      end
-      spec = spec.except(:mindset).merge(answer_as: spec[:answer_as] || "reply")
-      @db.set_job_spec(job["id"], **spec)
-      @db.job(job["id"])
     end
 
     # "Document: <title>" under the reply, when the job's task left a

@@ -58,10 +58,7 @@ module Mio
       continues = before && Time.iso8601(message["created_at"]) - Time.iso8601(before["created_at"]) < @gap_minutes * 60
       # The latest one also when it starts with this very message.
       return latest["id"] if latest && (continues || latest["start_message_id"].to_i >= message["id"])
-      # The first chat session of a database from before sessions keeps the
-      # history the model was already seeing.
-      start = continues ? [@db.meta(Agent::WINDOW_META_KEY).to_i, message["id"]].min : message&.dig("id")
-      @db.add_session(kind: "chat", start_message_id: start)["id"]
+      @db.add_session(kind: "chat", start_message_id: message&.dig("id"))["id"]
     end
 
     # The chat session this one may be joined into, or nil: this one is a

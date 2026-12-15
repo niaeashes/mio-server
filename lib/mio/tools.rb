@@ -172,9 +172,6 @@ module Mio
       "find_practices" => "Looking for a way to set it up", "follow_practice" => "Setting it up",
     }.freeze
 
-    # Names from before; replies in the history still show them.
-    OLD_NAMES = { "request_research" => "create_task" }.freeze
-
     MAX_QUERIES = 3
     MAX_QUESTION_CHARS = 200
     MAX_TASKS_PER_JOB = 3
@@ -228,7 +225,6 @@ module Mio
     # untrusted material came into the job (Mindsets). context[:session]:
     # the session the job runs in (join_previous_session).
     def call(name, args, context = {})
-      name = OLD_NAMES.fetch(name, name)
       args = JSON.parse(args) if args.is_a?(String)
       args ||= {}
       return "Error: unknown tool #{name}" unless DEFINITIONS.any? { _1.dig(:function, :name) == name }
