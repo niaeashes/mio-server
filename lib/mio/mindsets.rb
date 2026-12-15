@@ -48,8 +48,9 @@ module Mio
       def usable_tainted?(private_input) = effect == :read && (!private_input || egress != :external)
     end
 
-    # prompt: the system prompt, or nil when the job builds its own (Agent:
-    # SELF, the persona and RULES).
+    # prompt: the system prompt of an outside Mindset (Research). An inside
+    # one's goes into the frame the Agent builds (SELF, it, the persona,
+    # RULES); nil: nothing of its own.
     # untrusted_input: what the job starts from is untrusted (it is tainted
     # from the start).
     # llm: a name in mio.yml's llms; max_tool_steps, timeout_seconds: limits
@@ -150,12 +151,24 @@ module Mio
                   llm: meta["llm"], max_tool_steps: meta["max_tool_steps"], timeout_seconds: meta["timeout_seconds"])
     end
 
-    # The simplest one that works, shipped as the default: the persona's
-    # voice, with the conversation as context. It answers the family's
-    # chat, and the Router gives it any job no other Mindset is a candidate
-    # for. What only a reply to a family message may do (propose a
-    # Mindset, ask for a credential), the tools refuse to the other jobs
-    # (Tools.from_family?).
+    # Answers the family's chat: every family message is the latest user
+    # message of a chat session run with it, and its answer is the reply.
+    # Only what a reply needs: answer at once, register and check tasks,
+    # find its way in the conversation (the sessions, the history).
+    CHAT_PROMPT = <<~MD
+      # This conversation
+      - You are in the family's chat. The latest user message is from a family member, and you are answering it.
+      - Your final answer (what you write without calling a tool) is sent to the user as it is, as your reply in the chat. Nothing else reaches them: not your thinking, not your tool calls or their results. Whatever they need to know goes in that answer.
+      - Here you can: answer right away; register research with create_task; check how tasks and the rest stand with status; read earlier conversation with read_history / search_history; join the session before with join_previous_session.
+      - Anything else cannot be done from here. Say so; do not pretend to have done it.
+    MD
+    CHAT = Mindset.new(name: "chat", toolsets: [RECORDS, SESSION, TASKS], prompt: CHAT_PROMPT.strip,
+                       description: "Replies to the family in the chat")
+    # The simplest one that works, there from the start: the persona's
+    # voice, with the conversation as context. The Router gives it any
+    # inside job no other Mindset is a candidate for. What only a reply to
+    # a family message may do (propose a Mindset, ask for a credential),
+    # the tools refuse to the other jobs (Tools.from_family?).
     ASSISTANT = Mindset.new(name: "assistant", toolsets: [RECORDS, SESSION, TASKS, MINDSETS, CREDENTIALS],
                             description: "Works in the persona's voice, with the conversation as context")
     # An outside task's Mindset unless the Router picks another (mindsets/research.md).
@@ -163,10 +176,10 @@ module Mio
     # Chooses the Mindset a job is handed to, when there is more than one (Router).
     ROUTER = shipped("router")
 
-    BUILT_IN = [ASSISTANT, RESEARCH, ROUTER].freeze
+    BUILT_IN = [CHAT, ASSISTANT, RESEARCH, ROUTER].freeze
     # The Mindsets the inside's worker runs (Agent), by name. A job with any
     # other Mindset runs outside (Research).
-    INSIDE = [ASSISTANT].to_h { [_1.name, _1] }.freeze
+    INSIDE = [CHAT, ASSISTANT].to_h { [_1.name, _1] }.freeze
     # Shipped Mindsets the family may replace with their own of the same name.
     PRESETS = [RESEARCH, ROUTER].to_h { [_1.name, _1] }.freeze
     # Every built-in toolset (a family's may not take their names).

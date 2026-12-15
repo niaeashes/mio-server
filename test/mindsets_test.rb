@@ -12,19 +12,24 @@ class MindsetsTest < Minitest::Test
     assert_equal all.uniq, all
   end
 
-  # Built in: the assistant (the simplest one that works), research and the
-  # router. What a job is (inspect, report, ...) is its cause, not a Mindset.
+  # Built in: chat (replies to the family), the assistant (the simplest one
+  # that works), research and the router. What other jobs are (inspect,
+  # report, ...) is their cause, not a Mindset.
   def test_the_built_in_mindsets
+    assert_equal %w[create_task status read_history search_history join_previous_session], names(M::CHAT.definitions)
+    assert_equal %w[status read_history search_history], names(M::CHAT.definitions(tainted: true))
+    assert_equal "inside", M::CHAT.side
     assert_equal Mio::Tools::DEFINITIONS, M::ASSISTANT.definitions
     assert_equal %w[status read_history search_history], names(M::ASSISTANT.definitions(tainted: true))
     assert_equal Mio::Research::TOOLS, M::RESEARCH.definitions
     assert_equal Mio::Mindsets.read_file(File.join(Mio::Mindsets::DIR, "research.md")).last, M::RESEARCH.prompt
     assert_equal %w[fetch], M::RESEARCH.toolsets.map(&:name) # web search is a practice to follow
-    assert_equal %w[assistant research router], M::BUILT_IN.map(&:name)
-    assert_equal %w[assistant], M::INSIDE.keys
+    assert_equal %w[chat assistant research router], M::BUILT_IN.map(&:name)
+    assert_equal %w[chat assistant], M::INSIDE.keys
     assert_same M::ASSISTANT, M.inside("assistant")
+    assert_same M::CHAT, M.inside("chat")
     assert_raises(ArgumentError) { M.inside("research") } # runs outside
-    assert_raises(ArgumentError) { M.inside("chat") } # a cause, not a Mindset
+    assert_raises(ArgumentError) { M.inside("report") } # a cause, not a Mindset
   end
 
   def test_inside_and_outside_follow_from_the_traits

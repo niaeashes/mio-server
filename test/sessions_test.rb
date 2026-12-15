@@ -39,7 +39,7 @@ class SessionsTest < Minitest::Test
   end
 
   def chat_job(message)
-    @db.enqueue(message["id"])
+    @db.enqueue(message["id"], mindset: "chat")
     @db.claim_job
   end
 
@@ -59,7 +59,7 @@ class SessionsTest < Minitest::Test
     job = chat_job(c)
     assert_equal s2, @sessions.for_job(job)
     assert_equal s2, @sessions.for_job(@db.job(job["id"]))
-    @db.enqueue(0, input: "(Not a message from the user.) Check the schedule", tell: "tell_if")
+    @db.enqueue(0, mindset: "assistant", input: "(Not a message from the user.) Check the schedule", tell: "tell_if")
     hb = @db.claim_job
     s3 = @sessions.for_job(hb)
     assert_equal ["reply", nil], @db.session(s3).values_at("kind", "start_message_id")
@@ -79,7 +79,7 @@ class SessionsTest < Minitest::Test
     assert_includes latest, "I'm home"
 
     # A job answering no message is a session of its own, with the latest chat session as its preface.
-    @db.enqueue(0, input: "(Not a message from the user.) Check the schedule", tell: "tell_if")
+    @db.enqueue(0, mindset: "assistant", input: "(Not a message from the user.) Check the schedule", tell: "tell_if")
     hb = run_job(@db.claim_job, answer("NOTHING_TO_SAY"))
     contents = hb.requests.first[:messages].map { _1["content"].to_s }
     assert(contents.any? { _1.include?("I'm home") })

@@ -42,7 +42,7 @@ module Mio
     def for_job(job)
       return job["session"] if job["session"]
       task_id = DB.task_id(job["payload"])
-      inside = Mindsets::INSIDE.key?(job["mindset"] || Mindsets::ASSISTANT.name)
+      inside = Mindsets::INSIDE.key?(job["mindset"])
       id = if job["message_id"].to_i.positive? then chat_session_for(@db.message(job["message_id"]))
            else @db.add_session(kind: inside ? job["answer_as"] || "reply" : job["mindset"],
                                 parent_id: task_id && @db.task_origin_session(task_id))["id"]

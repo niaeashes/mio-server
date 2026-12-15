@@ -43,6 +43,7 @@ class MindsetStoreTest < Minitest::Test
     refusals = {
       { name: "Price" } => "name",
       { name: "assistant" } => "built in",
+      { name: "chat" } => "built in",
       { toolsets: %w[records] } => "cannot be used",
       { toolsets: %w[web records] } => "cannot be used",
       { llm: "elsewhere" } => "not in mio.yml",

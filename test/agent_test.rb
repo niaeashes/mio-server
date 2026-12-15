@@ -20,7 +20,7 @@ class AgentTest < Minitest::Test
 
   def enqueue(text)
     msg = @db.add_message(role: "user", content: text, speaker: "user:1")
-    @db.enqueue(msg["id"])
+    @db.enqueue(msg["id"], mindset: "chat")
     msg
   end
 
@@ -40,9 +40,16 @@ class AgentTest < Minitest::Test
     assert_equal [true, true, true], llm.requests.map { _1[:think] } # no second pass
     # Same system prompt and tools in every request.
     assert_equal 1, llm.requests.map { _1[:messages].first }.uniq.size
-    assert llm.requests.all? { _1[:tools] == Mio::Tools::DEFINITIONS }
-    # The persona's voice and the length are asked for up front, in the system prompt.
-    assert_includes llm.requests.first[:messages].first["content"], "Reply in your own voice, as yourself. About 80 characters; at most 160."
+    # A family message goes to the chat Mindset: its tools only.
+    assert_equal "chat", job["mindset"]
+    assert llm.requests.all? { _1[:tools] == Mio::Mindsets::CHAT.definitions }
+    assert_equal %w[status read_history search_history join_previous_session create_task], Mio::Mindsets::CHAT.tool_names
+    # The persona's voice and the length are asked for up front, in the system prompt,
+    # with that the answer is what reaches the user, and the character.
+    system = llm.requests.first[:messages].first["content"]
+    assert_includes system, "Reply in your own voice, as yourself. About 80 characters; at most 160."
+    assert_includes system, Mio::Mindsets::CHAT.prompt
+    assert_includes system, "#{Mio::Agent::CHARACTER}You are Testy."
     assert_includes @statuses, "Searching earlier conversation"
     # The current time goes in the user message, not the system prompt.
     assert_match(/\[\d{4}-\d\d-\d\d\(\w{3}\) \d\d:\d\d\]\nWhat was the dog/, llm.requests.first[:messages].last["content"])
