@@ -72,6 +72,15 @@ module Mio
       end.sort_by { [_1["updated_at"], _1["created_at"].to_s, _1["name"]] }.reverse
     end
 
+    # How many documents a state holds, by the names in its directory alone:
+    # no file is opened.
+    def count(state)
+      raise ArgumentError, "unknown state #{state.inspect}" unless STATES.include?(state)
+      Dir.children(dir_for(state)).count { !_1.start_with?(".") && _1.end_with?(".md") }
+    rescue Errno::ENOENT
+      0
+    end
+
     # One document (body without the front matter), or nil when the state or
     # the name is not allowed or there is no such file.
     def read(state, name)
