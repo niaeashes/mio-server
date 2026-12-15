@@ -220,8 +220,7 @@ module Mio
     MAX_SEARCH_TERMS = 5
     NO_LIMIT = 2**62 # "before" when there is no visible window (tests, direct calls)
 
-    # history_max_chars caps what read_history / search_history return:
-    # uncached prefill is slow.
+    # history_max_chars caps what read_history / search_history return.
     # heartbeat_items: a Heartbeat::Items, for edit_heartbeat.
     # task_desk: a TaskDesk, for create_task, cancel_task and status.
     # documents: a Documents, for status.
@@ -355,7 +354,7 @@ module Mio
 
     # Chat jobs only: other jobs are sessions of their own (Sessions). The
     # definition is offered to them too, refused here, so that every
-    # untainted job sends the same tool list (prompt cache).
+    # untainted job sends the same tool list.
     def join_previous_session(context = {})
       return "Error: sessions are not available" unless @sessions
       return "Error: only available when replying in chat" unless self.class.from_family?(context)

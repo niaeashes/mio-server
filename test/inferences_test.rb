@@ -164,7 +164,7 @@ class InferencesTest < Minitest::Test
   end
 
   def test_without_numbers_the_call_is_still_recorded_and_timed
-    llm = Mio::Inferences::Meter.new(FakeOllama.new(answer("x")), db: @db, name: "local")
+    llm = Mio::Inferences::Meter.new(FakeLLM.new(answer("x")), db: @db, name: "local")
     llm.chat(messages: [], think: false)
     row = @db.inferences.first
     assert_equal [nil, nil, "local", nil], row.values_at("job_id", "stage", "llm", "input_tokens")
@@ -176,14 +176,14 @@ class InferencesTest < Minitest::Test
 
   def test_every_stage_of_a_round_is_recorded
     dir = Dir.mktmpdir
-    llm = ->(*answers) { Mio::Inferences::Meter.new(FakeOllama.new(*answers), db: @db, name: "local") }
+    llm = ->(*answers) { Mio::Inferences::Meter.new(FakeLLM.new(*answers), db: @db, name: "local") }
     cleanser = Mio::Privacy::Cleanser.new(rules: Mio::Privacy::Rules.new, llm: llm.(answer('{"verdict":"ok"}')))
     documents = Mio::Documents.new(dir)
     tools = Mio::Tools.new(db: @db, task_desk: Mio::TaskDesk.new(db: @db, cleanser: cleanser))
     msg = @db.add_message(role: "user", content: "Look it up")
     @db.enqueue(msg["id"])
     chat = @db.claim_job(outside: false)
-    agent = Mio::Agent.new(db: @db, ollama: llm.(tool_call("create_task", { "question" => "q" }), answer("a")),
+    agent = Mio::Agent.new(db: @db, llm: llm.(tool_call("create_task", { "question" => "q" }), answer("a")),
                            tools: tools, persona: persona, config: default_config)
     agent.run(chat)
     outside = llm.(answer("Got it"))

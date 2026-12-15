@@ -152,8 +152,8 @@ class MindsetStoreTest < Minitest::Test
   def test_the_router_picks_among_the_candidates_only
     research = Mio::Mindsets::RESEARCH
     price = propose
-    assert_same research, Mio::Router.new(llm: FakeOllama.new).choose({ "question" => "q" }, [research]) # one: nothing asked
-    llm = FakeOllama.new(answer("<think>kettle prices</think>price-compare"))
+    assert_same research, Mio::Router.new(llm: FakeLLM.new).choose({ "question" => "q" }, [research]) # one: nothing asked
+    llm = FakeLLM.new(answer("<think>kettle prices</think>price-compare"))
     assert_equal "price-compare", Mio::Router.new(llm: llm).choose({ "question" => "Price of a 2L kettle" }, [research, price]).name
     asked = llm.requests.first[:messages]
     assert_equal Mio::Mindsets::ROUTER.prompt, asked.first["content"]
@@ -161,8 +161,8 @@ class MindsetStoreTest < Minitest::Test
     assert_includes asked.last["content"], "- price-compare: Compares prices of one product across shops"
     assert_nil llm.requests.first[:tools]
     # Not a candidate, or no answer at all: the default.
-    assert_same research, Mio::Router.new(llm: FakeOllama.new(answer("chat"))).choose({ "question" => "q" }, [research, price])
-    assert_same research, Mio::Router.new(llm: FakeOllama.new).choose({ "question" => "q" }, [research, price])
+    assert_same research, Mio::Router.new(llm: FakeLLM.new(answer("chat"))).choose({ "question" => "q" }, [research, price])
+    assert_same research, Mio::Router.new(llm: FakeLLM.new).choose({ "question" => "q" }, [research, price])
   end
 
   def test_a_task_runs_with_the_mindset_the_router_picked_and_keeps_it
@@ -170,14 +170,14 @@ class MindsetStoreTest < Minitest::Test
     @store.approve("price-compare", by: "Ken")
     id = queue_task
     used = []
-    router = Mio::Router.new(llm: FakeOllama.new(answer("price-compare")))
+    router = Mio::Router.new(llm: FakeLLM.new(answer("price-compare")))
     research_worker(router:) { |m| used << m.name; raise "stop here" }.run(@db.claim_job(outside: true))
     assert_equal ["price-compare"], used
     assert_equal "price-compare", @db.task(id)["mindset"]
     assert_includes tools.status, "mindset: price-compare"
     # Only active Mindsets that run outside are candidates; nothing else is offered.
     queue_task("another")
-    seen = FakeOllama.new(answer("research"))
+    seen = FakeLLM.new(answer("research"))
     research_worker(router: Mio::Router.new(llm: seen)) { raise "stop" }.run(@db.claim_job(outside: true))
     assert_equal %w[research price-compare], seen.requests.first[:messages].last["content"].scan(/^- ([a-z-]+):/).flatten
   end
@@ -188,7 +188,7 @@ class MindsetStoreTest < Minitest::Test
     id = queue_task
     @db.set_task_mindset(id, "price-compare") # chosen before a crash
     used = []
-    research_worker(router: Mio::Router.new(llm: FakeOllama.new)) { |m| used << m.name; raise "stop" }.run(@db.claim_job(outside: true))
+    research_worker(router: Mio::Router.new(llm: FakeLLM.new)) { |m| used << m.name; raise "stop" }.run(@db.claim_job(outside: true))
     assert_equal ["price-compare"], used # not asked again
 
     id = queue_task("again")
@@ -205,7 +205,7 @@ class MindsetStoreTest < Minitest::Test
 
   def test_research_runs_as_the_mindset_with_its_limits
     m = propose(max_tool_steps: 1)
-    llm = FakeOllama.new(tool_call("web_search", { "query" => "kettle" }), answer("# Kettle\n## Conclusion\nAbout 3000 yen"))
+    llm = FakeLLM.new(tool_call("web_search", { "query" => "kettle" }), answer("# Kettle\n## Conclusion\nAbout 3000 yen"))
     r = Mio::Research.new(llm: llm, http: { "tavily" => FakeSearch.new([]) }, fetcher: FakeFetcher.new, max_tool_steps: 10, report_chars: 600, mindset: m)
     note = r.run({ "question" => "Price of a 2L kettle" })
     assert_includes note["markdown"], "About 3000 yen"
@@ -221,7 +221,7 @@ class MindsetStoreTest < Minitest::Test
     m = propose(timeout_seconds: 60)
     now = Time.now
     clock = -> { now }
-    llm = FakeOllama.new(tool_call("web_search", { "query" => "kettle" }), answer("# Kettle\n## Conclusion\nNot found"))
+    llm = FakeLLM.new(tool_call("web_search", { "query" => "kettle" }), answer("# Kettle\n## Conclusion\nNot found"))
     search = FakeSearch.new([])
     search.define_singleton_method(:call) { |*| now += 61; [] }
     r = Mio::Research.new(llm: llm, http: { "tavily" => search }, fetcher: FakeFetcher.new, max_tool_steps: 10, report_chars: 600, mindset: m, clock: clock)

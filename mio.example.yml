@@ -5,8 +5,8 @@
 # Relative paths are relative to the project root.
 llms:
   local:
-    api: ollama
-    url: http://<ollama-host>:11434  # the machine Ollama runs on
+    api: ollama                  # Ollama's /api/chat (num_ctx and keep_alive are sent with every call)
+    url: http://<ollama-host>:11434
     model: muse-glimmer:30b-mlx
     data: private
     num_ctx: 16384

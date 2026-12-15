@@ -19,8 +19,8 @@ module TestHelpers
     MD
   end
 
-  # Ollama stand-in: returns queued responses and records requests.
-  class FakeOllama
+  # Inference endpoint stand-in: returns queued responses and records requests.
+  class FakeLLM
     attr_reader :requests
 
     def initialize(*responses)

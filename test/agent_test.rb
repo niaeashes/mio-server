@@ -9,7 +9,7 @@ class AgentTest < Minitest::Test
     @statuses = []
   end
 
-  def agent(ollama, config: default_config) = Mio::Agent.new(db: @db, ollama: ollama, tools: @tools, persona: persona, config: config, on_status: ->(s) { @statuses << s })
+  def agent(llm, config: default_config) = Mio::Agent.new(db: @db, llm: llm, tools: @tools, persona: persona, config: config, on_status: ->(s) { @statuses << s })
 
   # One user message and the reply to it.
   def turn(text, reply, speaker_name: "Emma")
@@ -29,23 +29,23 @@ class AgentTest < Minitest::Test
     turn("The dog's name is Pochi", "Cute")
     msg = enqueue("What was the dog's name we talked about?")
     @db.set_meta("history_start_id", msg["id"])
-    ollama = FakeOllama.new(
+    llm = FakeLLM.new(
       tool_call("search_history", { "query" => "dog" }),
       tool_call("read_history", {}),
       answer("Pochi it is, indeed."),
     )
     job = @db.claim_job
-    assert_equal "Pochi it is, indeed.", agent(ollama).run(job)
+    assert_equal "Pochi it is, indeed.", agent(llm).run(job)
 
-    assert_equal [true, true, true], ollama.requests.map { _1[:think] } # no second pass
-    # Same system prompt and tools in every request, for the prompt cache.
-    assert_equal 1, ollama.requests.map { _1[:messages].first }.uniq.size
-    assert ollama.requests.all? { _1[:tools] == Mio::Tools::DEFINITIONS }
+    assert_equal [true, true, true], llm.requests.map { _1[:think] } # no second pass
+    # Same system prompt and tools in every request.
+    assert_equal 1, llm.requests.map { _1[:messages].first }.uniq.size
+    assert llm.requests.all? { _1[:tools] == Mio::Tools::DEFINITIONS }
     # The persona's voice and the length are asked for up front, in the system prompt.
-    assert_includes ollama.requests.first[:messages].first["content"], "Reply in your own voice, as yourself. About 80 characters; at most 160."
+    assert_includes llm.requests.first[:messages].first["content"], "Reply in your own voice, as yourself. About 80 characters; at most 160."
     assert_includes @statuses, "Searching earlier conversation"
     # The current time goes in the user message, not the system prompt.
-    assert_match(/\[\d{4}-\d\d-\d\d\(\w{3}\) \d\d:\d\d\]\nWhat was the dog/, ollama.requests.first[:messages].last["content"])
+    assert_match(/\[\d{4}-\d\d-\d\d\(\w{3}\) \d\d:\d\d\]\nWhat was the dog/, llm.requests.first[:messages].last["content"])
   end
 
   def test_inside_has_no_web_tools
@@ -62,13 +62,13 @@ class AgentTest < Minitest::Test
   def test_resumes_from_checkpoint
     enqueue("Look it up")
     job = @db.claim_job
-    crashing = FakeOllama.new(tool_call("read_history", {})) # dies on the 2nd call
+    crashing = FakeLLM.new(tool_call("read_history", {})) # dies on the 2nd call
     assert_raises(RuntimeError) { agent(crashing).run(job) }
 
     @db.requeue_running
     job = @db.claim_job
     assert_equal 1, job["state"]["steps"]
-    resumed = FakeOllama.new(answer("Final"))
+    resumed = FakeLLM.new(answer("Final"))
     assert_equal "Final", agent(resumed).run(job)
     assert_equal "tool", resumed.requests.first[:messages].last["role"]
   end
@@ -90,7 +90,7 @@ class AgentTest < Minitest::Test
     turn_tokens = Mio::Agent.estimate_tokens("[2026-12-12(Sat) 14:03]\n#{"a" * 80}") + Mio::Agent.estimate_tokens("b" * 80)
     # budget = 1.5 turns, so the window holds up to 3 turns and is cut back to 1.
     cfg = Mio::Config.new(config_values(agent: { history_tokens: (turn_tokens * 3 + 1) / 2 }))
-    a = agent(FakeOllama.new, config: cfg)
+    a = agent(FakeLLM.new, config: cfg)
     3.times { turn("a" * 80, "b" * 80) }
     probe = ->() { { "id" => 10_000 } } # a message after everything else
 
@@ -108,9 +108,9 @@ class AgentTest < Minitest::Test
     assert_equal [t4_id, 2], [start, turns.size]
 
     enqueue("That thing earlier")
-    ollama = FakeOllama.new(answer("Draft"), answer("Final"))
-    agent(ollama, config: cfg).run(@db.claim_job)
-    sent = ollama.requests.first[:messages]
+    llm = FakeLLM.new(answer("Draft"), answer("Final"))
+    agent(llm, config: cfg).run(@db.claim_job)
+    sent = llm.requests.first[:messages]
     assert_equal 1 + 4 + 1, sent.size # system, t4 and t5 (2 messages each), latest
     assert_match(/\A\(There are 3 exchanges before this conversation\. The oldest is from \d{4}-\d\d-\d\d\..*\)\n\[.*\]\nThat thing earlier\z/, sent.last["content"])
     assert_equal t4_id, @db.meta("history_start_id").to_i
@@ -119,9 +119,9 @@ class AgentTest < Minitest::Test
   def test_no_note_without_older_turns
     turn("Hello", "Hello!")
     enqueue("How are you?")
-    ollama = FakeOllama.new(answer("a"), answer("b"))
-    agent(ollama).run(@db.claim_job)
-    assert_match(/\A\[\d{4}-\d\d-\d\d\(\w{3}\) \d\d:\d\d\]\nHow are you\?\z/, ollama.requests.first[:messages].last["content"])
+    llm = FakeLLM.new(answer("a"), answer("b"))
+    agent(llm).run(@db.claim_job)
+    assert_match(/\A\[\d{4}-\d\d-\d\d\(\w{3}\) \d\d:\d\d\]\nHow are you\?\z/, llm.requests.first[:messages].last["content"])
   end
 
   # --- facts -------------------------------------------------------------------
@@ -130,20 +130,20 @@ class AgentTest < Minitest::Test
     assert Mio::Agent::RULES.start_with?("# On facts\n")
     assert_includes Mio::Agent::RULES, "Apart from the tools, nothing else is working for you"
     enqueue("Hi")
-    ollama = FakeOllama.new(answer("Hello"))
-    agent(ollama).run(@db.claim_job)
+    llm = FakeLLM.new(answer("Hello"))
+    agent(llm).run(@db.claim_job)
     # How it works comes first, before the persona.
-    assert ollama.requests.first[:messages].first["content"].start_with?("# How you work\n")
+    assert llm.requests.first[:messages].first["content"].start_with?("# How you work\n")
     assert_includes Mio::Agent::SELF, '"looking it up" or "taking care of it" means registering a task'
   end
 
   def test_replies_keep_what_their_job_did_and_the_history_shows_it
     tools = Mio::Tools.new(db: @db, heartbeat_items: Mio::Heartbeat::Items.new(File.join(Dir.mktmpdir, "hb.md")))
-    a = Mio::Agent.new(db: @db, ollama: nil, tools: tools, persona: persona, config: default_config)
+    a = Mio::Agent.new(db: @db, llm: nil, tools: tools, persona: persona, config: default_config)
     ask = enqueue("Let me know if it looks like rain")
-    llm = FakeOllama.new(tool_call("read_history", {}), tool_call("edit_heartbeat", { "add" => "Report if rain looks likely" }),
+    llm = FakeLLM.new(tool_call("read_history", {}), tool_call("edit_heartbeat", { "add" => "Report if rain looks likely" }),
                          answer("Added it!"))
-    a.instance_variable_set(:@ollama, llm)
+    a.instance_variable_set(:@llm, llm)
     worker = Mio::Worker.new(db: @db, agent_factory: ->(_) { a }, hub: Mio::Hub.new, persona: persona, logger: Logger.new(File::NULL))
     worker.send(:run, @db.claim_job)
     reply = @db.messages.last
@@ -189,13 +189,13 @@ class AgentTest < Minitest::Test
     refute_includes Mio::Agent::RULES, "Research status"
     turn("Hi", "Hi!")
     enqueue("Is any research queued?")
-    ollama = FakeOllama.new(tool_call("status", {}), answer("There's 1!"))
-    agent(ollama).run(@db.claim_job(outside: false))
-    sent = ollama.requests.first[:messages]
+    llm = FakeLLM.new(tool_call("status", {}), answer("There's 1!"))
+    agent(llm).run(@db.claim_job(outside: false))
+    sent = llm.requests.first[:messages]
     assert sent.none? { _1["content"].to_s.include?("Research status") }
     refute_includes sent.last["content"], "Tomorrow's weather in Tokyo"
     # Asked, it is told.
-    assert_includes ollama.requests[1][:messages].last["content"], "\"Tomorrow's weather in Tokyo (still a proposal; not sent outside)\""
+    assert_includes llm.requests[1][:messages].last["content"], "\"Tomorrow's weather in Tokyo (still a proposal; not sent outside)\""
     assert_includes @statuses, "Checking the records"
   end
 
@@ -240,9 +240,9 @@ class AgentTest < Minitest::Test
     turn("The dog's name is Pochi", "Cute name")
     msg = enqueue("What was the dog's name we talked about?")
     @db.set_meta("history_start_id", msg["id"]) # everything before it is outside the window
-    ollama = FakeOllama.new(tool_call("search_history", { "query" => "dog" }), answer("Pochi!"))
-    assert_equal "Pochi!", agent(ollama).run(@db.claim_job)
-    assert_includes ollama.requests[1][:messages].last["content"], "The dog's name is Pochi"
+    llm = FakeLLM.new(tool_call("search_history", { "query" => "dog" }), answer("Pochi!"))
+    assert_equal "Pochi!", agent(llm).run(@db.claim_job)
+    assert_includes llm.requests[1][:messages].last["content"], "The dog's name is Pochi"
     assert_includes @statuses, "Searching earlier conversation"
   end
 
@@ -261,6 +261,6 @@ class AgentTest < Minitest::Test
 
   def test_an_empty_answer_still_replies
     enqueue("Hi")
-    assert_equal "I could not come up with a proper answer.", agent(FakeOllama.new(answer(""))).run(@db.claim_job)
+    assert_equal "I could not come up with a proper answer.", agent(FakeLLM.new(answer(""))).run(@db.claim_job)
   end
 end

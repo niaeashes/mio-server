@@ -31,8 +31,8 @@ class SessionsTest < Minitest::Test
   # Runs the job of a family message (or a heartbeat) through the worker;
   # returns the fake model, which recorded what it was sent.
   def run_job(job, *answers)
-    llm = FakeOllama.new(*answers)
-    agent = Mio::Agent.new(db: @db, ollama: llm, tools: @tools, persona: persona, config: default_config, logger: @log, sessions: @sessions)
+    llm = FakeLLM.new(*answers)
+    agent = Mio::Agent.new(db: @db, llm: llm, tools: @tools, persona: persona, config: default_config, logger: @log, sessions: @sessions)
     Mio::Worker.new(db: @db, agent_factory: ->(_) { agent }, hub: Mio::Hub.new, persona: persona, logger: @log, sessions: @sessions)
                .send(:run, job)
     llm
@@ -133,7 +133,7 @@ class SessionsTest < Minitest::Test
     c = say("Forget what I said earlier", at: T0 + 3 * 3600)
     job = chat_job(c)
     s2 = @sessions.for_job(job)
-    agent = Mio::Agent.new(db: @db, ollama: FakeOllama.new, tools: @tools, persona: persona, config: default_config, sessions: @sessions)
+    agent = Mio::Agent.new(db: @db, llm: FakeLLM.new, tools: @tools, persona: persona, config: default_config, sessions: @sessions)
     @db.save_job_state(job["id"], agent.send(:initial_state, c, session: s2))
     @sessions.join_previous(s2)
     llm = run_job(@db.job(job["id"]), answer("Forgotten"), answer("Forgotten!"))
@@ -149,7 +149,7 @@ class SessionsTest < Minitest::Test
     refute_includes @tools.call("join_previous_session", {}, { message_id: 0, session: s2 }), "Joined the previous session"
     refute_includes @tools.call("join_previous_session", {}, { message_id: 0, tainted: true, session: s2 }), "Joined the previous session"
     refute(@tools.definitions("assistant", tainted: true).any? { _1.dig(:function, :name) == "join_previous_session" })
-    assert(@tools.definitions("assistant").any? { _1.dig(:function, :name) == "join_previous_session" }) # same list (cache)
+    assert(@tools.definitions("assistant").any? { _1.dig(:function, :name) == "join_previous_session" }) # same list
     assert_nil @db.session(s2)["joined_into"]
     assert_includes @tools.call("join_previous_session", {}, { session: s2 }), "Joined the previous session"
     assert_includes @tools.call("join_previous_session", {}, { session: s1 }), "Error" # once

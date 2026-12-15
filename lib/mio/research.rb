@@ -53,21 +53,6 @@ module Mio
 
     WEEKDAYS = %w[Sun Mon Tue Wed Thu Fri Sat].freeze
 
-    # Waits before every inference until open.call is true. Used when the
-    # outside shares its endpoint with the inside: research goes after chat.
-    class Gated
-      def initialize(llm, open:, poll: 1)
-        @llm = llm
-        @open = open
-        @poll = poll
-      end
-
-      def chat(**kw)
-        sleep @poll until @open.call
-        @llm.chat(**kw)
-      end
-    end
-
     def self.card(card) = card.to_h.transform_keys(&:to_s).slice("question", "queries", "urls")
 
     # The card as the models read it (Research and Router).

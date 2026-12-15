@@ -115,7 +115,7 @@ class PracticesTest < Minitest::Test
 
     @mindsets.propose(name: "router", description: "Picks", prompt: "Pick the cheapest.", toolsets: [])
     @mindsets.approve("router", by: "Ken")
-    llm = FakeOllama.new(answer("research"))
+    llm = FakeLLM.new(answer("research"))
     Mio::Router.new(llm: llm, mindsets: @mindsets).choose({ "question" => "q" }, [Mio::Mindsets::RESEARCH, Mio::Mindsets::ROUTER])
     assert_equal "Pick the cheapest.", llm.requests.first[:messages].first["content"]
     # Broken by hand: the preset runs again.

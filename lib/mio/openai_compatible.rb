@@ -4,10 +4,14 @@ require "uri"
 
 module Mio
   # Client for any OpenAI-compatible /chat/completions (Together AI, OpenRouter,
-  # Ollama's /v1, ...), non-streaming. Same interface as Ollama#chat: takes the
-  # Agent's messages (Ollama shape) and returns
-  # { "message" => { "content", "tool_calls" } } in Ollama shape, with tool
-  # call arguments parsed into a Hash.
+  # Ollama's /v1, ...), non-streaming. Same interface as every client: takes
+  # messages in the internal form and returns
+  # { "message" => { "content", "tool_calls" } } in it.
+  #
+  # The internal form: { "role", "content" } messages; an assistant message
+  # may have "thinking" and "tool_calls" ([{ "id", "function" => { "name",
+  # "arguments" (a Hash) } }]); a tool result has "tool_name" and
+  # "tool_call_id" (the call's id, when it had one).
   class OpenAICompatible
     class Error < StandardError; end
 
@@ -62,9 +66,9 @@ module Mio
       cost(usage, prices)
     end
 
-    # Agent (Ollama-shaped) messages -> OpenAI messages. Tool results get the
-    # id of the call they answer; calls without an id (e.g. a job started on
-    # Ollama and resumed here) get one derived from their position.
+    # Internal messages -> OpenAI messages. Tool results get the id of the
+    # call they answer; calls without an id (e.g. from an endpoint that gives
+    # none) get one derived from their position.
     def self.to_openai(messages)
       pending = []
       messages.each_with_index.map do |m, i|
