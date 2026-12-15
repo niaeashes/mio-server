@@ -104,6 +104,33 @@ class ClientTest < Minitest::Test
     end
   end
 
+  # The long-running client makes it in a process of its own (bin/client
+  # token), with the server's code and schema of now.
+  def test_token_is_made_in_a_process_of_its_own
+    Dir.mktmpdir do |dir|
+      config = File.join(dir, "mio.yml")
+      File.write(config, YAML.dump(config_values("db" => File.join(dir, "mio.sqlite3"))))
+      file = File.join(dir, "client.token")
+      before = ENV["MIO_CONFIG"]
+      ENV["MIO_CONFIG"] = config
+      token = nil
+      _, err = capture_io { token = MioClient::API.new(env: { "MIO_TOKEN_FILE" => file, "MIO_CLIENT_USER" => "Emma" }).token }
+      assert_includes err, "bin/client: made a token of Emma"
+      assert_equal token, File.read(file).strip
+      on = Mio::Auth.new(db: Mio::DB.new(File.join(dir, "mio.sqlite3")), origin: ORIGIN, client_tokens: true)
+      assert_equal "Emma", on.user_for(token)["name"]
+
+      # What went wrong there is told here.
+      File.write(config, "auth: [")
+      error = assert_raises(MioClient::Error) do
+        capture_io { MioClient::Setup.token_in_a_process(file: File.join(dir, "other.token"), name: "Emma") }
+      end
+      assert_match(/\Acould not make a token: .*mio\.yml/, error.message)
+    ensure
+      ENV["MIO_CONFIG"] = before
+    end
+  end
+
   def test_handshake_and_tool_list
     init, list, = rpc({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26" } },
                       { jsonrpc: "2.0", method: "notifications/initialized" },

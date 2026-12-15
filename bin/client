@@ -4,10 +4,14 @@
 # thing out end to end (an AI agent, or any MCP client, plays the app).
 #   DEBUG=1 bin/mio      the server accepts this client's token only while it runs with DEBUG=1
 #   bin/client           register this as a stdio MCP server
-# On the first call without a token, it makes one itself in the DB of mio.yml
+#   bin/client token     make a token now (what the server does when it has none)
+# On the first call without a token, it makes one in the DB of mio.yml
 # (no passkey): for the user named MIO_CLIENT_USER (default
 # "Debug", made when missing), kept in MIO_TOKEN_FILE. bin/mio-user revoke
-# signs it out; delete the file to have a new one made.
+# signs it out; delete the file to have a new one made. The token is made
+# by `bin/client token` in a process of its own, so the server's code and DB
+# schema it uses are those of now, not those of when this one started (it
+# runs for as long as the MCP host does).
 # Environment:
 #   MIO_URL          the server (default http://127.0.0.1:$PORT, PORT defaulting to 4567)
 #   MIO_TOKEN        a bearer token to use instead of the file
@@ -18,6 +22,8 @@ require "json"
 require "net/http"
 require "uri"
 require "fileutils"
+require "open3"
+require "rbconfig"
 
 module MioClient
   ROOT = File.expand_path("..", __dir__)
@@ -102,6 +108,17 @@ module MioClient
       raise Error, "could not make a token: #{e.message}"
     end
 
+    # Setup.token in a new process (bin/client token): the long-running
+    # client never loads the server's code.
+    def self.token_in_a_process(file:, name:)
+      out, err, status = Open3.capture3({ "MIO_TOKEN_FILE" => file, "MIO_CLIENT_USER" => name },
+                                        RbConfig.ruby, File.join(ROOT, "bin", "client"), "token", chdir: ROOT)
+      warn err unless err.empty?
+      # It says why on its last line ("bin/client: could not make a token: ...").
+      raise Error, err.lines.last&.strip&.delete_prefix("bin/client: ") || "could not make a token (exit #{status.exitstatus})" unless status.success?
+      out.strip
+    end
+
     # Through a one-time invite, as a passkey sign-up would; the passkey is
     # a stand-in no ceremony can use.
     def self.make_user(db, name)
@@ -128,7 +145,7 @@ module MioClient
       @env = env
       @base = URI(env["MIO_URL"] || "http://127.0.0.1:#{env.fetch("PORT", "4567")}")
       @file = File.expand_path(env["MIO_TOKEN_FILE"] || "data/client.token", ROOT)
-      @setup = setup || -> { Setup.token(file: @file, name: env["MIO_CLIENT_USER"] || Setup::DEFAULT_USER) }
+      @setup = setup || -> { Setup.token_in_a_process(file: @file, name: env["MIO_CLIENT_USER"] || Setup::DEFAULT_USER) }
     end
 
     # [status, parsed JSON (or text, or nil)].
@@ -321,4 +338,20 @@ module MioClient
   end
 end
 
-MioClient::Server.new(MioClient::Tools.new(MioClient::API.new)).run if $PROGRAM_NAME == __FILE__
+if $PROGRAM_NAME == __FILE__
+  case ARGV
+  in []
+    MioClient::Server.new(MioClient::Tools.new(MioClient::API.new)).run
+  in ["token"]
+    file = File.expand_path(ENV["MIO_TOKEN_FILE"] || "data/client.token", MioClient::ROOT)
+    begin
+      puts MioClient::Setup.token(file: file, name: ENV["MIO_CLIENT_USER"] || MioClient::Setup::DEFAULT_USER)
+    rescue MioClient::Error => e
+      abort "bin/client: #{e.message}"
+    rescue StandardError => e
+      abort "bin/client: could not make a token: #{e.class}: #{e.message}"
+    end
+  else
+    abort File.read(__FILE__).lines.drop(1).take_while { _1.start_with?("#") }.map { _1.sub(/^# ?/, "") }.join
+  end
+end
