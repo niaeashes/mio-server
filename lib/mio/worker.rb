@@ -67,8 +67,6 @@ module Mio
     def run_job(job)
       task = (id = DB.task_id(job["payload"])) && @db.task(id)
       @logger.info("job #{job["id"]} start (#{job["message_id"].to_i.positive? ? "message #{job["message_id"]}" : job["answer_as"]}, #{job["mindset"]})")
-      # A one-off task whose time has come runs now (the others are not queued).
-      @db.start_scheduled_run(task["id"]) if task
       agent = @agent_factory.call(->(text) { @current = text; publish_status })
       answer = agent.run(job)
       if job["answer_as"] == "verdict"
@@ -82,11 +80,9 @@ module Mio
         @logger.info("job #{job["id"]} done#{" (nothing to say)" unless msg}")
       end
       @db.finish_job(job["id"], status: "done")
-      @db.end_scheduled_run(task["id"], status: "done") if task
     rescue StandardError => e
       @logger.error("job #{job["id"]} failed: #{e.class}: #{e.message}\n#{e.backtrace&.first(5)&.join("\n")}")
       @db.finish_job(job["id"], status: "failed", error: "#{e.class}: #{e.message}")
-      @db.end_scheduled_run(task["id"], status: "failed", error: "#{e.class}: #{e.message}") if task
       if (content = failure_note(job, task))
         msg = @db.add_message(role: "assistant", kind: "error", content: content, reply_to: job["reply_to"])
         @hub.publish("message", msg)
@@ -99,7 +95,7 @@ module Mio
     def failure_note(job, task)
       return nil if job["tell"] == "tell_if" || (task && Prompts.tell_if?(task))
       return @persona.error_message unless task
-      "#{@persona.error_message} (#{task["kind"] == "todo" ? "reminder" : "research"}: #{Tasks.question(task)})"
+      "#{@persona.error_message} (research: #{Tasks.question(task)})"
     end
 
     # Moves the task's document by the verdict (Prompts.verdict). A checked
@@ -115,14 +111,12 @@ module Mio
     end
 
     # A job queued before jobs carried their input (it named a kind; DB)
-    # gets its input now, as it would be made today; a heartbeat is left to
-    # the next one. Returns the job to run, or nil.
+    # gets its input now, as it would be made today; any other is dropped.
+    # Returns the job to run, or nil.
     def adopt(job)
       return job unless job["input"].nil? && job["message_id"].to_i.zero? && job["answer_as"] == "reply" && job["legacy_kind"]
       task = (id = DB.task_id(job["payload"])) && @db.task(id)
       spec = case job["legacy_kind"]
-             when "reminder"
-               task && { input: Prompts.reminder(task, due_at: job.dig("payload", "due_at"), late_minutes: job.dig("payload", "late_minutes").to_i) }
              when "report"
                task && ((task["status"] == "done" && @router.inspect_job(task, @documents)) || @router.result_job(task, @documents))
              end

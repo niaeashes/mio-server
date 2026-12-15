@@ -111,9 +111,7 @@ module Mio
     # Moves the job into the session before (Sessions).
     SESSION = Toolset.new(name: "session", tools: %w[join_previous_session],
                           egress: :none, private_input: true, untrusted_output: false, effect: :write)
-    SCHEDULES = Toolset.new(name: "schedules", tools: %w[edit_heartbeat],
-                            egress: :none, private_input: true, untrusted_output: false, effect: :write)
-    TASKS = Toolset.new(name: "tasks", tools: %w[create_task cancel_task],
+    TASKS = Toolset.new(name: "tasks", tools: %w[create_task],
                         egress: :none, private_input: true, untrusted_output: false, effect: :write)
     # Writes a proposal only; a family member makes it active (Store,
     # HTTPToolset::Store). The practices are followed with the same tools.
@@ -155,10 +153,10 @@ module Mio
     # The simplest one that works, shipped as the default: the persona's
     # voice, with the conversation as context. It answers the family's
     # chat, and the Router gives it any job no other Mindset is a candidate
-    # for. What only a reply to a family message may do (change the
-    # schedules, propose a Mindset, ask for a credential), the tools refuse
-    # to the other jobs (Tools.from_family?).
-    ASSISTANT = Mindset.new(name: "assistant", toolsets: [RECORDS, SESSION, SCHEDULES, TASKS, MINDSETS, CREDENTIALS],
+    # for. What only a reply to a family message may do (propose a
+    # Mindset, ask for a credential), the tools refuse to the other jobs
+    # (Tools.from_family?).
+    ASSISTANT = Mindset.new(name: "assistant", toolsets: [RECORDS, SESSION, TASKS, MINDSETS, CREDENTIALS],
                             description: "Works in the persona's voice, with the conversation as context")
     # An outside task's Mindset unless the Router picks another (mindsets/research.md).
     RESEARCH = shipped("research")
@@ -172,7 +170,7 @@ module Mio
     # Shipped Mindsets the family may replace with their own of the same name.
     PRESETS = [RESEARCH, ROUTER].to_h { [_1.name, _1] }.freeze
     # Every built-in toolset (a family's may not take their names).
-    TOOLSETS = [RECORDS, SESSION, SCHEDULES, TASKS, MINDSETS, CREDENTIALS, FETCH].freeze
+    TOOLSETS = [RECORDS, SESSION, TASKS, MINDSETS, CREDENTIALS, FETCH].freeze
 
     # An inside Mindset by name (a job's mindset).
     def self.inside(name) = INSIDE.fetch(name.to_s) { raise ArgumentError, "#{name} is not a Mindset of the inside" }

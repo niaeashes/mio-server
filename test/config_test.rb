@@ -41,7 +41,6 @@ class ConfigTest < Minitest::Test
     assert_equal "https://example.com/billing", cfg.llm(:together).usage
     assert_nil cfg.llm(:local).usage
     assert_equal %w[local together], cfg.llms.map(&:name)
-    assert_equal 7200, cfg.heartbeat_interval
     assert_equal 14, cfg.log_keep_days
   end
 
@@ -87,10 +86,8 @@ class ConfigTest < Minitest::Test
     refute cfg.search_given?
     assert_nil cfg.container_runtime
     assert_equal ["mio-fetcher", 3000, 60], [cfg.fetcher_image, cfg.fetch_max_chars, cfg.fetch_timeout]
-    assert_equal [7200, "22:00-07:00", 30], [cfg.heartbeat_interval, cfg.heartbeat_quiet, cfg.heartbeat_idle_minutes]
     assert_equal File.join(Mio::Config.root, "data/mio.sqlite3"), cfg.db_path
     assert_equal File.join(Mio::Config.root, "persona.md"), cfg.persona_path
-    assert_equal File.join(Mio::Config.root, "data/heartbeat.md"), cfg.heartbeat_path
     assert_equal "Asia/Tokyo", cfg.time_zone
   end
 
@@ -99,7 +96,7 @@ class ConfigTest < Minitest::Test
     error({ agent: { reply_char: 80 } }, "agent.reply_char")
     error({ llms: { local: { modle: "m" } } }, "llms.local.modle")
     error({ fetch: { max_char: 3000 } }, "fetch.max_char")
-    error({ heartbeat: { intervall: 7200 } }, "heartbeat.intervall")
+    error({ heartbeat: { interval: 7200 } }, "heartbeat")
     error({ llms: { local: { url: "http://x", model: "m", prices: { cached: 0.04 } } } }, "llms.local.prices.cached")
   end
 
@@ -157,7 +154,6 @@ class ConfigTest < Minitest::Test
     error({ llms: { local: { url: "http://x", model: "m", timeout: "900" } } }, "llms.local.timeout")
     error({ llms: { local: { url: "http://x", model: "m", prices: { input: "0.35" } } } }, "llms.local.prices.input")
     error({ fetch: { timeout: [] } }, "fetch.timeout")
-    error({ heartbeat: { interval: nil } }, "heartbeat.interval")
   end
 
   def test_api_keys_are_read_by_environment_variable_name
@@ -215,8 +211,8 @@ class ConfigTest < Minitest::Test
   end
 
   def test_relative_paths_are_relative_to_the_project_root
-    cfg = config(db: "tmp/db.sqlite3", persona: "tmp/persona.md", heartbeat: { path: "tmp/heartbeat.md" })
-    [cfg.db_path, cfg.persona_path, cfg.heartbeat_path].each do |path|
+    cfg = config(db: "tmp/db.sqlite3", persona: "tmp/persona.md")
+    [cfg.db_path, cfg.persona_path].each do |path|
       assert_equal Mio::Config.root, File.dirname(File.dirname(path))
     end
   end

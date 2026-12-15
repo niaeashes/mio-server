@@ -25,16 +25,15 @@ require_relative "mio/agent"
 require_relative "mio/prompts"
 require_relative "mio/hub"
 require_relative "mio/worker"
-require_relative "mio/heartbeat"
 require_relative "mio/auth"
 require_relative "mio/app"
 
 module Mio
   # Wires everything together and starts the workers. Returns the Rack app.
   #
-  # Inside (Agent, Worker, the Router that hands out scheduled tasks): the
-  # DB, history, heartbeat.md, tasks and persona; infers with agent.llm; no
-  # search key, no fetcher.
+  # Inside (Agent, Worker, the Router that hands out its jobs): the DB,
+  # history, tasks and persona; infers with agent.llm; no search key, no
+  # fetcher.
   # Outside (Research, ResearchWorker's thread): the search key and the
   # fetcher; infers with research.llm; sees a research task's content only.
   # Every inference is recorded (Inferences::Meter), and so is every log
@@ -87,18 +86,15 @@ module Mio
                                    definable: -> { Mindsets::DEFINABLE.merge(toolsets.active_all.to_h { [_1.name, _1.toolset] }) })
     logger.info("mindsets: #{config.mindsets_dir}")
     desk = TaskDesk.new(db: db, cleanser: cleanser, hub: hub, logger: logger)
-    heartbeat_items = Heartbeat::Items.new(config.heartbeat_path)
     tools = Tools.new(db: db, assistant_name: persona.name, task_desk: desk, documents: documents,
-                      heartbeat_items: heartbeat_items, sessions: sessions, mindsets: mindsets,
-                      credentials: credentials, hub: hub, toolsets: toolsets)
+                      sessions: sessions, mindsets: mindsets, credentials: credentials, hub: hub, toolsets: toolsets)
 
     factory = lambda do |on_status|
       Agent.new(db: db, llm: llm, tools: tools, persona: persona, config: config, logger: logger, on_status: on_status,
                 sessions: sessions)
     end
-    # Hands out the inside's jobs to Mindsets: the tasks whose time has
-    # come, the heartbeat, documents to inspect and to tell.
-    router = Router.new(llm: llm, db: db, logger: logger)
+    # Hands out the inside's jobs to Mindsets: documents to inspect and to tell.
+    router = Router.new(llm: llm, logger: logger)
     worker = Worker.new(db: db, agent_factory: factory, hub: hub, persona: persona, logger: logger, documents: documents,
                         sessions: sessions, router: router).start
 
@@ -120,13 +116,12 @@ module Mio
       worker.publish_status
     end
 
-    Heartbeat.new(db: db, worker: worker, config: config, logger: logger, router: router).start
     # The services' own usage pages (llms.<name>.usage): links for the app.
     usage_links = config.llms.filter_map { { "llm" => _1.name, "url" => _1.usage } if _1.usage }
     auth = Auth.new(db: db, origin: config.auth_origin)
     logger.info("sign-in: passkeys at #{auth.origin}")
     App.new(db: db, hub: hub, worker: worker, persona: persona, documents: documents,
-            heartbeat_items: heartbeat_items, sessions: sessions, usage_links: usage_links, auth: auth, logger: logger,
+            sessions: sessions, usage_links: usage_links, auth: auth, logger: logger,
             mindsets: mindsets, credentials: credentials, toolsets: toolsets)
   end
 
