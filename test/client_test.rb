@@ -124,6 +124,20 @@ class ClientTest < Minitest::Test
     assert_equal "こんにちは", res["message"]["content"]
   end
 
+  # A message that fails is answered with an error and the next one is still
+  # read: the host does not start the client again once it has ended.
+  def test_keeps_reading_after_a_bad_message
+    out = StringIO.new
+    lines = ["not json", "\xFF\xFE{}".b, JSON.generate({ jsonrpc: "2.0", id: 1, method: "initialize", params: [] }),
+             JSON.generate({ jsonrpc: "2.0", id: 2, method: "ping" })]
+    _, err = capture_io { MioClient::Server.new(@tools, input: StringIO.new(lines.map { "#{_1}\n".b }.join), output: out).run }
+    assert_includes err, "bin/client: TypeError"
+    parse1, parse2, bad, ping = out.string.lines.map { JSON.parse(_1) }
+    assert_equal [-32_700, -32_700], [parse1, parse2].map { _1["error"]["code"] }
+    assert_equal [1, -32_603], [bad["id"], bad["error"]["code"]]
+    assert_equal({ "jsonrpc" => "2.0", "id" => 2, "result" => {} }, ping)
+  end
+
   def test_send_message_waits_for_the_reply
     @on_sleep = lambda do
       job = @db.claim_job(outside: false) or return
