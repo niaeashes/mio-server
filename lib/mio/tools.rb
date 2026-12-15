@@ -13,17 +13,15 @@ module Mio
         function: {
           name: "create_task",
           description: "Registers a task (something to be done). " \
-                       "kind: research looks something up on the Web now; the result does not come back here, it arrives separately later. " \
-                       "A research task's content is sent outside, so write it in sentences that make sense without the conversation, " \
+                       "The task is worked on outside, on the Web, now; the result does not come back here, it arrives separately later as an event. " \
+                       "A task's content is sent outside, so write it in sentences that make sense without the conversation, " \
                        "and leave out anything that could identify the user (names, addresses, school names, workplaces, contact details, etc.) and the user's private circumstances. " \
                        "Do not use it for what you can answer from your own knowledge.",
           parameters: {
             type: "object",
             properties: {
-              kind: { type: "string", enum: %w[research], description: "research (research on the Web, now). Defaults to research" },
-              question: { type: "string", description: "research: what to find out. One sentence that makes sense without the conversation. Use absolute dates. Examples: \"Weather forecast for Tokyo on December 14, 2026\", \"Typical length of elementary school winter break\"" },
-              queries: { type: "array", items: { type: "string" }, description: "research: candidate search terms (up to 3)" },
-              urls: { type: "array", items: { type: "string" }, description: "research: URLs the user pasted in the message being answered or in the visible conversation that need reading (optional)" },
+              question: { type: "string", description: "What to find out. One sentence that makes sense without the conversation. Use absolute dates. Examples: \"Weather forecast for Tokyo on December 14, 2026\", \"Typical length of elementary school winter break\"" },
+              urls: { type: "array", items: { type: "string" }, description: "URLs the user pasted in the message being answered or in the visible conversation that need reading (optional)" },
             },
           },
         },
@@ -183,7 +181,6 @@ module Mio
       "fetch_events" => "Checking what happened",
     }.freeze
 
-    MAX_QUERIES = 3
     MAX_QUESTION_CHARS = 200
     MAX_TASKS_PER_JOB = 3
 
@@ -326,46 +323,41 @@ module Mio
 
     def create_task(args, context = {})
       return "Error: tasks are not available" unless @task_desk
-      kind = args["kind"].to_s.strip
-      kind = "research" if kind.empty?
-      return "Error: kind must be research" unless Tasks::KINDS.key?(kind)
       # Per reply: since the input being answered came (a long-lived chat
       # answers many).
       if context[:job_id] && @db.tasks_since(context[:job_id], context[:input_at] || "") >= MAX_TASKS_PER_JOB
         return "Error: at most #{MAX_TASKS_PER_JOB} tasks can be created in one reply"
       end
-      research_task(args, context)
+      external_task(args, context)
     end
 
-    # An external research task. The desk cleanses it before anything
-    # leaves; the reply says what went out, or why nothing did. urls: only
-    # ones a family member wrote in the message being answered or in the
-    # visible window (url_sources); only a chat job answers a family
-    # message, so the others may give none.
-    def research_task(args, context)
+    # An external task. The desk cleanses it before anything leaves; the
+    # reply says what went out, or why nothing did. urls: only ones a family
+    # member wrote in the message being answered or in the visible window
+    # (url_sources); only a chat job answers a family message, so the
+    # others may give none.
+    def external_task(args, context)
       question = args["question"].to_s.gsub(/\s+/, " ").strip
       return "Error: question is empty" if question.empty?
       return "Error: question can be at most #{MAX_QUESTION_CHARS} characters" if question.length > MAX_QUESTION_CHARS
-      queries = list_arg(args["queries"]).map { _1.gsub(/\s+/, " ").strip }.reject(&:empty?).uniq
-      return "Error: queries can have at most #{MAX_QUERIES} entries" if queries.size > MAX_QUERIES
       urls = list_arg(args["urls"]).map(&:strip).reject(&:empty?)
       sources = url_sources(urls, context)
       return sources if sources.is_a?(String)
       origin = context[:origin] || "chat"
-      task = @task_desk.research(
-        { "question" => question, "queries" => queries, "urls" => sources.keys },
+      task = @task_desk.create(
+        { "question" => question, "urls" => sources.keys },
         origin: origin, origin_job_id: context[:job_id], requested_by: context[:speaker].to_s.empty? ? nil : context[:speaker],
-        reply_to: context[:message_id].to_i.positive? ? context[:message_id] : nil, url_sources: sources, tell: "tell",
+        reply_to: context[:message_id].to_i.positive? ? context[:message_id] : nil, url_sources: sources,
       )
       if task["status"] == "blocked"
         "This cannot be researched because it contains something that must not go outside (#{task["blocked_reason"]}). " \
           "Tell the user it could not be researched because it contained something that must not go outside."
       else
-        "Created research task ##{task["id"]}. What went outside:\n#{Tasks.describe(task["content"])}\n" \
+        "Created task ##{task["id"]}. What went outside:\n#{Tasks.describe(task["content"])}\n" \
           "The result does not come back here; it will be reported separately later. Tell the user briefly that you will look into it."
       end
     end
-    private :research_task
+    private :external_task
 
     # Only from a family message. Writes a proposal; it
     # does nothing until a family member approves it (Mindsets::Store).
@@ -464,13 +456,20 @@ module Mio
     end
 
     # The Mindset as it runs now (the preset, or the family's), with the
-    # practice's toolsets added, as a proposal.
+    # practice's toolsets added, as a proposal; one that does not exist yet
+    # as the practice writes it.
     def propose_practice_mindset(practice, name, speaker)
-      base = @mindsets.effective(name) or raise ArgumentError, "the practice wants the mindset #{name}, which does not exist"
-      add = practice.mindsets.find { _1["name"] == name }["add_toolsets"]
-      @mindsets.propose(name:, description: base.description, prompt: base.prompt, toolsets: base.toolsets.map(&:name) | add,
-                        llm: base.llm, max_tool_steps: base.max_tool_steps, timeout_seconds: base.timeout_seconds, proposed_by: speaker)
-      "Proposed the mindset #{name} with #{add.join(", ")} added."
+      want = practice.mindsets.find { _1["name"] == name }
+      add = want["add_toolsets"]
+      if (base = @mindsets.effective(name))
+        @mindsets.propose(name:, description: base.description, prompt: base.prompt, toolsets: base.toolsets.map(&:name) | add,
+                          llm: base.llm, max_tool_steps: base.max_tool_steps, timeout_seconds: base.timeout_seconds, proposed_by: speaker)
+        return "Proposed the mindset #{name} with #{add.join(", ")} added."
+      end
+      raise ArgumentError, "the practice wants the mindset #{name}, which does not exist" if want["prompt"].to_s.empty?
+      @mindsets.propose(name:, description: want["description"], prompt: want["prompt"], toolsets: want["toolsets"] | add,
+                        proposed_by: speaker)
+      "Proposed the new mindset #{name} (#{(want["toolsets"] | add).join(", ")})."
     end
 
     # {normalized url => id of the family message it was pasted in}, or an

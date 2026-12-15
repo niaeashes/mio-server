@@ -37,10 +37,24 @@ module TestHelpers
   # The tavily toolset, as its practice defines it (web search is no longer built in).
   TAVILY = Mio::Practices.find("tavily").toolset
 
-  # The researcher once the tavily practice is followed: web search and page reading.
-  SEARCHING_RESEARCH = Mio::Mindsets::Mindset.new(name: "research", prompt: Mio::Mindsets::RESEARCH.prompt,
-                                                  description: Mio::Mindsets::RESEARCH.description,
+  # The researcher the tavily practice proposes: web search and page reading.
+  RESEARCH_SPEC = Mio::Practices.find("tavily").mindsets.first
+  SEARCHING_RESEARCH = Mio::Mindsets::Mindset.new(name: "research", prompt: RESEARCH_SPEC["prompt"],
+                                                  description: RESEARCH_SPEC["description"],
                                                   toolsets: [TAVILY.toolset, Mio::Mindsets::FETCH])
+  # The same without web search: page reading only.
+  READING_RESEARCH = Mio::Mindsets::Mindset.new(name: "research", prompt: RESEARCH_SPEC["prompt"],
+                                                description: RESEARCH_SPEC["description"], toolsets: [Mio::Mindsets::FETCH])
+
+  # The family's Mindsets as a Worker sees them: these are active.
+  ActiveMindsets = Struct.new(:active_all)
+
+  # A Worker that runs tasks' outside jobs with `factory` (mindset =>
+  # Research); by default the family has the searching researcher.
+  def outside_worker(db:, factory:, documents:, mindsets: ActiveMindsets.new([SEARCHING_RESEARCH]), logger: Logger.new(File::NULL), **kw)
+    Mio::Worker.new(db: db, agent_factory: nil, hub: Mio::Hub.new, logger: logger, documents: documents, research_factory: factory,
+                    mindsets: mindsets, **kw)
+  end
 
   # Stands in for the tavily toolset's client (HTTPToolset::Client).
   class FakeSearch

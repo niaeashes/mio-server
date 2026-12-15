@@ -174,8 +174,8 @@ class SessionsTest < Minitest::Test
   def test_the_task_limit_is_per_input
     task_desk = Object.new
     db = @db
-    task_desk.define_singleton_method(:research) do |content, origin:, origin_job_id:, **|
-      db.add_task(scope: "external", kind: "research", proposed: content, content: content, origin: origin, origin_job_id: origin_job_id)
+    task_desk.define_singleton_method(:create) do |content, origin:, origin_job_id:, **|
+      db.add_task(scope: "external", proposed: content, content: content, origin: origin, origin_job_id: origin_job_id)
     end
     @tools = Mio::Tools.new(db: @db, sessions: @sessions, task_desk: task_desk)
     say(@chats, "Look up three things")

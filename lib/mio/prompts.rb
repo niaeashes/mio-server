@@ -5,8 +5,8 @@ module Mio
   # job that is not the chat (jobs.input; its session's first record), and
   # the events the chat hears of (Chats#post_event).
   module Prompts
-    # The chat's answer when it has nothing to tell (an event told only if
-    # worth it): kept in the record, not shown (Records.silent?).
+    # The chat's answer when it has nothing to tell (an event not worth
+    # telling): kept in the record, not shown (Records.silent?).
     NOTHING_TO_SAY = "NOTHING_TO_SAY"
 
     CHECKED = "CHECKED"
@@ -41,7 +41,6 @@ module Mio
     def self.task_event(task, documents)
       body = { "task" => task["id"], "question" => Tasks.question(task), "requested_at" => Agent.stamp(task["created_at"]),
                "requested_by" => who(task), "status" => task["status"] }
-      body["tell"] = "only if worth telling" if tell_if?(task)
       if task["status"] == "done"
         doc = documents.read("checked", task["document"]) if task["document"] && documents&.locate(task["document"]) == "checked"
         if doc
@@ -54,9 +53,6 @@ module Mio
       end
       ["task_finished", body]
     end
-
-    # Whether the family is told only when there is something to tell.
-    def self.tell_if?(task) = task["tell"] == "tell_if"
 
     def self.who(task) = task["requested_by"].to_s.empty? ? "the user" : task["requested_by"]
   end

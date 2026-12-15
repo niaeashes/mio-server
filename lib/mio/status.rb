@@ -59,14 +59,14 @@ module Mio
       lines.join("\n")
     end
 
-    # "- #3 external research queued "…" (requested at 12/13 14:03 by Emma)"
+    # "- #3 external queued "…" (requested at 12/13 14:03 by Emma)"
     def task_line(t)
       what = if t["content"]
                Tasks.describe(t["content"])
              else
                "#{Tasks.describe(t["proposed"] || {})} (still a proposal; not sent outside)"
              end
-      parts = ["##{t["id"]}", t["scope"], Tasks::KINDS.fetch(t["kind"], t["kind"]),
+      parts = ["##{t["id"]}", t["scope"],
                "#{Tasks::STATUS_WORDS.fetch(t["status"], t["status"])} \"#{self.class.cut(what, QUESTION_CHARS)}\"" \
                " (requested at #{self.class.at(t["created_at"])}#{" by #{t["requested_by"]}" if t["requested_by"]})"]
       parts << "reason: #{self.class.cut(t["blocked_reason"], ERROR_CHARS)}" if t["blocked_reason"]
@@ -85,7 +85,7 @@ module Mio
     def mindsets
       return nil unless @mindsets
       list = @mindsets.list
-      return "# Mindsets\n(none defined; plain research needs none)" if list.empty?
+      return "# Mindsets\n(none defined; no task can be carried out yet)" if list.empty?
       lines = list.map do |m|
         state = if m["error"] then "cannot be used: #{self.class.cut(m["error"], ERROR_CHARS)}"
                 elsif m["state"] == "proposed" then "waiting for a family member's approval"

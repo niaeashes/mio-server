@@ -182,7 +182,7 @@ class AgentTest < Minitest::Test
   end
 
   def test_how_things_stand_is_asked_with_status_not_told_in_the_message
-    @db.add_task(scope: "external", kind: "research", proposed: { "question" => "Tomorrow's weather in Tokyo" }, origin: "chat")
+    @db.add_task(scope: "external", proposed: { "question" => "Tomorrow's weather in Tokyo" }, origin: "chat")
     assert_includes Mio::Agent::RULES, "check with status before saying"
     say(@chats, "Is any research queued?")
     llm = FakeLLM.new(tool_call("status", {}), answer("There's 1!"))

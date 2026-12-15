@@ -13,22 +13,23 @@ class MindsetsTest < Minitest::Test
   end
 
   # Built in: chat (replies to the family), the assistant (the simplest one
-  # that works), research and the router. What other jobs are (inspect,
-  # report, ...) is their cause, not a Mindset.
+  # that works), the stand-in for tasks no Mindset can do, and the router.
+  # What other jobs are (inspect, report, ...) is their cause, not a
+  # Mindset. Researching is not built in: the family's Mindset does it.
   def test_the_built_in_mindsets
     assert_equal %w[create_task status fetch_events read_history search_history join_previous_session], names(M::CHAT.definitions)
     assert_equal %w[status fetch_events read_history search_history], names(M::CHAT.definitions(tainted: true))
     assert_equal "inside", M::CHAT.side
     assert_equal Mio::Tools::DEFINITIONS.reject { _1.dig(:function, :name) == "fetch_events" }, M::ASSISTANT.definitions
     assert_equal %w[status read_history search_history], names(M::ASSISTANT.definitions(tainted: true))
-    assert_equal Mio::Research::TOOLS, M::RESEARCH.definitions
-    assert_equal Mio::Mindsets.read_file(File.join(Mio::Mindsets::DIR, "research.md")).last, M::RESEARCH.prompt
-    assert_equal %w[fetch], M::RESEARCH.toolsets.map(&:name) # web search is a practice to follow
-    assert_equal %w[chat assistant research router], M::BUILT_IN.map(&:name)
+    assert_empty M::FAKE_OUTSIDE.definitions # no tool, no model
+    assert_equal "outside", M::FAKE_OUTSIDE.side
+    refute File.exist?(File.join(Mio::Mindsets::DIR, "research.md"))
+    assert_equal %w[chat assistant fake-outside-assistant router], M::BUILT_IN.map(&:name)
     assert_equal %w[chat assistant], M::INSIDE.keys
     assert_same M::ASSISTANT, M.inside("assistant")
     assert_same M::CHAT, M.inside("chat")
-    assert_raises(ArgumentError) { M.inside("research") } # runs outside
+    assert_raises(ArgumentError) { M.inside("fake-outside-assistant") } # runs outside
     assert_raises(ArgumentError) { M.inside("report") } # a cause, not a Mindset
   end
 
@@ -36,7 +37,8 @@ class MindsetsTest < Minitest::Test
     assert M::ASSISTANT.private_input?
     assert_equal "inside", M::ASSISTANT.side
     refute M::ASSISTANT.toolsets.any? { _1.egress == :external || _1.untrusted_output }
-    refute M::RESEARCH.private_input?
+    refute SEARCHING_RESEARCH.private_input?
+    assert_equal "outside", SEARCHING_RESEARCH.side
   end
 
   def test_private_input_untrusted_output_and_external_egress_together_are_refused
@@ -76,7 +78,7 @@ class MindsetsTest < Minitest::Test
   end
 
   def test_a_tool_with_untrusted_output_taints
-    assert M::RESEARCH.taints?("web_fetch")
+    assert SEARCHING_RESEARCH.taints?("web_fetch")
     refute M::ASSISTANT.taints?("status")
     refute M::ASSISTANT.taints?("nope")
     assert M::Mindset.new(name: "m", toolsets: [M::RECORDS], untrusted_input: true).tainted?

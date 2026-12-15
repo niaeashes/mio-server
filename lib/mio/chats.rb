@@ -148,7 +148,7 @@ module Mio
       job = current
       return job if job
       session = @db.add_session(kind: "chat")["id"]
-      id = @db.enqueue(mindset: Mindsets::CHAT.name, session: session)
+      id = @db.enqueue(mindset: Mindsets::CHAT.name, session: session, priority: "high")
       @db.end_chat_jobs(except: id)
       @logger&.info("chat job #{id} started in session #{session}")
       @db.job(id)

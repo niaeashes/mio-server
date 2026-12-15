@@ -6,8 +6,8 @@ module Mio
   # is logged during the job belongs to it (Logs).
   #
   # A session's kind says what its job is: chat; for any other inside job,
-  # what its answer is for (verdict); for an outside job, the Mindset it
-  # went to (e.g. research).
+  # what its answer is for (verdict); for a task's outside job, task (its
+  # Mindset is chosen once it runs, in that session: Worker).
   # - every kind but chat: one job is one session. It starts from its input
   #   (its first record) and ends with the job. A job for a task names the
   #   session the task was asked in (parent_id).
@@ -36,7 +36,7 @@ module Mio
       return job["session"] if job["session"]
       task_id = DB.task_id(job["payload"])
       inside = Mindsets::INSIDE.key?(job["mindset"])
-      id = @db.add_session(kind: inside ? job["answer_as"] || "reply" : job["mindset"],
+      id = @db.add_session(kind: inside ? job["answer_as"] || "reply" : "task",
                            parent_id: task_id && @db.task_origin_session(task_id))["id"]
       @db.set_job_session(job["id"], id)
       id

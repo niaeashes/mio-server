@@ -5,7 +5,7 @@ module Mio
   # (Chats).
   #
   # The jobs it is given: the check of a document from outside; an outside
-  # task, when its job starts (ResearchWorker). For now every inside job's
+  # task, when its job starts (Worker). For now every inside job's
   # only candidate is Mindsets::ASSISTANT. A task's result goes to the chat
   # as an event (Chats#post_event), not as a job.
   #

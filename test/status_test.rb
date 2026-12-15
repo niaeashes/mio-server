@@ -25,9 +25,9 @@ class StatusTest < Minitest::Test
   end
 
   def task(question, status:, **values)
-    t = @db.add_task(scope: "external", kind: "research", proposed: { "question" => "#{question} (proposed)" }, origin: "chat",
+    t = @db.add_task(scope: "external", proposed: { "question" => "#{question} (proposed)" }, origin: "chat",
                      requested_by: "Emma")
-    content = status == "blocked" ? nil : JSON.generate({ "question" => question, "queries" => [], "urls" => [] })
+    content = status == "blocked" ? nil : JSON.generate({ "question" => question, "urls" => [] })
     raw.execute("UPDATE tasks SET status = ?, content = ?, blocked_reason = ?, document = ?, error = ?, finished_at = ? WHERE id = ?",
                 [status, content, values[:blocked_reason], values[:document], values[:error], values[:finished_at], t["id"]])
     t["id"]
@@ -52,10 +52,10 @@ class StatusTest < Minitest::Test
     assert_equal "# Jobs\n1 running, 1 queued, 1 failed in the last 24 hours", jobs
     refute_includes out, "secret detail"
 
-    assert_includes tasks, "In progress (1):\n- #1 external research queued \"Tomorrow's weather in Tokyo\""
-    assert_includes tasks, "Finished in the last 24 hours (newest first):\n- #3 external research blocked from going outside \"Sakura Elementary School event (proposed) (still a proposal; not sent outside)\""
+    assert_includes tasks, "In progress (1):\n- #1 external queued \"Tomorrow's weather in Tokyo\""
+    assert_includes tasks, "Finished in the last 24 hours (newest first):\n- #3 external blocked from going outside \"Sakura Elementary School event (proposed) (still a proposal; not sent outside)\""
     assert_includes tasks, "reason: it contains the private term \"sakura elementary school\""
-    assert_match(/- #2 external research done "Elementary school winter break" \(requested at .* by Emma\)$/, tasks)
+    assert_match(/- #2 external done "Elementary school winter break" \(requested at .* by Emma\)$/, tasks)
     refute_includes tasks, "document:"
     refute_includes tasks, "Last year's thing"
 

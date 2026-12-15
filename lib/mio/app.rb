@@ -28,7 +28,7 @@ module Mio
 
     TASKS = 100
     JOBS = 30
-    TASK_KEYS = %w[id scope kind status requested_by origin blocked_reason error document mindset created_at finished_at tell].freeze
+    TASK_KEYS = %w[id scope status requested_by origin blocked_reason error document mindset created_at finished_at].freeze
     JOB_KEYS = %w[id mindset answer_as status error created_at started_at finished_at session inferences input_tokens output_tokens
                   generation_ms].freeze
     LOGS = 200
@@ -195,7 +195,7 @@ module Mio
     # stays inside.
     def self.task_json(t, document_titles = {})
       content = Tasks.content(t)
-      t.slice(*TASK_KEYS).merge("question" => Tasks.question(t), "queries" => Array(content["queries"]),
+      t.slice(*TASK_KEYS).merge("question" => Tasks.question(t),
                                 "urls" => Array(content["urls"]), "cleansed" => !t["content"].nil?,
                                 "document_title" => document_titles[t["document"]])
     end

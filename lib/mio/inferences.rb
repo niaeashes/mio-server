@@ -1,4 +1,10 @@
 module Mio
+  # Raised into a worker's thread when it gives its job up for a more
+  # urgent one (Worker). It lands only while a model is being called
+  # (Meter#chat); anywhere else it waits until the next call, or until the
+  # job ends. Not a StandardError, so no rescue of the job's own catches it.
+  class Preempted < Exception; end
+
   # The record of every call to a model (the inferences table).
   #
   # The inference clients return each call's numbers in the response as
@@ -51,7 +57,7 @@ module Mio
       def chat(**kw)
         started = Time.now
         t0 = Inferences.monotonic_ms
-        res = @llm.chat(**kw)
+        res = Thread.handle_interrupt(Preempted => :immediate) { @llm.chat(**kw) }
         record(res, started, Inferences.monotonic_ms - t0)
         res
       end
