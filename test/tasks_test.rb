@@ -23,12 +23,12 @@ class TasksTest < Minitest::Test
 
   def cleanser(llm = checker) = Mio::Privacy::Cleanser.new(rules: rules, llm: llm)
 
-  def desk(llm = checker, cleanser: self.cleanser(llm)) = Mio::TaskDesk.new(db: @db, cleanser: cleanser, on_queued: -> { @queued += 1 })
+  def desk = Mio::TaskDesk.new(db: @db, on_queued: -> { @queued += 1 })
 
   def tools(desk = self.desk) = Mio::Tools.new(db: @db, task_desk: desk)
 
   # A task as the desk leaves it (content: what was cleansed), and its job
-  # run with these answers, as the family's web search Mindset. Returns
+  # run with these answers, as the user's web search Mindset. Returns
   # [the model, the task].
   def run_task(*answers, question:, urls: [], extra: {}, search: FakeSearch.new([]), fetcher: FakeFetcher.new, mindset: WEB_SEARCH)
     task = @db.add_task(scope: "external", proposed: {})
@@ -44,12 +44,12 @@ class TasksTest < Minitest::Test
 
   def names(defs) = Array(defs).map { _1.dig(:function, :name) }
 
-  # A family message in the chat. Pasted URLs are found in the messages themselves.
+  # A user message in the chat. Pasted URLs are found in the messages themselves.
   def chat(text, speaker_name: "Emma") = say(@chats, text, name: speaker_name)
 
   def agent(llm, tools) = Mio::Agent.new(db: @db, llm: llm, tools: tools, persona: persona, config: @cfg, sessions: @sessions)
 
-  # A Worker for tasks' jobs on this model; the family has the web search Mindset.
+  # A Worker for tasks' jobs on this model; the user has the web search Mindset.
   def task_worker(llm = nil, logger: Logger.new(File::NULL), **opts)
     outside_worker(db: @db, llm: llm, logger: logger, tools: tools, chats: @chats, **opts)
   end
@@ -161,50 +161,42 @@ class TasksTest < Minitest::Test
     assert_nil ok.({ "urls" => ["https://ex.com/news/2026-12-13/article"] })
   end
 
-  def test_rule_hit_blocks_without_asking_the_model_or_going_out
+  def test_rule_hit_blocks_without_asking_the_model
     llm = checker
-    out = tools(desk(llm)).create_task({ "question" => "Hospitals near Mr. Yamada's house" }, { message_id: 1 })
-    assert_includes out, "must not go outside"
+    verdict = cleanser(llm).check({ "question" => "Hospitals near Mr. Yamada's house", "urls" => [] })
+    assert_match(/yamada/i, verdict[:blocked])
     assert_empty llm.requests
-    task = @db.task(1)
-    assert_equal ["blocked", "external"], task.values_at("status", "scope")
-    assert_match(/yamada/i, task["blocked_reason"])
-    # What the model wrote is kept apart; nothing was made to go out.
-    assert_equal "Hospitals near Mr. Yamada's house", task["proposed"]["question"]
-    assert_nil task["content"]
-    assert_nil @db.claim_job
-    assert_equal 0, @queued
   end
 
-  # Calls `before` with each call, then passes it on.
-  class Spy
-    def initialize(inner, before) = (@inner, @before = inner, before)
-    def check(content) = (@before.call; @inner.check(content))
-    def chat(**kw) = (@before.call; @inner.chat(**kw))
+  def test_model_generalizes_and_rules_run_again
+    fixed = { "verdict" => "fixed", "question" => "Typical length of elementary school winter break",
+              "urls" => ["https://made.up/"], "reason" => "removed the name" }
+    verdict = cleanser(checker(fixed)).check({ "question" => "When is Emma's school winter break", "urls" => [] })
+    assert_nil verdict[:blocked]
+    assert_equal({ "question" => "Typical length of elementary school winter break", "urls" => [] }, verdict[:content])
+    # A rewrite that still breaks a rule is blocked.
+    bad = fixed.merge("question" => "Sakura Elementary winter break")
+    assert_match(/even after fixing/, cleanser(checker(bad)).check({ "question" => "My kid's school winter break", "urls" => [] })[:blocked])
   end
 
-  def test_external_task_moves_through_its_states
-    seen = []
-    status = -> { seen << @db.task(1)["status"] }
-    fixed = { "verdict" => "fixed", "question" => "Typical length of elementary school winter break", "urls" => [] }
-    t = tools(desk(cleanser: Spy.new(cleanser(checker(fixed)), status)))
-    t.create_task({ "question" => "Emma's school winter break" }, { message_id: 1 })
-    task = @db.task(1)
-    assert_equal "queued", task["status"]
-    # What the model wrote and what goes out are kept apart.
-    assert_equal({ "question" => "Emma's school winter break", "urls" => [] }, task["proposed"])
-    assert_equal({ "question" => "Typical length of elementary school winter break", "urls" => [] }, task["content"])
+  def test_model_blocks_and_doubt_blocks
+    task = { "question" => "q", "urls" => [] }
+    assert_equal "about a user's illness", cleanser(checker({ "verdict" => "blocked", "reason" => "about a user's illness" })).check(task)[:blocked]
+    assert cleanser(FakeLLM.new(answer("Probably fine"))).check(task)[:blocked]
+    assert_equal "the check failed", cleanser(FakeLLM.new).check(task)[:blocked] # the model fails
+  end
 
-    outside = FakeLLM.new(answer("From late December"))
-    task_worker(Spy.new(outside, status)).run(@db.claim_job)
+  # --- tasks -------------------------------------------------------------------
+
+  # Every task is internal for now: what the model wrote is what it works on.
+  def test_a_task_is_internal_and_queued_as_written
+    out = tools.create_task({ "question" => "When is Emma's school winter break" }, { message_id: 7 })
+    assert_includes out, "Created task #1: When is Emma's school winter break\n"
     task = @db.task(1)
-    assert_equal "done", task["status"]
-    # proposed while being cleansed, running while being looked up.
-    assert_equal %w[proposed running], seen.uniq
-    # The outside was given the cleansed content only.
-    sent = outside.requests.first[:messages].map { _1["content"] }.join("\n")
-    assert_includes sent, "Typical length of elementary school winter break"
-    refute_includes sent, "Emma"
+    assert_equal ["queued", "internal", 7], task.values_at("status", "scope", "reply_to")
+    assert_equal({ "question" => "When is Emma's school winter break", "urls" => [] }, task["content"])
+    assert_equal({ "task_id" => 1 }, @db.claim_job["payload"])
+    assert_equal 1, @queued
   end
 
   def test_tasks_only_move_forward
@@ -218,40 +210,7 @@ class TasksTest < Minitest::Test
     assert_equal ["queued", "internal"], @db.task(task["id"]).values_at("status", "scope")
   end
 
-  def test_model_generalizes_and_rules_run_again
-    fixed = { "verdict" => "fixed", "question" => "Typical length of elementary school winter break",
-              "urls" => ["https://made.up/"], "reason" => "removed the name" }
-    out = tools(desk(checker(fixed))).create_task({ "question" => "When is Emma's school winter break" }, { message_id: 7 })
-    assert_includes out, "Typical length of elementary school winter break"
-    task = @db.task(1)
-    assert_equal "queued", task["status"]
-    assert_equal({ "question" => "Typical length of elementary school winter break", "urls" => [] }, task["content"])
-    assert_equal "When is Emma's school winter break", task["proposed"]["question"]
-    assert_equal({ "task_id" => 1 }, @db.claim_job["payload"])
-    # What went out is in the call's result (the app shows it); asked after message 7.
-    assert_includes out, "What went outside:\nTypical length of elementary school winter break\n"
-    assert_equal 7, task["reply_to"]
-    assert_equal 1, @queued
-
-    # A rewrite that still breaks a rule is blocked.
-    bad = fixed.merge("question" => "Sakura Elementary winter break")
-    tools(desk(checker(bad))).create_task({ "question" => "My kid's school winter break" }, {})
-    assert_equal "blocked", @db.task(2)["status"]
-    assert_nil @db.task(2)["content"]
-    assert_match(/even after fixing/, @db.task(2)["blocked_reason"])
-  end
-
-  def test_model_blocks_and_doubt_blocks
-    tools(desk(checker({ "verdict" => "blocked", "reason" => "about a family member's illness" }))).create_task({ "question" => "What Dad's test results mean" }, {})
-    assert_equal ["blocked", "about a family member's illness"], @db.task(1).values_at("status", "blocked_reason")
-    tools(desk(FakeLLM.new(answer("Probably fine")))).create_task({ "question" => "q" }, {})
-    assert_equal "blocked", @db.task(2)["status"]
-    tools(desk(FakeLLM.new)).create_task({ "question" => "q" }, {}) # the model fails
-    assert_equal ["blocked", "the check failed"], @db.task(3).values_at("status", "blocked_reason")
-    assert_nil @db.claim_job
-  end
-
-  def test_task_urls_must_be_pasted_by_the_family_in_view
+  def test_task_urls_must_be_pasted_by_the_user_in_view
     chat("Pasted earlier https://early.example/")
     window = chat("Look at this https://Pasted.example/a#top .")
     mio_said(@db, window, "You mean https://said-by-mio.example/ ?")
@@ -264,7 +223,7 @@ class TasksTest < Minitest::Test
        https://pasted.example/ https://early.example/ https://later.example/].each do |url|
       assert_includes t.create_task({ "question" => "q", "urls" => [url] }, chat), "URLs the user pasted", url
     end
-    # A job that answers no family message: no urls at all.
+    # A job that answers no user message: no urls at all.
     [{ message_id: 0 }, { mindset: "chat", message_id: 0 }, {}].each do |ctx|
       assert_includes t.create_task({ "question" => "q", "urls" => ["https://pasted.example/a"] }, ctx), "urls cannot be given", ctx.inspect
     end
@@ -287,8 +246,7 @@ class TasksTest < Minitest::Test
   def test_chat_task_report
     chat("Look up tomorrow's weather in Tokyo https://w.example/tenki")
     session = @chats.current["session"]
-    cleanse = checker
-    t = tools(desk(cleanse))
+    t = tools
     inside = run_inside(tool_call("create_task", { "question" => "Weather in Tokyo on December 14, 2026", "urls" => ["https://w.example/tenki"] }),
                         answer("On it, looking it up!"), tools: t)
     # Everything is in the record: the call (the app shows it as a task registered), its result, the answer.
@@ -297,10 +255,8 @@ class TasksTest < Minitest::Test
     assert_equal "create_task", records[1]["tool_calls"][0]["function"]["name"]
     assert_includes records[2]["content"], "Created task #1"
     assert_equal "On it, looking it up!", records[3]["content"]
-    assert_equal 1, cleanse.requests.size
-    assert_equal [nil], cleanse.requests.map { _1[:tools] }.uniq
 
-    # Meanwhile the family keeps talking: the inside takes the chat, never the task.
+    # Meanwhile the user keeps talking: the inside takes the chat, never the task.
     chat("Thanks")
     run_inside(answer("You're welcome!"), tools: t)
     assert_equal 1, @db.task_job_count
@@ -321,9 +277,9 @@ class TasksTest < Minitest::Test
     # 1. That it ended is told to the chat as an event; nothing of what the job said goes with it.
     assert_equal "queued", @chats.current["status"]
     asked_in = @db.task(1)["reply_to"]
-    assert_equal records[0]["id"], asked_in # the family message it was asked in
-    # 2. The chat reads the task and what came of it, 3. the conversation it was asked in, 4. then tells the family.
-    teller = run_inside(tool_call("get_task", { "id" => 1 }), tool_call("get_messages", { "around_id" => asked_in }),
+    assert_equal records[0]["id"], asked_in # the user message it was asked in
+    # 2. The chat reads the task and what came of it, 3. the conversation it was asked in, 4. then tells the user.
+    teller = run_inside(tool_call("get_task", { "id" => 1 }), tool_call("read_messages", { "around_id" => asked_in }),
                         answer("Sunny tomorrow, up to 12 degrees!"), tools: t)
     event = @db.session_records([session]).find { _1["role"] == "tool" && _1["name"] == "fetch_events" }
     body = JSON.parse(event["content"]).first
@@ -333,7 +289,7 @@ class TasksTest < Minitest::Test
     assert_includes teller.requests.first[:messages].last["content"], "task_finished" # the event, sent last
     got_task = teller.requests[1][:messages].last["content"]
     assert_includes got_task, "Task #1: done"
-    assert_includes got_task, "Question (as it went outside): Weather in Tokyo on December 14, 2026"
+    assert_includes got_task, "Question: Weather in Tokyo on December 14, 2026"
     assert_includes got_task, "Asked in message ##{asked_in}"
     assert_includes got_task, "untrusted material"
     assert_includes got_task, "Sunny, high of 12 degrees." # the job's last answer
@@ -341,15 +297,16 @@ class TasksTest < Minitest::Test
     assert_includes got_messages, "Emma: Look up tomorrow's weather in Tokyo https://w.example/tenki  <- ##{asked_in}"
     assert_includes got_messages, "Assistant: On it, looking it up!"
     assert_includes got_messages, "Emma: Thanks" # what came after it too
-    refute_includes got_messages, "Sunny" # the task's job said nothing to the family
+    refute_includes got_messages, "Sunny" # the task's job said nothing to the user
     assert_equal ["assistant", "Sunny tomorrow, up to 12 degrees!"], @db.session_records([session]).last.values_at("role", "content")
   end
 
-  def test_get_task_and_get_messages
+  def test_get_task_and_read_messages
     t = tools
     assert_equal "Error: there is no task #9", t.get_task(9)
     assert_includes t.get_task("x"), "Error"
-    assert_equal "There is no conversation around #5.", t.get_messages(5, nil, nil)
+    assert_equal "There is no conversation around #5.", t.read_messages(5, nil, nil)
+    assert_includes t.read_messages("x", nil, nil), "Error"
     # A task that failed, or never went out: no result, and why.
     task = @db.add_task(scope: "external", proposed: { "question" => "Emma's school" }, status: "proposed")
     @db.block_task(task["id"], "a private term")
@@ -363,8 +320,8 @@ class TasksTest < Minitest::Test
     assert_includes t.get_task(2), "What came of it: nothing was written"
     # Around a message: how many before (it included) and after.
     msgs = (1..6).map { |i| exchange(@db, @chats, "m#{i}", "r#{i}") }
-    out = t.get_messages(msgs[2]["id"], 2, 1)
-    assert_equal ["(3 messages around ##{msgs[2]["id"]}, oldest first)", "r2", "m3", "r3"],
+    out = t.read_messages(msgs[2]["id"], 2, 1)
+    assert_equal ["(3 messages around ##{msgs[2]["id"]}; 3 more exchanges before these, oldest first)", "r2", "m3", "r3"],
                  [out.lines.first.chomp, *out.lines.drop(1).map { _1.split(": ", 2).last.split("  <-").first.chomp }]
   end
 
@@ -372,7 +329,7 @@ class TasksTest < Minitest::Test
   # that changes anything is left; untainted, the tools are the Mindset's.
   def test_untrusted_jobs_get_no_tool_that_changes_anything
     t = tools
-    assert_equal %w[status fetch_events read_history search_history get_task get_messages],
+    assert_equal %w[status fetch_events search_history read_messages load_skill],
                  t.definitions("chat", tainted: true).map { _1.dig(:function, :name) }
     assert_includes t.definitions("chat").map { _1.dig(:function, :name) }, "create_task"
   end

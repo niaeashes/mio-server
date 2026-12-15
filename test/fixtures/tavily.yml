@@ -1,4 +1,4 @@
-# An HTTP toolset as a family would add it: web search by Tavily.
+# An HTTP toolset as a user would add it: web search by Tavily.
 name: tavily
 description: Web search by Tavily
 origin: https://api.tavily.com

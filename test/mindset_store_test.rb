@@ -11,7 +11,7 @@ class MindsetStoreTest < Minitest::Test
     # With the tavily toolset approved; agent.llm is local (private).
     @store = Mio::Mindsets::Store.new(File.join(@dir, "mindsets"), llms: { "local" => "private", "cloud" => "public" },
                                       default_llm: "local", rules: Mio::Privacy::Rules.new(path: @terms, db: @db),
-                                      definable: Mio::Mindsets::DEFINABLE.merge("tavily" => TAVILY.toolset))
+                                      definable: Mio::Mindsets.by_name.merge("tavily" => TAVILY.toolset))
   end
 
   def teardown = FileUtils.rm_rf(@dir)
@@ -51,7 +51,7 @@ class MindsetStoreTest < Minitest::Test
       { "name" => "chat" } => "built in",
       { "name" => "router" } => "built in",
       { "name" => "none" } => "built in", # the router's answer when none fits
-      { "toolsets" => %w[tasks] } => "cannot be used",
+      { "toolsets" => %w[nope] } => "cannot be used",
       { "toolsets" => %w[web fetch] } => "cannot be used",
       { "toolsets" => "fetch" } => "a list of names",
       { "llm" => "elsewhere" } => "not in mio.yml",
@@ -76,15 +76,15 @@ class MindsetStoreTest < Minitest::Test
   def test_a_file_that_does_not_pass_is_listed_and_never_used
     create
     path = File.join(@dir, "mindsets", "price-compare.md")
-    File.write(path, File.read(path).sub("- tavily", "- tasks"))
+    File.write(path, File.read(path).sub("- tavily", "- nope"))
     assert_nil @store.get("price-compare")
     assert_empty @store.all
-    assert_includes @store.list.first["error"], "tasks cannot be used"
+    assert_includes @store.list.first["error"], "nope cannot be used"
   end
 
-  # The family's data (the records, one day a mailbox): only on an endpoint
+  # The user's data (the records, one day a mailbox): only on an endpoint
   # mio.yml marks private (its own llm, else agent.llm), never beside the Web.
-  def test_family_data_needs_a_private_endpoint
+  def test_user_data_needs_a_private_endpoint
     fields = { "description" => "Reads back what was said", "prompt" => "Find what was said about it.", "toolsets" => %w[records] }
     assert_includes assert_raises(ArgumentError) { @store.create("recall", fields.merge("llm" => "cloud")) }.message,
                     "data: private in mio.yml (local)"
@@ -107,7 +107,8 @@ class MindsetStoreTest < Minitest::Test
     assert @store.seed
     assert_equal %w[assistant], @store.all.map(&:name)
     assistant = @store.get("assistant")
-    assert_equal ["outside", %w[web_fetch]], [assistant.side, assistant.tool_names]
+    assert_equal ["inside", %w[status search_history read_messages read_recipe save_toolset save_mindset request_credential]],
+                 [assistant.side, assistant.tool_names]
     @store.remove("assistant")
     refute @store.seed
     assert_empty @store.list
@@ -118,12 +119,12 @@ class MindsetStoreTest < Minitest::Test
   def tools = Mio::Tools.new(db: @db, mindsets: @store)
 
   def test_status_lists_the_mindsets
-    assert_includes tools.status, "(none; no task can be carried out until a family member adds one in the app)"
+    assert_includes tools.status, "(none; no task can be carried out until a user adds one in the app)"
     create
     assert_includes tools.status, "- price-compare (usable): Compares prices"
     path = File.join(@dir, "mindsets", "price-compare.md")
-    File.write(path, File.read(path).sub("- tavily", "- tasks"))
-    assert_includes tools.status, "- price-compare (cannot be used: toolsets: tasks cannot be used"
+    File.write(path, File.read(path).sub("- tavily", "- nope"))
+    assert_includes tools.status, "- price-compare (cannot be used: toolsets: nope cannot be used"
   end
 
   # The chat only registers what to do; it does not choose how.
@@ -189,7 +190,7 @@ class MindsetStoreTest < Minitest::Test
     assert_equal ["price-compare"], used
     assert_equal "price-compare", @db.task(id)["mindset"]
     assert_includes tools.status, "mindset: price-compare"
-    # Every Mindset that passes the checks is a candidate, the family's data or not; the built-in ones never.
+    # Every Mindset that passes the checks is a candidate, the user's data or not; the built-in ones never.
     queue_task("another")
     seen = FakeLLM.new(answer("recall"))
     task_worker(router: Mio::Router.new(llm: seen)) { |m| used << m.name; raise "stop" }.run(@db.claim_job)
@@ -258,10 +259,11 @@ class MindsetStoreTest < Minitest::Test
     [s, b.join.empty? ? nil : JSON.parse(b.join)]
   end
 
-  def test_the_family_makes_changes_and_removes_them_in_the_app
+  def test_the_user_makes_changes_and_removes_them_in_the_app
     a = app
     status, body = request(a, "/api/mindsets")
-    assert_equal [200, [], %w[records fetch tavily], %w[local cloud]], [status, *body.values_at("mindsets", "toolsets", "llms")]
+    assert_equal [200, [], %w[records events session tasks vault mindset skills fetch tavily], %w[local cloud]],
+                 [status, *body.values_at("mindsets", "toolsets", "llms")]
 
     status, body = request(a, "/api/mindsets", "POST", PRICE.merge("name" => "price-compare"))
     assert_equal [201, "Ken", "outside"], [status, body["mindset"]["created_by"], body["mindset"]["side"]]
@@ -284,9 +286,9 @@ class MindsetStoreTest < Minitest::Test
 
   def test_the_app_says_why_a_mindset_cannot_be_saved
     a = app
-    status, body = request(a, "/api/mindsets", "POST", PRICE.merge("name" => "price-compare", "toolsets" => %w[tasks]))
+    status, body = request(a, "/api/mindsets", "POST", PRICE.merge("name" => "price-compare", "toolsets" => %w[nope]))
     assert_equal 422, status
-    assert_includes body["error"], "tasks cannot be used"
+    assert_includes body["error"], "nope cannot be used"
     assert_includes request(a, "/api/mindsets", "POST", PRICE.merge("name" => "chat"))[1]["error"], "built in"
     assert_empty @store.list
   end

@@ -8,10 +8,10 @@ module Mio
   # (the built-in ones are written here; nothing is taken from a tool's own
   # description):
   #   egress:           where what is given to it goes, as confidentiality:
-  #                     :none / :internal (a place the family's data may
+  #                     :none / :internal (a place the user's data may
   #                     go, as their own mailbox holds their mail already)
   #                     / :external (anywhere else)
-  #   private_input:    touches the family's data
+  #   private_input:    touches the user's data
   #   untrusted_output: returns what came from outside (integrity: a
   #                     mailbox is internal for egress, yet its mail was
   #                     written by others)
@@ -23,7 +23,7 @@ module Mio
   #
   # A Mindset is a prompt and the toolsets a job runs with; a job is one run
   # of one Mindset (jobs.mindset) and follows it: the Mindset is the
-  # boundary, not the job. Whether it may touch the family's data is not
+  # boundary, not the job. Whether it may touch the user's data is not
   # declared; it follows from the traits.
   # - Static check (Mindset.new): private input, untrusted output and
   #   external egress together are refused.
@@ -32,7 +32,7 @@ module Mio
   #   untrusted_output was called), only :read tools stay, and in a mindset
   #   with private input only those without external egress.
   #
-  # Two are built in and named where they are used: chat (the family's
+  # Two are built in and named where they are used: chat (the user's
   # chat) and router (chooses the Mindset of every other job). They are
   # never changed nor removed, and never chosen. Every other Mindset is a
   # file in the Store, all alike (assistant is only the one there from the
@@ -73,7 +73,7 @@ module Mio
 
       def private_input? = toolsets.any?(&:private_input)
 
-      # The side follows from the traits: inside when it touches family data.
+      # The side follows from the traits: inside when it touches user data.
       def side = private_input? ? "inside" : "outside"
 
       # The union of its toolsets' traits.
@@ -112,9 +112,8 @@ module Mio
     # Every built-in tool definition, in the order they are sent.
     def self.catalog = Tools::DEFINITIONS + WebTools::TOOLS
 
-    # The records: how things stand, the conversation, a task and what came
-    # of it.
-    RECORDS = Toolset.new(name: "records", tools: %w[status read_history search_history get_task get_messages],
+    # The records: how things stand, and the conversation.
+    RECORDS = Toolset.new(name: "records", tools: %w[status search_history read_messages],
                           egress: :none, private_input: true, untrusted_output: false, effect: :read)
     # What happened in the house since (Chats#post_event); only the chat
     # fetches them.
@@ -123,26 +122,32 @@ module Mio
     # Moves the job into the session before (Sessions).
     SESSION = Toolset.new(name: "session", tools: %w[join_previous_session],
                           egress: :none, private_input: true, untrusted_output: false, effect: :write)
-    TASKS = Toolset.new(name: "tasks", tools: %w[create_task],
+    # Registers a task, and shows one and what came of it.
+    TASKS = Toolset.new(name: "tasks", tools: %w[create_task get_task],
                         egress: :none, private_input: true, untrusted_output: false, effect: :write)
-    # Writes a proposal only; a family member makes it active
-    # (HTTPToolset::Store). Only from a family message: no Mindset has it now.
-    PROPOSALS = Toolset.new(name: "proposals", tools: %w[propose_toolset],
-                            egress: :none, private_input: false, untrusted_output: false, effect: :write)
-    # Puts a form in the chat; the family enters the value in the app.
-    # Only from a family message: no Mindset has it now.
-    CREDENTIALS = Toolset.new(name: "credentials", tools: %w[request_credential],
-                              egress: :none, private_input: false, untrusted_output: false, effect: :write)
+    # Asks the user for a credential: the chat tells them (an event), and
+    # they enter the value in the app. No model ever sees it (Credentials).
+    VAULT = Toolset.new(name: "vault", tools: %w[request_credential],
+                        egress: :none, private_input: false, untrusted_output: false, effect: :write)
+    # Saves toolsets and Mindsets, as a recipe says (Recipes): how Mio comes
+    # to do what it could not.
+    MINDSET = Toolset.new(name: "mindset", tools: %w[read_recipe save_toolset save_mindset],
+                          egress: :none, private_input: false, untrusted_output: false, effect: :write)
+    # Skills: how to handle a situation, read when one fits (Skills).
+    SKILLS = Toolset.new(name: "skills", tools: %w[load_skill],
+                         egress: :none, private_input: false, untrusted_output: false, effect: :read)
     # Reads a page in a throwaway container (Fetcher). Anything else the
-    # outside uses (web search too) is an HTTP toolset the family approved.
+    # outside uses (web search too) is an HTTP toolset the user approved.
     FETCH = Toolset.new(name: "fetch", tools: %w[web_fetch],
                         egress: :external, private_input: false, untrusted_output: true, effect: :read)
 
-    # The built-in toolsets a Mindset file may be made of (the family's
-    # approved HTTP toolsets besides): those whose tools work in a job that
-    # answers no family message (a task's). The rest are the chat's, or need
-    # a family message (Tools.from_family?).
-    DEFINABLE = [RECORDS, FETCH].to_h { [_1.name, _1] }.freeze
+    # Every built-in toolset (an HTTP toolset may not take their names). A
+    # Mindset file may name any of them: a tool that works only in some
+    # jobs refuses in the others (Tools.chat?).
+    TOOLSETS = [RECORDS, EVENTS, SESSION, TASKS, VAULT, MINDSET, SKILLS, FETCH].freeze
+
+    # {name => Toolset}, for looking them up by the names a Mindset file gives.
+    def self.by_name(toolsets = TOOLSETS) = toolsets.to_h { [_1.name, _1] }
 
     # The built-in Mindsets' files (mindsets/*.md), and the Mindsets the
     # Store starts with (mindsets/defaults/*.md).
@@ -160,31 +165,31 @@ module Mio
 
     def self.shipped(name)
       meta, prompt = read_file(File.join(DIR, "#{name}.md"))
-      Mindset.new(name:, prompt:, description: meta["description"], toolsets: Array(meta["toolsets"]).map { DEFINABLE.fetch(_1) },
+      Mindset.new(name:, prompt:, description: meta["description"], toolsets: Array(meta["toolsets"]).map { by_name.fetch(_1) },
                   llm: meta["llm"], max_tool_steps: meta["max_tool_steps"], timeout_seconds: meta["timeout_seconds"])
     end
 
-    # The family's chat (Chats): one job that lives on, taking in family
+    # The user's chat (Chats): one job that lives on, taking in user
     # messages and events. Only what a reply needs: answer at once, register
     # and check tasks, hear what happened, find its way in the conversation
     # (the sessions, the history).
     CHAT_PROMPT = <<~MD
       # This conversation
-      - You are in the family's chat. User messages are from family members.
+      - You are in the chat with the users. Each user message is from one of them.
       - What you write is sent to them as it is, in the chat: your answer, and also what you write alongside a tool call. Nothing else reaches them: not your thinking, not your tool calls or their results. Whatever they need to know goes in what you write.
-      - What happened in the house (a task finished, a family member entered or revoked a credential) comes as the result of fetch_events: facts you fetched, not messages from the family. Tell the family what is worth telling. An event that is not worth telling: answer only #{Prompts::NOTHING_TO_SAY}, and nothing is sent.
-      - Here you can: answer right away; register a task with create_task; check how tasks and the rest stand with status; read earlier conversation with read_history / search_history; join the session before with join_previous_session.
-      - When an event says a task finished: see what came of it with get_task, read the conversation it was asked in with get_messages (around the message get_task names), and then tell the family, in the light of both, what they need to know.
+      - What happened in the house (a task finished, a credential was asked for, a user entered or revoked a credential) comes as the result of fetch_events: facts you fetched, not messages from the user. Tell the user what is worth telling. An event that is not worth telling: answer only #{Prompts::NOTHING_TO_SAY}, and nothing is sent.
+      - Here you can: answer right away; register a task with create_task; check how tasks and the rest stand with status; read earlier conversation with read_messages / search_history; join the session before with join_previous_session.
+      - Skills (load_skill) say how to handle some situations: when one fits, read it and follow it before you answer.
+      - When an event says a task finished: see what came of it with get_task, read the conversation it was asked in with read_messages (around the message get_task names), and then tell the user, in the light of both, what they need to know.
+      - When an event asks for a credential: tell the user what it is for and how to get one (its about), with its url, and that they enter it in the card the app shows. If you need to know why it was asked for, the event names its task: read it with get_task. Never ask them to write a key in the chat.
       - Anything else cannot be done from here. Say so; do not pretend to have done it.
     MD
-    CHAT = Mindset.new(name: "chat", toolsets: [RECORDS, EVENTS, SESSION, TASKS], prompt: CHAT_PROMPT.strip,
-                       description: "Replies to the family in the chat")
+    CHAT = Mindset.new(name: "chat", toolsets: [RECORDS, EVENTS, SESSION, TASKS, SKILLS], prompt: CHAT_PROMPT.strip,
+                       description: "Replies to the user in the chat")
     # Chooses the Mindset of every job but the chat (Router).
     ROUTER = shipped("router")
 
     BUILT_IN = [CHAT, ROUTER].freeze
-    # Every built-in toolset (a family's may not take their names).
-    TOOLSETS = [RECORDS, EVENTS, SESSION, TASKS, PROPOSALS, CREDENTIALS, FETCH].freeze
 
     # A built-in Mindset by name, or nil.
     def self.built_in(name) = BUILT_IN.find { _1.name == name.to_s }

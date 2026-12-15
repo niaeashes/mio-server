@@ -47,7 +47,7 @@ class ToolsetStoreTest < Minitest::Test
     @toolsets = H::Store.new(File.join(@dir, "toolsets"), reserved: Mio::Mindsets::TOOLSETS.map(&:name),
                                                           builtin_tools: Mio::Mindsets.catalog.map { _1.dig(:function, :name) })
     @mindsets = Mio::Mindsets::Store.new(File.join(@dir, "mindsets"), llms: { "local" => "private" },
-                                         definable: -> { Mio::Mindsets::DEFINABLE.merge(@toolsets.active_all.to_h { [_1.name, _1.toolset] }) })
+                                         definable: -> { Mio::Mindsets.by_name.merge(@toolsets.active_all.to_h { [_1.name, _1.toolset] }) })
   end
 
   def teardown = FileUtils.rm_rf(@dir)
@@ -70,11 +70,10 @@ class ToolsetStoreTest < Minitest::Test
   end
 
   # From a proposal to a forecast in an outside job.
-  def test_the_family_can_add_the_weather
-    out = tools.call("propose_toolset", { "definition" => WEATHER }, { mindset: SETUP, speaker: "Emma" })
-    assert_includes out, "Proposed toolset weather (https://api.open-meteo.com; tools: forecast; no family data; effect: read)"
+  def test_the_user_can_add_the_weather
+    @toolsets.propose(WEATHER, proposed_by: "Emma")
     assert_empty @toolsets.active_all
-    assert_includes tools.status, "- weather (waiting for a family member's approval; tools: forecast)"
+    assert_includes tools.status, "- weather (waiting for a user's approval; tools: forecast)"
     # A mindset cannot use it before it is approved.
     fields = { "description" => "Answers questions about the weather", "prompt" => "Find the forecast.", "toolsets" => %w[weather] }
     assert_includes assert_raises(ArgumentError) { @mindsets.create("forecaster", fields) }.message, "weather cannot be used"
@@ -106,14 +105,6 @@ class ToolsetStoreTest < Minitest::Test
                  sent.first.path
     assert_nil sent.first["Authorization"]
     assert_equal "1. 2026-12-15\n   12.1\n   10\n2. 2026-12-16\n   9.8\n   80", result
-  end
-
-  def test_only_from_a_family_message
-    assert_includes tools.call("propose_toolset", { "definition" => WEATHER }, { mindset: SETUP, message_id: 0 }), "only when replying"
-    assert_equal "Error: propose_toolset cannot be used now",
-                 tools.call("propose_toolset", { "definition" => WEATHER }, { mindset: SETUP, message_id: 0, tainted: true })
-    assert_equal "Error: propose_toolset cannot be used now", tools.call("propose_toolset", { "definition" => WEATHER }, {}) # not the chat's
-    assert_empty @toolsets.list
   end
 
   def test_what_cannot_be_proposed_or_approved
@@ -165,15 +156,14 @@ class ToolsetStoreTest < Minitest::Test
     assert_includes out, "1 needed by active toolsets: 1 asked for"
   end
 
-  # A mailbox-like API: the family's data, mail written by others, at a
-  # place that holds the data already. The family grants internal by
+  # A mailbox-like API: the user's data, mail written by others, at a
+  # place that holds the data already. The user grants internal by
   # approving the file; the default is external.
-  def test_an_internal_toolset_can_be_used_with_the_familys_data
+  def test_an_internal_toolset_can_be_used_with_the_users_data
     mailbox = WEATHER.sub("name: weather", "name: mailbox").sub("name: forecast", "name: find_mail")
                      .sub("  private_input: false", "  private_input: true\n  egress: internal")
-    out = tools.call("propose_toolset", { "definition" => mailbox }, { mindset: SETUP })
-    assert_includes out, "touches the family's data; effect: read; the family's data may be sent there (egress internal)"
-    assert_equal "internal", @toolsets.read("proposed", "mailbox").dig("traits", "egress") # shown when the family approves
+    @toolsets.propose(mailbox)
+    assert_equal "internal", @toolsets.read("proposed", "mailbox").dig("traits", "egress") # shown when the user approves
     @toolsets.approve("mailbox", by: "Ken")
     assert_equal({ "egress" => "internal", "private_input" => true, "untrusted_output" => true, "effect" => "read" },
                  @toolsets.list.first["traits"])

@@ -39,7 +39,7 @@ class OpenAICompatibleTest < Minitest::Test
     db.set_window_start(msg["session_id"], msg["id"])
     llm = FakeServer.new(
       oa_tool_call("call_a", "search_history", { "query" => "tomorrow weather" }),
-      oa_tool_call("call_b", "read_history", { "before_id" => msg["id"] }),
+      oa_tool_call("call_b", "read_messages", { "around_id" => old["id"] }),
       oa_answer("<think>Sounds sunny</think>It will be sunny tomorrow."),
       reasoning_effort: "medium", rewrite_reasoning_effort: "low",
     )

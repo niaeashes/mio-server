@@ -5,7 +5,7 @@ require "net/http"
 require_relative "credentials"
 
 module Mio
-  # An HTTP API made into a toolset by a definition (a file in the family's
+  # An HTTP API made into a toolset by a definition (a file in the user's
   # toolsets, HTTPToolset::Store):
   # like an MCP server, a list of tools and a way to call one by name, but
   # every request is fixed by the file. The model gives only the arguments
@@ -19,9 +19,9 @@ module Mio
   #
   # Traits: its output is always untrusted (nothing shows who wrote what an
   # API returns). egress is external unless the file says internal: that
-  # the origin is a place the family's data may go (their own mailbox,
-  # say), a loosening the family grants by approving the file. Whether it
-  # touches the family's data and what it changes are the file's too.
+  # the origin is a place the user's data may go (their own mailbox,
+  # say), a loosening the user grants by approving the file. Whether it
+  # touches the user's data and what it changes are the file's too.
   class HTTPToolset
     class Error < StandardError; end
 
@@ -48,25 +48,49 @@ module Mio
     def initialize(data, source: nil)
       where = source ? "#{source}: " : ""
       raise Error, "#{where}must be a mapping" unless data.is_a?(Hash)
-      @name = data["name"].to_s
-      raise Error, "#{where}name: lowercase letters, digits and -" unless NAME.match?(@name)
+      @name = self.class.name_of(data, where)
       @description = data["description"].to_s
       @origin = data["origin"].to_s
       raise Error, "#{where}origin: https://host[:port] only" unless Credentials.origin(@origin) == @origin
-      @slot = data["credential"] && credential_slot(data["credential"], where)
-      traits = data["traits"]
-      raise Error, "#{where}traits: give private_input and effect" unless traits.is_a?(Hash)
-      @private_input = traits["private_input"]
-      raise Error, "#{where}traits.private_input: true or false" unless [true, false].include?(@private_input)
-      @effect = traits["effect"].to_s
-      raise Error, "#{where}traits.effect: one of #{EFFECTS.join(", ")}" unless EFFECTS.include?(@effect)
-      @egress = (traits["egress"] || "external").to_s
-      raise Error, "#{where}traits.egress: one of #{EGRESS.join(", ")}" unless EGRESS.include?(@egress)
+      @slot = self.class.slot_of(data, name: @name, origin: @origin, where: where)
+      @private_input, @effect, @egress = self.class.traits_of(data, where)
       list = data["tools"]
       raise Error, "#{where}tools: a list" unless list.is_a?(Array) && !list.empty?
       @tools = list.map { tool(_1, where) }.to_h { [_1.name, _1] }
       raise Error, "#{where}tools: names must differ" unless @tools.size == list.size
     end
+
+    # What an HTTP and an MCP toolset's file share.
+    def self.name_of(data, where)
+      name = data["name"].to_s
+      raise Error, "#{where}name: lowercase letters, digits and -" unless NAME.match?(name)
+      name
+    end
+
+    # [private_input, effect, egress]
+    def self.traits_of(data, where)
+      traits = data["traits"]
+      raise Error, "#{where}traits: give private_input and effect" unless traits.is_a?(Hash)
+      private_input = traits["private_input"]
+      raise Error, "#{where}traits.private_input: true or false" unless [true, false].include?(private_input)
+      effect = traits["effect"].to_s
+      raise Error, "#{where}traits.effect: one of #{EFFECTS.join(", ")}" unless EFFECTS.include?(effect)
+      egress = (traits["egress"] || "external").to_s
+      raise Error, "#{where}traits.egress: one of #{EGRESS.join(", ")}" unless EGRESS.include?(egress)
+      [private_input, effect, egress]
+    end
+
+    # Its credential's slot (named after the toolset), or nil.
+    def self.slot_of(data, name:, origin:, where:)
+      c = data["credential"] or return nil
+      raise Error, "#{where}credential: a mapping" unless c.is_a?(Hash)
+      Credentials::Slot.new(name: name, toolset: name, purpose: c["purpose"].to_s, origin: origin,
+                            header: c.fetch("header", "Authorization").to_s, scheme: c.key?("scheme") ? c["scheme"] : "Bearer")
+    rescue ArgumentError => e
+      raise Error, "#{where}credential: #{e.message}"
+    end
+
+    def client(credentials: nil) = Client.new(self, credentials: credentials)
 
     # What the model sees, as the other tool lists are written.
     def definitions
@@ -113,7 +137,7 @@ module Mio
 
       def send_request(t, url, json)
         s = @d.slot or return Credentials::HTTP.plain(t.method, url, json: json, timeout: @timeout)
-        raise Error, "the #{s.name} credential is not set (ask for it in the chat)" unless @credentials&.usable?(s.name)
+        raise Error, "the #{s.name} credential is not set (ask the user for it with request_credential)" unless @credentials&.usable?(s.name)
         Credentials::HTTP.new(@credentials, toolset: @d.name)
                          .request(t.method, url, json: json, credential: s.name, tool: t.name, timeout: @timeout)
       end
@@ -173,14 +197,6 @@ module Mio
     end
 
     private
-
-    def credential_slot(c, where)
-      raise Error, "#{where}credential: a mapping" unless c.is_a?(Hash)
-      Credentials::Slot.new(name: @name, toolset: @name, purpose: c["purpose"].to_s, origin: @origin,
-                            header: c.fetch("header", "Authorization").to_s, scheme: c.key?("scheme") ? c["scheme"] : "Bearer")
-    rescue ArgumentError => e
-      raise Error, "#{where}credential: #{e.message}"
-    end
 
     def tool(t, where)
       raise Error, "#{where}tools: each a mapping" unless t.is_a?(Hash)

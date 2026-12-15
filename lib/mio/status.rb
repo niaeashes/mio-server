@@ -15,9 +15,11 @@ module Mio
     QUESTION_CHARS = 80
 
     # mindsets: a Mindsets::Store. credentials: a Credentials::Store.
-    # toolsets: an HTTPToolset::Store.
-    def initialize(db:, documents: nil, mindsets: nil, credentials: nil, toolsets: nil, clock: -> { Time.now })
+    # toolsets: an HTTPToolset::Store. recipes: the recipes' directory
+    # (Recipes).
+    def initialize(db:, documents: nil, mindsets: nil, credentials: nil, toolsets: nil, recipes: nil, clock: -> { Time.now })
       @db = db
+      @recipes = recipes
       @toolsets = toolsets
       @mindsets = mindsets
       @credentials = credentials
@@ -26,7 +28,7 @@ module Mio
     end
 
     def text
-      out = [jobs, tasks, documents, mindsets, toolsets, credentials].compact.join("\n\n")
+      out = [jobs, tasks, documents, mindsets, recipes, toolsets, credentials].compact.join("\n\n")
       out.length > MAX_CHARS ? "#{out[0, MAX_CHARS - CUT.length]}#{CUT}" : out
     end
 
@@ -81,26 +83,35 @@ module Mio
       "# Documents\n#{@documents.count("checked")} checked"
     end
 
-    # The Store's (the built-in ones are not listed); nothing when there is no store.
+    # The Store's (the built-in ones are not listed); nothing when there is
+    # no store. Their descriptions in full: they say what tasks can do.
     def mindsets
       return nil unless @mindsets
       list = @mindsets.list
-      return "# Mindsets\n(none; no task can be carried out until a family member adds one in the app)" if list.empty?
+      return "# Mindsets\n(none; no task can be carried out until a user adds one in the app)" if list.empty?
       lines = list.map do |m|
         state = m["error"] ? "cannot be used: #{self.class.cut(m["error"], ERROR_CHARS)}" : "usable"
-        "- #{m["name"]} (#{state}): #{self.class.cut(m["description"], QUESTION_CHARS)}"
+        "- #{m["name"]} (#{state}): #{self.class.cut(m["description"], Mindsets::Store::MAX_DESCRIPTION_CHARS)}"
       end
-      "# Mindsets (when a task starts, a usable one it fits is chosen for it)\n#{lines.join("\n")}"
+      "# Mindsets (what tasks can do now: when a task starts, a usable one it fits is chosen for it)\n#{lines.join("\n")}"
     end
 
-    # The family's HTTP toolsets (HTTPToolset::Store); nothing when there is no store.
+    # What Mio can be set up to do (Recipes), every one.
+    def recipes
+      return nil unless @recipes
+      list = Recipes.list(@recipes)
+      return "# Recipes\n(none)" if list.empty?
+      "# Recipes (what Mio can be set up to do; setting one up is a task)\n#{list.map { "- #{_1}: #{_2}" }.join("\n")}"
+    end
+
+    # The user's HTTP toolsets (HTTPToolset::Store); nothing when there is no store.
     def toolsets
       return nil unless @toolsets
       list = @toolsets.list
       return "# Toolsets\n(none added; only page reading is built in)" if list.empty?
       lines = list.map do |t|
         state = if t["error"] then "cannot be used: #{self.class.cut(t["error"], ERROR_CHARS)}"
-                elsif t["state"] == "proposed" then "waiting for a family member's approval"
+                elsif t["state"] == "proposed" then "waiting for a user's approval"
                 else "active"
                 end
         "- #{t["name"]} (#{state}#{"; tools: #{t["tools"].join(", ")}" if t["tools"]}#{credential_of(t)}): #{self.class.cut(t["description"], QUESTION_CHARS)}"

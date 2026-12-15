@@ -40,7 +40,7 @@ class AgentTest < Minitest::Test
     say(@chats, "What was the dog's name we talked about?")
     llm = FakeLLM.new(
       tool_call("search_history", { "query" => "dog" }),
-      tool_call("read_history", {}),
+      tool_call("read_messages", {}),
       answer("Pochi it is, indeed."),
     )
     job = claim
@@ -53,21 +53,21 @@ class AgentTest < Minitest::Test
     assert_equal records[1]["tool_calls"][0]["id"], records[2]["tool_call_id"] # an id is given when the model gives none
     assert_equal "search_history", records[2]["name"]
     assert_equal [true, false, false, false, false, true], records.map { Mio::Records.said_in_chat?(_1) }
-    # Each was published as it was added (the family's message by Chats).
+    # Each was published as it was added (the user's message by Chats).
     assert_equal records.drop(1).map { _1["id"] }, @published.map { _1["id"] }
 
     assert_equal [true, true, true], llm.requests.map { _1[:think] }
     # Same system prompt and tools in every request.
     assert_equal 1, llm.requests.map { _1[:messages].first }.uniq.size
     assert llm.requests.all? { _1[:tools] == Mio::Mindsets::CHAT.definitions }
-    assert_equal %w[status read_history search_history get_task get_messages fetch_events join_previous_session create_task],
+    assert_equal %w[status search_history read_messages fetch_events join_previous_session create_task get_task load_skill],
                  Mio::Mindsets::CHAT.tool_names
     system = llm.requests.first[:messages].first["content"]
     assert_includes system, "Reply in your own voice, as yourself. About 80 characters; at most 160."
     assert_includes system, Mio::Mindsets::CHAT.prompt
     assert_includes system, "#{Mio::Agent::CHARACTER}You are Testy."
     assert_includes @statuses, "Searching earlier conversation"
-    # The time goes on the family message, not in the system prompt.
+    # The time goes on the user message, not in the system prompt.
     assert_match(/\A\[\d{4}-\d\d-\d\d\(\w{3}\) \d\d:\d\d\]\nWhat was the dog/, llm.requests.first[:messages].last["content"])
     # The second request is the first plus what came of it: the same bytes up front.
     first, second = llm.requests[0][:messages], llm.requests[1][:messages]
@@ -89,7 +89,7 @@ class AgentTest < Minitest::Test
   def test_a_crashed_job_resumes_from_the_record
     say(@chats, "Look it up")
     job = claim
-    crashing = FakeLLM.new(tool_call("read_history", {})) # dies on the 2nd call
+    crashing = FakeLLM.new(tool_call("read_messages", {})) # dies on the 2nd call
     assert_raises(RuntimeError) { agent(crashing).run(job) }
 
     @db.requeue_running
@@ -206,7 +206,8 @@ class AgentTest < Minitest::Test
     t3 = exchange(@db, @chats, "Find a hotel in LA", "Will do") # inside the visible window
     ctx = { before: t3["id"] }
 
-    out = @tools.call("read_history", {}, ctx)
+    out = @tools.call("read_messages", {}, ctx) # just before the window, oldest first
+    assert_match(/\A\(5 messages just before the visible conversation; nothing before these, oldest first\)\n##{t1["id"]} /, out)
     assert_match(/##{t1["id"]} \d{4}-\d\d-\d\d\(\w{3}\) \d\d:\d\d Emma: Let's take next week's trip/, out)
     assert_includes out, "Assistant: LA, nice" # no assistant name given to Tools
     assert_includes out, "Assistant: LA, got it"
@@ -214,14 +215,16 @@ class AgentTest < Minitest::Test
     refute_includes out, "tool result"
     refute_match(/Assistant: $/, out)
 
-    out = @tools.call("read_history", JSON.generate("before_id" => 9999, "n" => 1), ctx) # clamped to the window
+    out = @tools.call("read_messages", JSON.generate("before" => 3), ctx)
     assert_includes out, "Curry rice"
     refute_includes out, "trip"
-    assert_includes out, "1 more before these"
-    out = @tools.call("read_history", { "before_id" => t2["id"] }, ctx)
+    assert_includes out, "1 more exchanges before these"
+    out = @tools.call("read_messages", { "around_id" => t2["id"], "after" => 0 }, ctx) # further back
     assert_includes out, "trip"
+    assert_includes out, "Curry rice tonight  <- ##{t2["id"]}"
     assert_includes out, "nothing before these"
-    assert_equal "There is no conversation before this.", @tools.call("read_history", { "before_id" => t1["id"] }, ctx)
+    assert_includes @tools.call("read_messages", { "around_id" => t3["id"] }, ctx), "hotel" # by its ID, wherever it is
+    assert_equal "There is no conversation before this.", @tools.call("read_messages", {}, { before: t1["id"] })
 
     out = @tools.call("search_history", { "query" => "LA" }, ctx) # 2 chars: LIKE
     assert_includes out, "Found 3"
@@ -249,17 +252,17 @@ class AgentTest < Minitest::Test
     assert_includes llm.requests[1][:messages].last["content"], "The dog's name is Pochi"
   end
 
-  # Nothing to show for a family message: the job fails (the family sees it
+  # Nothing to show for a user message: the job fails (the user sees it
   # in the status), and nothing is recorded.
-  def test_an_empty_answer_to_the_family_fails
+  def test_an_empty_answer_to_the_user_fails
     say(@chats, "Hi")
     assert_raises(RuntimeError) { agent(FakeLLM.new(answer(""))).run(claim) }
     assert_equal %w[user], @db.session_records([session]).map { _1["role"] }
   end
 
-  # A family message that comes while the model is inferring stops it: that
+  # A user message that comes while the model is inferring stops it: that
   # answer is not recorded, and the model is asked again with the message.
-  def test_a_family_message_stops_the_inference
+  def test_a_user_message_stops_the_inference
     say(@chats, "Plan dinner")
     llm = HookedLLM.new(answer("How about curry?"), answer("Sushi, then!"), hooks: { 0 => -> { say(@chats, "Not curry, please") } })
     assert_equal "Sushi, then!", agent(llm).run(claim)
@@ -269,7 +272,7 @@ class AgentTest < Minitest::Test
 
   # One that comes while tools run is recorded between the call and its
   # result, and sent after the result.
-  def test_a_family_message_during_tools_is_sent_after_their_results
+  def test_a_user_message_during_tools_is_sent_after_their_results
     say(@chats, "What's up?")
     tools = Object.new
     tools.define_singleton_method(:definitions) { |*_a, **_k| [] }

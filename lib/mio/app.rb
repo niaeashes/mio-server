@@ -19,7 +19,7 @@ module Mio
     # kept: apps below it are told to update.
     # 2: the chat is the record (GET /api/records, SSE record); messages and
     # their kinds are gone.
-    # 3: Mindsets are made, changed and removed by the family
+    # 3: Mindsets are made, changed and removed by the user
     # (/api/mindsets/<name>); there are no proposals of them any more. A
     # record has no origin nor silent (see records_json), a task no origin.
     API_VERSION = 3
@@ -51,8 +51,8 @@ module Mio
       "referrer-policy" => "no-referrer",
     }.freeze
 
-    # sessions: a Sessions (for /api/logs). chats: the family's chat (Chats),
-    # where a family message goes. clock: now, for the usage's month.
+    # sessions: a Sessions (for /api/logs). chats: the user's chat (Chats),
+    # where a user message goes. clock: now, for the usage's month.
     # usage_links: [{"llm", "url"}], each endpoint's own usage page
     # (llms.<name>.usage, checked to be http(s) by Config).
     # auth: an Auth (required). mindsets: a Mindsets::Store. credentials: a
@@ -107,13 +107,14 @@ module Mio
         invite = @auth.invite(created_by: me[:user_id])
         @logger&.info("invite made by user #{me[:user_id]}, until #{invite["expires_at"]}")
         no_store(json(invite, 201))
-      # The chat is the record: every family message, every answer, tool
+      # The chat is the record: every user message, every answer, tool
       # call and result (Records). The app draws it: a tool call as a card
-      # (create_task: a task registered; request_credential: a form, as for
-      # any credential GET /api/credentials says was asked for), an event
-      # (fetch_events) as what happened. An answer with no content (also
-      # one that chose to say nothing) is not shown; a family message is a
-      # user record, what Mio said an assistant record with content.
+      # (create_task: a task registered), an event (fetch_events) as what
+      # happened (credential_requested: a card to enter it in, as for any
+      # credential GET /api/credentials says was asked for). An answer with
+      # no content (also one that chose to say nothing) is not shown; a user
+      # message is a user record, what Mio said an assistant record with
+      # content.
       in ["GET", "/api/records"] then json(records_json(req.params))
       in ["POST", "/api/messages"] then post_message(req, me)
       in ["GET", "/api/events"] then events
@@ -131,8 +132,8 @@ module Mio
         state, name = req.path_info.match(%r{\A/api/documents/([a-z]+)/([^/]+)\z}).captures
         doc = @documents&.read(state, Rack::Utils.unescape_path(name))
         doc ? json(document: doc) : json({ error: "not found" }, 404)
-      # Mindsets (all but the built-in chat and router): a signed-in family
-      # member makes, changes and removes them. Each carries what follows
+      # Mindsets (all but the built-in chat and router): a signed-in
+      # user makes, changes and removes them. Each carries what follows
       # from its toolsets (side, traits) or why it cannot be used (error);
       # one read alone carries its prompt. The list also says what a Mindset
       # may name: its toolsets and llms. A change that does not pass the
@@ -152,7 +153,7 @@ module Mio
           json({ error: "not found" }, 404)
         end
       # Toolsets (HTTP APIs as tools): like Mindsets, Mio proposes and a
-      # family member approves, declines or retires. Each carries its tools,
+      # user approves, declines or retires. Each carries its tools,
       # traits and credential, or why it cannot be used (error); one read
       # alone carries its definition.
       in ["GET", "/api/toolsets"] then json(toolsets: @toolsets ? @toolsets.list : [])
@@ -170,8 +171,8 @@ module Mio
         else
           json({ error: "not found" }, 404)
         end
-      # Credentials: write only. A family member enters the value the chat
-      # asked for (a request_credential call in the chat is the form); nothing
+      # Credentials: write only. A user enters the value that was asked for
+      # (request_credential; the chat hears of it as an event); nothing
       # returns it.
       in ["GET", "/api/credentials"] then no_store(json(credentials: @credentials ? @credentials.list : []))
       in ["PUT", %r{\A/api/credentials/([a-z0-9-]+)\z}]
@@ -310,11 +311,24 @@ module Mio
       return json({ error: "bad request" }, 400) unless body.is_a?(Hash)
       @credentials.set(name, body["value"], by: me[:name], expires_at: body["expires_at"])
       @logger&.info("credential #{name} set by user #{me[:user_id]}")
+      pin_tools_for(name)
       # The chat hears of it (it may have asked for it); never the value.
       @chats.post_event("credential_set", { "credential" => name, "by" => me[:name] })
       no_store(json(credential: @credentials.list.find { _1["name"] == name }))
     rescue Credentials::Error => e
       json({ error: e.message }, 422)
+    end
+
+    # The MCP toolsets that use this credential list their tools now that
+    # it is set (HTTPToolset::Store#pin_tools). A failure is logged; the
+    # value stays set.
+    def pin_tools_for(name)
+      Array(@toolsets&.active_all).select { _1.is_a?(MCPToolset) && _1.slot&.name == name }.each do |d|
+        pinned = @toolsets.pin_tools(d.name, credentials: @credentials)
+        @logger&.info("toolset #{d.name}: tools pinned (#{pinned.tools.keys.join(", ")})")
+      rescue HTTPToolset::Error => e
+        @logger&.warn("toolset #{d.name}: listing its tools failed: #{e.message}")
+      end
     end
 
     # Checked again as it is moved; 422 with why, when it does not pass.

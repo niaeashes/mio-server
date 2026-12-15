@@ -1,6 +1,6 @@
 # Copy to mio.yml. This file is read once at startup.
 # API keys belong in .env; api_key_env names the variable, not the key itself.
-# data: what an endpoint may be given. private: the family's data too (agent.llm must be);
+# data: what an endpoint may be given. private: the user's data too (agent.llm must be);
 # public (the default): only what may go outside. Mark private only endpoints you trust with it.
 # Relative paths are relative to the project root.
 # Every endpoint is an OpenAI-compatible /chat/completions; url is the base ("/chat/completions" is appended).
@@ -21,15 +21,15 @@ llms:
     prices: { input: 0.35, cached_input: 0.04, output: 1.50 } # USD / 1M tokens
     usage: https://example.com/billing # the service's own usage page (put yours here); a link in the app's Status, http(s) only
 
-agent:                           # the family-facing agent
+agent:                           # the user-facing agent
   llm: local
   max_tool_steps: 6
   history_tokens: 4000
   reply_chars: 80
-  session_gap_minutes: 60        # a family message this long after the last chat message starts a new chat session
+  session_gap_minutes: 60        # a user message this long after the last chat message starts a new chat session
 
 # Each worker runs one job at a time; a job's priority says which workers may take it:
-# high: the family's chat; middle: tasks; low: reserved (scheduled work). At least one must take high.
+# high: the user's chat; middle: tasks; low: reserved (scheduled work). At least one must take high.
 # A worker that takes a lower priority gives that job up (it goes back to the queue) when a higher one comes.
 workers:
   - takes: [high, middle, low]
@@ -46,9 +46,9 @@ mindsets:
   dir: data/mindsets             # one <name>.md each, made in the app (or by hand); starts with mindsets/defaults/ (assistant)
 
 toolsets:
-  dir: data/toolsets             # HTTP APIs as tools (web search too): proposed/ and active/
+  dir: data/toolsets             # HTTP APIs and MCP servers as tools (web search too): proposed/ and active/
 
-credentials:                     # API keys the family enters in the app (asked for in the chat)
+credentials:                     # API keys the user enters in the app (asked for with request_credential)
   key_file: data/credentials.key # encrypts them in the DB; made (mode 600) when missing. MIO_CREDENTIALS_KEY (base64 of 32 bytes) wins
 
 fetch:

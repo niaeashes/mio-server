@@ -70,7 +70,7 @@ class ClientTest < Minitest::Test
     assert_equal "Liam", off.user_for(token)["name"]
   end
 
-  # Without a token, the client makes one in the DB: for the family member
+  # Without a token, the client makes one in the DB: for the user
   # of that name, made when missing, and kept in the file for the next run.
   def test_setup_makes_a_user_and_a_token
     _, err = capture_io { setup_in_a_temporary_db }

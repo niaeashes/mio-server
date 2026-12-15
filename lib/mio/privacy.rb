@@ -21,7 +21,7 @@ module Mio
       MIN_AUTO_TERM = 2
 
       # path: the private terms file (one per line, "#" comments), edited by
-      # the family only and re-read every time. db: the speakers' names are
+      # the user only and re-read every time. db: the speakers' names are
       # private terms too.
       def initialize(path: nil, db: nil, terms: [])
         @path = path
@@ -62,7 +62,7 @@ module Mio
     end
 
     # Rules, then the inside model: it judges whether the task identifies
-    # the family or tells of private matters, generalizes what it can, and
+    # the user or tells of private matters, generalizes what it can, and
     # blocks what it cannot. A rewritten task goes through the rules again. Anything unclear blocks: nothing leaves on doubt.
     class Cleanser
       PROMPT = <<~MD

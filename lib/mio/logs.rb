@@ -1,12 +1,12 @@
 module Mio
   # The server's log, kept in the DB (the logs table) as well as written to
-  # stdout, so the family can read it in the app (GET /api/logs) to see
+  # stdout, so the user can read it in the app (GET /api/logs) to see
   # what happened and why: audit and debugging, inside the house only.
   #
   # Every line is tagged with the job and the session it was logged in,
   # taken from the context the workers set around a job (Inferences.with);
   # lines logged outside any job have neither. Lines may carry parts of the
-  # conversation, so they are only shown to the family, never given to a
+  # conversation, so they are only shown to the user, never given to a
   # model or sent out.
   module Logs
     LEVELS = %w[debug info warn error fatal].freeze

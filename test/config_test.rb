@@ -123,7 +123,7 @@ class ConfigTest < Minitest::Test
     warning({ llms: { local: { keep_alive: "24h", url: "http://x", model: "m", data: "private" } } }, "llms.local.keep_alive")
   end
 
-  # Web search is a toolset the family adds (the tavily practice), not a setting.
+  # Web search is a toolset the user adds (the tavily practice), not a setting.
   def test_search_is_unknown
     warning({ search: { api: "tavily", api_key_env: "TAVILY_API_KEY" } }, "search")
   end
@@ -144,8 +144,8 @@ class ConfigTest < Minitest::Test
     end
   end
 
-  # What an endpoint may be given is the family's to write; the inside's
-  # chat sees the family's data, so its endpoint must say private.
+  # What an endpoint may be given is the user's to write; the inside's
+  # chat sees the user's data, so its endpoint must say private.
   def test_llm_data
     assert_equal "private", config.llm.data # no llms: the endpoint on this machine
     local = { url: "http://x", model: "m" }

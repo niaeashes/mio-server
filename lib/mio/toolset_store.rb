@@ -4,14 +4,15 @@ require "time"
 
 module Mio
   class HTTPToolset
-    # The family's HTTP toolsets, as definition files (YAML), read afresh
-    # every time:
-    #   proposed/<name>.yml  written by propose_toolset; never used
-    #   active/<name>.yml    approved by a family member in the app (or put
-    #                        there by hand)
-    # Only the family moves a file to active/: Mio proposes. A file that
-    # fails the checks is listed with its error and never used. Its tools
-    # may not share a name with a built-in tool or another active toolset's.
+    # The user's HTTP and MCP toolsets (type: http, the default, or mcp:
+    # MCPToolset), as definition files (YAML), read afresh every time:
+    #   proposed/<name>.yml  written by propose; never used
+    #   active/<name>.yml    approved by a user in the app, registered
+    #                        (register: a recipe's, by the assistant), or
+    #                        put there by hand
+    # A file that fails the checks is listed with its error and never used.
+    # Its tools may not share a name with a built-in tool or another active
+    # toolset's.
     class Store
       STATES = %w[proposed active].freeze
       META_KEYS = %w[proposed_by proposed_at approved_by approved_at].freeze
@@ -31,12 +32,21 @@ module Mio
       # text: the definition as YAML. Writes a proposal (replacing an
       # earlier one of the same name); returns its HTTPToolset or raises Error.
       def propose(text, proposed_by: nil)
-        raise Error, "the definition is too long" if text.to_s.bytesize > MAX_BYTES
-        data = (YAML.safe_load(text.to_s, aliases: false) rescue nil)
-        raise Error, "the definition is not a YAML mapping" unless data.is_a?(Hash)
-        data = data.except(*META_KEYS).merge({ "proposed_by" => proposed_by, "proposed_at" => @clock.call.iso8601 }.compact)
+        data = load(text).merge({ "proposed_by" => proposed_by, "proposed_at" => @clock.call.iso8601 }.compact)
         d = build(data)
         write("proposed", d.name, data)
+        d
+      end
+
+      # text: the definition as YAML. Writes it to active/ (replacing one of
+      # the same name), checked first, also against the other active
+      # toolsets' tool names. Returns its HTTPToolset or raises Error.
+      def register(text)
+        data = load(text)
+        d = build(data)
+        clash = active_all.reject { _1.name == d.name }.flat_map { _1.tools.keys } & d.tools.keys
+        raise Error, "tools already given by another toolset: #{clash.join(", ")}" unless clash.empty?
+        write("active", d.name, data)
         d
       end
 
@@ -87,6 +97,21 @@ module Mio
         d
       end
 
+      # Lists an active MCP toolset's tools from its server and pins them in
+      # its file (MCPToolset). credentials: a Credentials::Store, for one
+      # that needs one. Returns the MCPToolset, or raises Error.
+      def pin_tools(name, credentials: nil)
+        data = parse("active", name) or raise Error, "no active toolset named #{name}"
+        d = build(data)
+        raise Error, "#{name} is not an MCP toolset" unless d.is_a?(MCPToolset)
+        data = data.merge("tools" => MCPToolset.pinned(d.client(credentials: credentials).list_tools))
+        d = build(data)
+        clash = active_all.reject { _1.name == name }.flat_map { _1.tools.keys } & d.tools.keys
+        raise Error, "tools already given by another toolset: #{clash.join(", ")}" unless clash.empty?
+        write("active", name, data)
+        d
+      end
+
       def remove(state, name)
         p = path(state, name) or return false
         return false unless File.file?(p) && !File.symlink?(p)
@@ -95,6 +120,14 @@ module Mio
       end
 
       private
+
+      # A definition as YAML: a mapping, without the metadata.
+      def load(text)
+        raise Error, "the definition is too long" if text.to_s.bytesize > MAX_BYTES
+        data = (YAML.safe_load(text.to_s, aliases: false) rescue nil)
+        raise Error, "the definition is not a YAML mapping" unless data.is_a?(Hash)
+        data.except(*META_KEYS)
+      end
 
       def path(state, name)
         return nil unless STATES.include?(state) && name.is_a?(String) && NAME.match?(name)
@@ -116,7 +149,8 @@ module Mio
 
       def entry(state, name)
         data = parse(state, name) or return nil
-        e = { "name" => name, "state" => state, "description" => data["description"], "origin" => data["origin"],
+        e = { "name" => name, "state" => state, "type" => data["type"] || "http", "description" => data["description"],
+              "origin" => data["origin"] || Credentials.origin(data["url"]),
               "proposed_by" => data["proposed_by"], "proposed_at" => data["proposed_at"],
               "approved_by" => data["approved_by"], "approved_at" => data["approved_at"],
               "definition" => YAML.dump(data.except(*META_KEYS)) }
@@ -131,8 +165,14 @@ module Mio
         e.merge("tools" => nil, "credential" => nil, "traits" => nil, "error" => err.message)
       end
 
+      # type: http (the default) or mcp.
       def build(data)
-        d = HTTPToolset.new(data.except(*META_KEYS))
+        data = data.except(*META_KEYS)
+        d = case data["type"]
+            when nil, "http" then HTTPToolset.new(data.except("type"))
+            when "mcp" then MCPToolset.new(data)
+            else raise Error, "type: http or mcp"
+            end
         raise Error, "name: #{d.name} is built in" if @reserved.include?(d.name)
         clash = d.tools.keys & @builtin_tools
         raise Error, "tools: #{clash.join(", ")} are built in" unless clash.empty?

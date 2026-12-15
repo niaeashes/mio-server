@@ -71,7 +71,7 @@ class HTTPToolsetTest < Minitest::Test
     store = Mio::Credentials::Store.new(db: Mio::DB.new(":memory:"), cipher: Mio::Credentials::Cipher.new("k" * 32), slots: [TAVILY.slot])
     hosts, = with_http do
       e = assert_raises(H::Error) { H::Client.new(TAVILY, credentials: store).call("web_search", { "query" => "q" }) }
-      assert_includes e.message, "ask for it in the chat"
+      assert_includes e.message, "ask the user for it with request_credential"
       assert_raises(H::Error) { H::Client.new(TAVILY).call("web_search", { "query" => "q" }) }
     end
     assert_empty hosts

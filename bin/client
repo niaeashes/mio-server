@@ -1,11 +1,11 @@
 #!/usr/bin/env ruby
 # An MCP server on stdio that talks to a running mio server through its
-# JSON API, as a signed-in family member: for debugging, trying the whole
+# JSON API, as a signed-in user: for debugging, trying the whole
 # thing out end to end (an AI agent, or any MCP client, plays the app).
 #   DEBUG=1 bin/mio      the server accepts this client's token only while it runs with DEBUG=1
 #   bin/client           register this as a stdio MCP server
 # On the first call without a token, it makes one itself in the DB of mio.yml
-# (no passkey): for the family member named MIO_CLIENT_USER (default
+# (no passkey): for the user named MIO_CLIENT_USER (default
 # "Debug", made when missing), kept in MIO_TOKEN_FILE. bin/mio-user revoke
 # signs it out; delete the file to have a new one made.
 # Environment:
@@ -30,7 +30,7 @@ module MioClient
   TOOLS = [
     {
       name: "send_message",
-      description: "Post a chat message to Mio as the signed-in family member (POST /api/messages), then wait until " \
+      description: "Post a chat message to Mio as the signed-in user (POST /api/messages), then wait until " \
                    "the chat has answered it: returns the message's record and every record of the chat after it (Mio's " \
                    "tool calls and their results, events, the reply; an answer with no content is not shown in the app). " \
                    "replied is false if the chat was still working after wait_seconds (use get_records with after to " \
@@ -82,7 +82,7 @@ module MioClient
 
   class Error < StandardError; end
 
-  # A family member and a token for this client, made in the DB directly.
+  # A user and a token for this client, made in the DB directly.
   # Loads the server's code (and gems) only when it is needed.
   module Setup
     DEFAULT_USER = "Debug"
@@ -110,7 +110,7 @@ module MioClient
       invite = db.usable_invite(code_hash, at: Time.now.iso8601(3))
       db.register_user(invite_id: invite["id"], name: name, webauthn_id: SecureRandom.hex(8),
                        credential_id: "bin-client-#{SecureRandom.hex(8)}", public_key: "none", sign_count: 0) or
-        raise Error, "could not make the family member #{name}"
+        raise Error, "could not make the user #{name}"
     end
 
     def self.load_server

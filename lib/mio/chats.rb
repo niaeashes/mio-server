@@ -2,13 +2,14 @@ require "time"
 
 module Mio
   # The record (the records table): what every LLM session is made of, one
-  # entry at a time, as it happened: the family's messages, what the model
+  # entry at a time, as it happened: the user's messages, what the model
   # said, its tool calls and their results. Nothing is ever changed or taken
   # back. The chat in the app is drawn from it (GET /api/records): showing
-  # a tool call as a card (a form for a credential, a task registered) is
-  # the app's work. What is sent to a model is chosen from it (Agent).
+  # a tool call or an event as a card (a task registered, a credential
+  # asked for) is the app's work. What is sent to a model is chosen from
+  # it (Agent).
   #
-  # The conversation is what was said in the chat: a family message (the
+  # The conversation is what was said in the chat: a user message (the
   # chat's user records), or what Mio said (the chat's assistant records
   # with content, tool calls or not). Nothing else is said: a result, an
   # answer with nothing in it, another job's records (DB::SAID).
@@ -27,10 +28,10 @@ module Mio
     def self.json(r) = r.slice(*KEYS)
   end
 
-  # The family's chat: one Chat Job that lives on, in one chat session.
-  # Family messages and events are given to the chat running now; when its
+  # The user's chat: one Chat Job that lives on, in one chat session.
+  # User messages and events are given to the chat running now; when its
   # life is over (Sessions#gap_minutes since the last thing said, counted
-  # from the last family message or what Mio said; events do not count), a
+  # from the last user message or what Mio said; events do not count), a
   # new chat (session and job) is made, and the one before ends.
   #
   # A chat job runs while it has input it has not answered, then waits
@@ -38,7 +39,7 @@ module Mio
   # is not its end: the next input wakes it, and the message it did not
   # answer is in what it sends next.
   #
-  # Inputs differ in weight. A family message stops what the chat is
+  # Inputs differ in weight. A user message stops what the chat is
   # inferring (Agent: the answer it was getting is thrown away, not
   # recorded) and is taken in at once; an event waits for the next break
   # (Agent#deliver_events) and is given as the result of fetch_events.
@@ -71,7 +72,7 @@ module Mio
       @clock.call - Time.iso8601(at) >= @sessions.gap_minutes * 60
     end
 
-    # A family message, given to the chat (a new one if none is alive).
+    # A user message, given to the chat (a new one if none is alive).
     # Returns its record.
     def post_message(content, speaker: nil, speaker_name: nil, user_id: nil)
       rec = @mutex.synchronize do
@@ -89,7 +90,8 @@ module Mio
 
     # Something that happened in the house, for the chat to hear of: kept
     # until the chat running then (a new one if none is alive) fetches it.
-    # Callable from anywhere. kind: task_finished; body: a JSON object.
+    # Callable from anywhere. kind: task_finished / credential_requested /
+    # credential_set / credential_revoked; body: a JSON object.
     def post_event(kind, body)
       event = @db.add_event(kind, body)
       @mutex.synchronize { @db.wake_job(open["id"]) }
@@ -99,7 +101,7 @@ module Mio
     end
 
     # Whether the chat job has input it has not answered: its session ends
-    # with a family message or a tool result, or (if it is the chat alive
+    # with a user message or a tool result, or (if it is the chat alive
     # now) there are events not delivered yet.
     def pending?(job)
       last = @db.last_record(job["session"])
