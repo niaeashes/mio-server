@@ -113,6 +113,17 @@ class ClientTest < Minitest::Test
     assert_equal(-32_601, rpc({ jsonrpc: "2.0", id: 3, method: "nope" }).first["error"]["code"])
   end
 
+  # Read as UTF-8 even when the locale says US-ASCII (a host that starts it
+  # without LANG).
+  def test_reads_utf8_whatever_the_locale
+    line = JSON.generate({ jsonrpc: "2.0", id: 1, method: "tools/call",
+                           params: { name: "send_message", arguments: { content: "こんにちは", wait_seconds: 0 } } })
+    out = StringIO.new
+    MioClient::Server.new(@tools, input: StringIO.new("#{line}\n".b.force_encoding(Encoding::US_ASCII)), output: out).run
+    res = JSON.parse(JSON.parse(out.string)["result"]["content"][0]["text"])
+    assert_equal "こんにちは", res["message"]["content"]
+  end
+
   def test_send_message_waits_for_the_reply
     @on_sleep = lambda do
       job = @db.claim_job(outside: false) or return

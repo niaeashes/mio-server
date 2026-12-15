@@ -248,7 +248,12 @@ module MioClient
       @output = output
     end
 
+    # MCP messages are UTF-8 whatever the locale: a host may start this with
+    # none (LANG unset), when Ruby would read stdin as US-ASCII and fail on
+    # the first message that is not.
     def run
+      @input.set_encoding(Encoding::UTF_8)
+      @output.set_encoding(Encoding::UTF_8)
       @output.sync = true
       @input.each_line do |line|
         next if line.strip.empty?
