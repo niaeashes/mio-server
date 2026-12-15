@@ -160,7 +160,7 @@ class SessionsTest < Minitest::Test
   # request would carry a call with no result.
   def test_a_call_cut_off_in_the_session_joined_is_closed
     first = say(@chats, "Look something up")
-    @db.add_record(session_id: first["session_id"], role: "assistant", origin: "model", content: "",
+    @db.add_record(session_id: first["session_id"], role: "assistant", content: "",
                    tool_calls: [{ "id" => "c1", "function" => { "name" => "status", "arguments" => {} } }])
     @db.finish_job(@chats.current["id"], status: "failed")
     hours_pass(3)
@@ -176,8 +176,8 @@ class SessionsTest < Minitest::Test
   def test_the_task_limit_is_per_input
     task_desk = Object.new
     db = @db
-    task_desk.define_singleton_method(:create) do |content, origin:, origin_job_id:, **|
-      db.add_task(scope: "external", proposed: content, content: content, origin: origin, origin_job_id: origin_job_id)
+    task_desk.define_singleton_method(:create) do |content, origin_job_id:, **|
+      db.add_task(scope: "external", proposed: content, content: content, origin_job_id: origin_job_id)
     end
     @tools = Mio::Tools.new(db: @db, sessions: @sessions, task_desk: task_desk)
     say(@chats, "Look up three things")
@@ -240,8 +240,8 @@ class SessionsTest < Minitest::Test
     assert_nil @sessions.joinable_previous(s1) # nothing before the first
     refute_includes @tools.call("join_previous_session", {}, { message_id: 0, session: s2 }), "Joined the previous session"
     refute_includes @tools.call("join_previous_session", {}, { message_id: 0, tainted: true, session: s2 }), "Joined the previous session"
-    refute(@tools.definitions("assistant", tainted: true).any? { _1.dig(:function, :name) == "join_previous_session" })
-    assert(@tools.definitions("assistant").any? { _1.dig(:function, :name) == "join_previous_session" }) # same list
+    refute(@tools.definitions("chat", tainted: true).any? { _1.dig(:function, :name) == "join_previous_session" })
+    assert(@tools.definitions("chat").any? { _1.dig(:function, :name) == "join_previous_session" })
     assert_nil @db.session_continues(s2)
     assert_includes @tools.call("join_previous_session", {}, { session: s2 }), "Joined the previous session"
     assert_includes @tools.call("join_previous_session", {}, { session: s2 }), "Error" # once

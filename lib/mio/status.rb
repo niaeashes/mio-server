@@ -81,26 +81,23 @@ module Mio
       "# Documents\n#{@documents.count("checked")} checked"
     end
 
-    # The defined ones (Mindsets::Store); nothing when there is no store.
+    # The Store's (the built-in ones are not listed); nothing when there is no store.
     def mindsets
       return nil unless @mindsets
       list = @mindsets.list
-      return "# Mindsets\n(none defined; no task can be carried out yet)" if list.empty?
+      return "# Mindsets\n(none; no task can be carried out until a family member adds one in the app)" if list.empty?
       lines = list.map do |m|
-        state = if m["error"] then "cannot be used: #{self.class.cut(m["error"], ERROR_CHARS)}"
-                elsif m["state"] == "proposed" then "waiting for a family member's approval"
-                else "active"
-                end
+        state = m["error"] ? "cannot be used: #{self.class.cut(m["error"], ERROR_CHARS)}" : "usable"
         "- #{m["name"]} (#{state}): #{self.class.cut(m["description"], QUESTION_CHARS)}"
       end
-      "# Mindsets (when a task starts, an active one it fits is chosen for it)\n#{lines.join("\n")}"
+      "# Mindsets (when a task starts, a usable one it fits is chosen for it)\n#{lines.join("\n")}"
     end
 
     # The family's HTTP toolsets (HTTPToolset::Store); nothing when there is no store.
     def toolsets
       return nil unless @toolsets
       list = @toolsets.list
-      return "# Toolsets\n(none added; only page reading is built in. find_practices shows how to add one, web search too)" if list.empty?
+      return "# Toolsets\n(none added; only page reading is built in)" if list.empty?
       lines = list.map do |t|
         state = if t["error"] then "cannot be used: #{self.class.cut(t["error"], ERROR_CHARS)}"
                 elsif t["state"] == "proposed" then "waiting for a family member's approval"

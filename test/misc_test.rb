@@ -28,9 +28,10 @@ class MiscTest < Minitest::Test
 
   def test_no_persona_adds_nothing_to_the_system_prompt
     rules = format(Mio::Agent::RULES, chars: 80, max: 160)
-    none = Mio::Agent.new(db: nil, llm: nil, tools: nil, persona: Mio::Persona.new(""), config: default_config).system_prompt("assistant")
+    plain = Mio::Mindsets::Mindset.new(name: "plain", toolsets: []) # no prompt of its own
+    none = Mio::Agent.new(db: nil, llm: nil, tools: nil, persona: Mio::Persona.new(""), config: default_config).system_prompt(plain)
     assert_equal "#{Mio::Agent::SELF.strip}\n\n#{rules}", none
-    some = Mio::Agent.new(db: nil, llm: nil, tools: nil, persona: persona, config: default_config).system_prompt("assistant")
+    some = Mio::Agent.new(db: nil, llm: nil, tools: nil, persona: persona, config: default_config).system_prompt(plain)
     assert_equal "#{Mio::Agent::SELF.strip}\n\n#{Mio::Agent::CHARACTER}You are Testy.\n\n#{rules}", some
     # The chat Mindset's own prompt goes between how it works and the character.
     chat = Mio::Agent.new(db: nil, llm: nil, tools: nil, persona: persona, config: default_config).system_prompt("chat")
@@ -50,7 +51,8 @@ class MiscTest < Minitest::Test
     res = JSON.parse(body.join)
     user = db.user_named("Emma")
     rec = res["record"]
-    assert_equal ["user", "family", "Emma", user["id"], false], rec.values_at("role", "origin", "speaker_name", "user_id", "silent")
+    assert_equal ["user", "Emma", user["id"]], rec.values_at("role", "speaker_name", "user_id")
+    refute rec.key?("origin")
     refute rec.key?("speaker")
     assert worker.woken
     assert_equal 1, db.queued_count
@@ -74,22 +76,22 @@ class MiscTest < Minitest::Test
     chats = chats_for(db)
     first = exchange(db, chats, "Hi", "Hello")
     verdict = db.new_session
-    db.add_record(session_id: verdict, role: "user", origin: "system", content: "a document")
+    db.add_record(session_id: verdict, role: "user", content: "a document")
     last = say(chats, "Bye")
     get = ->(p) { JSON.parse(app.call(Rack::MockRequest.env_for(p))[2].join)["records"] }
     assert_equal %w[Hi Hello Bye], get.("/api/records").map { _1["content"] } # chat sessions only
     assert_equal %w[Hello Bye], get.("/api/records?after=#{first["id"]}").map { _1["content"] }
     assert_equal %w[Bye], get.("/api/records?limit=1").map { _1["content"] }
     assert_equal ["a document"], get.("/api/records?session=#{verdict}").map { _1["content"] }
-    assert_equal Mio::Records::KEYS + ["silent"], get.("/api/records").first.keys
+    assert_equal Mio::Records::KEYS, get.("/api/records").first.keys
     assert_equal last["id"], get.("/api/records").last["id"]
   end
 
   def test_tasks_and_status_api
     db = Mio::DB.new(":memory:")
-    a = db.add_task(scope: "external", proposed: { "question" => "Still proposed" }, origin: "chat",
+    a = db.add_task(scope: "external", proposed: { "question" => "Still proposed" },
                     requested_by: "Emma", url_sources: { "https://ex.com/" => 1 })
-    b = db.add_task(scope: "external", proposed: { "question" => "Original" }, origin: "chat")
+    b = db.add_task(scope: "external", proposed: { "question" => "Original" })
     db.cleanse_task(b["id"], { "question" => "Weather", "urls" => ["https://ex.com/"] })
     app = signed_in_app(db: db, hub: Mio::Hub.new, worker: nil, persona: persona)
     get = ->(p) { JSON.parse(app.call(Rack::MockRequest.env_for(p))[2].join) }

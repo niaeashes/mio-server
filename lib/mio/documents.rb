@@ -10,12 +10,12 @@ module Mio
   #
   # The directory a document is in is its state, as far as checking it for
   # prompt injection goes:
-  #   unchecked/   came from outside (a task's result); not checked yet
+  #   unchecked/   came from outside; not checked yet
   #   checked/     passed the check
   #   quarantine/  caught by the check: the inside never reads it
   # A file the family put somewhere by hand has the state of that place.
   # Whoever shows or reads a document that is not checked must treat it as
-  # untrusted.
+  # untrusted. Nothing writes documents for now (tasks no longer do).
   class Documents
     STATES = %w[unchecked checked quarantine].freeze
     STATE_WORDS = { "unchecked" => "unchecked", "checked" => "checked", "quarantine" => "quarantined" }.freeze

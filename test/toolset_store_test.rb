@@ -69,16 +69,16 @@ class ToolsetStoreTest < Minitest::Test
     Net::HTTP.define_singleton_method(:start, original)
   end
 
-  # From the chat's proposal to a forecast in an outside job.
+  # From a proposal to a forecast in an outside job.
   def test_the_family_can_add_the_weather
-    out = tools.call("propose_toolset", { "definition" => WEATHER }, { speaker: "Emma" })
+    out = tools.call("propose_toolset", { "definition" => WEATHER }, { mindset: SETUP, speaker: "Emma" })
     assert_includes out, "Proposed toolset weather (https://api.open-meteo.com; tools: forecast; no family data; effect: read)"
     assert_empty @toolsets.active_all
     assert_includes tools.status, "- weather (waiting for a family member's approval; tools: forecast)"
     # A mindset cannot use it before it is approved.
-    args = { "name" => "forecaster", "description" => "Answers questions about the weather", "prompt" => "Find the forecast.",
-             "toolsets" => %w[weather] }
-    assert_includes tools.call("propose_mindset", args), "weather cannot be used"
+    fields = { "description" => "Answers questions about the weather", "prompt" => "Find the forecast.", "toolsets" => %w[weather] }
+    assert_includes assert_raises(ArgumentError) { @mindsets.create("forecaster", fields) }.message, "weather cannot be used"
+    refute_includes @mindsets.definable_names, "weather"
 
     app = signed_in_app(db: @db, name: "Ken", hub: Mio::Hub.new, worker: nil, persona: persona, toolsets: @toolsets)
     status, _, body = app.call(Rack::MockRequest.env_for("/api/toolsets/proposed/weather/approve", method: "POST"))
@@ -88,16 +88,15 @@ class ToolsetStoreTest < Minitest::Test
                  t.values_at("approved_by", "tools", "traits")
     assert_includes tools.status, "- weather (active; tools: forecast)"
 
-    assert_includes tools.call("propose_mindset", args), "Proposed mindset forecaster (outside; tools: forecast)"
-    @mindsets.approve("forecaster", by: "Ken")
-    forecaster = @mindsets.active("forecaster")
+    assert_includes @mindsets.definable_names, "weather"
+    assert_equal "outside", @mindsets.create("forecaster", fields, by: "Ken")["side"]
+    forecaster = @mindsets.get("forecaster")
     assert_equal %w[forecast], forecaster.definitions.map { _1.dig(:function, :name) }
 
     # The Router may pick it; the job then calls the API the file describes.
     weather = @toolsets.active("weather")
-    picked = Mio::Router.new(llm: FakeLLM.new(answer("forecaster"))).choose({ "question" => "Rain in Tokyo tomorrow?" },
-                                                                                [forecaster, Mio::Mindsets::FAKE_OUTSIDE])
-    assert_same forecaster, picked
+    picked = Mio::Router.new(llm: FakeLLM.new(answer("forecaster"))).choose({ "question" => "Rain in Tokyo tomorrow?" }, @mindsets.all)
+    assert_equal forecaster, picked
     web = Mio::WebTools.new(http: { "weather" => H::Client.new(weather) })
     result = nil
     sent = with_http(FORECAST) do
@@ -110,8 +109,10 @@ class ToolsetStoreTest < Minitest::Test
   end
 
   def test_only_from_a_family_message
-    assert_includes tools.call("propose_toolset", { "definition" => WEATHER }, { message_id: 0 }), "only when replying"
-    assert_equal "Error: propose_toolset cannot be used now", tools.call("propose_toolset", { "definition" => WEATHER }, { message_id: 0, tainted: true })
+    assert_includes tools.call("propose_toolset", { "definition" => WEATHER }, { mindset: SETUP, message_id: 0 }), "only when replying"
+    assert_equal "Error: propose_toolset cannot be used now",
+                 tools.call("propose_toolset", { "definition" => WEATHER }, { mindset: SETUP, message_id: 0, tainted: true })
+    assert_equal "Error: propose_toolset cannot be used now", tools.call("propose_toolset", { "definition" => WEATHER }, {}) # not the chat's
     assert_empty @toolsets.list
   end
 
@@ -170,20 +171,20 @@ class ToolsetStoreTest < Minitest::Test
   def test_an_internal_toolset_can_be_used_with_the_familys_data
     mailbox = WEATHER.sub("name: weather", "name: mailbox").sub("name: forecast", "name: find_mail")
                      .sub("  private_input: false", "  private_input: true\n  egress: internal")
-    out = tools.call("propose_toolset", { "definition" => mailbox })
+    out = tools.call("propose_toolset", { "definition" => mailbox }, { mindset: SETUP })
     assert_includes out, "touches the family's data; effect: read; the family's data may be sent there (egress internal)"
     assert_equal "internal", @toolsets.read("proposed", "mailbox").dig("traits", "egress") # shown when the family approves
     @toolsets.approve("mailbox", by: "Ken")
     assert_equal({ "egress" => "internal", "private_input" => true, "untrusted_output" => true, "effect" => "read" },
                  @toolsets.list.first["traits"])
-    @toolsets.propose(YAML.dump(Mio::Practices.find("tavily").definition))
+    @toolsets.propose(YAML.dump(TAVILY_DEFINITION))
     @toolsets.approve("tavily", by: "Ken")
 
-    inside = @mindsets.propose(name: "mail-digest", description: "Sums up the day's mail", prompt: "Sum it up.", toolsets: %w[mailbox],
-                               llm: "local")
-    assert_equal ["inside", "internal"], [inside.side, inside.traits["egress"]]
+    inside = @mindsets.create("mail-digest", { "description" => "Sums up the day's mail", "prompt" => "Sum it up.",
+                                               "toolsets" => %w[mailbox], "llm" => "local" })
+    assert_equal ["inside", "internal"], [inside["side"], inside["traits"]["egress"]]
     e = assert_raises(ArgumentError) do
-      @mindsets.propose(name: "mail-digest", description: "d", prompt: "p", toolsets: %w[mailbox tavily], llm: "local")
+      @mindsets.create("mail-digest2", { "description" => "d", "prompt" => "p", "toolsets" => %w[mailbox tavily], "llm" => "local" })
     end
     assert_includes e.message, "private input, untrusted output and external egress"
     assert_raises(H::Error) { @toolsets.propose(mailbox.sub("egress: internal", "egress: trusted")) }

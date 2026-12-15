@@ -7,7 +7,6 @@ require_relative "mio/openai_compatible"
 require_relative "mio/credentials"
 require_relative "mio/http_toolset"
 require_relative "mio/toolset_store"
-require_relative "mio/practices"
 require_relative "mio/web"
 require_relative "mio/tools"
 require_relative "mio/inferences"
@@ -77,10 +76,12 @@ module Mio
     chats = Chats.new(db: db, sessions: sessions, hub: hub, logger: logger)
     rules = Privacy::Rules.new(path: config.private_terms_path, db: db)
     cleanser = Privacy::Cleanser.new(rules: rules, llm: llm, logger: logger)
-    # Proposed by Mio, made active by the family (in the app).
-    mindsets = Mindsets::Store.new(config.mindsets_dir, llms: config.llms.to_h { [_1.name, _1.data] }, rules: rules,
+    # Made, changed and removed by the family (in the app); the candidates
+    # for every job but the chat. The defaults the first time.
+    mindsets = Mindsets::Store.new(config.mindsets_dir, llms: config.llms.to_h { [_1.name, _1.data] }, default_llm: config.agent_llm,
+                                   rules: rules,
                                    definable: -> { Mindsets::DEFINABLE.merge(toolsets.active_all.to_h { [_1.name, _1.toolset] }) })
-    logger.info("mindsets: #{config.mindsets_dir}")
+    logger.info("mindsets: #{config.mindsets_dir}#{" (started with the defaults)" if mindsets.seed}")
     desk = TaskDesk.new(db: db, cleanser: cleanser, logger: logger)
     tools = Tools.new(db: db, assistant_name: persona.name, task_desk: desk, documents: documents,
                       sessions: sessions, mindsets: mindsets, credentials: credentials, toolsets: toolsets)
@@ -92,11 +93,11 @@ module Mio
       Agent.new(db: db, llm: llm_for, tools: tools, persona: persona, config: config, logger: logger, on_status: on_status,
                 on_record: on_record, sessions: sessions, web: WebTools.new(http: http, fetcher: fetcher))
     end
-    # Chooses a task's Mindset, on the router's endpoint.
-    router = Router.new(llm: llm_for, mindsets: mindsets, logger: logger)
+    # Chooses the Mindset of every job but the chat, on the router's endpoint.
+    router = Router.new(llm: llm_for, logger: logger)
     workers = config.workers.each_with_index.map do |takes, i|
       logger.info("worker-#{i + 1}: takes #{takes.join(", ")}")
-      Worker.new(db: db, agent_factory: factory, hub: hub, logger: logger, documents: documents, sessions: sessions, chats: chats,
+      Worker.new(db: db, agent_factory: factory, hub: hub, logger: logger, sessions: sessions, chats: chats,
                  takes: takes, mindsets: mindsets, router: router, name: "worker-#{i + 1}")
     end
     worker = Workers.new(workers, db: db, hub: hub, chats: chats).start

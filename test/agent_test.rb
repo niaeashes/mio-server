@@ -49,11 +49,10 @@ class AgentTest < Minitest::Test
 
     assert_equal %w[user assistant tool assistant tool assistant], @db.session_records([session]).map { _1["role"] }
     records = @db.session_records([session])
-    assert_equal %w[family model model model model model], records.map { _1["origin"] }
     assert_equal "search_history", records[1]["tool_calls"][0]["function"]["name"]
     assert_equal records[1]["tool_calls"][0]["id"], records[2]["tool_call_id"] # an id is given when the model gives none
     assert_equal "search_history", records[2]["name"]
-    assert_equal [true, false, false, false, false, true], records.map { _1["said"] }
+    assert_equal [true, false, false, false, false, true], records.map { Mio::Records.said_in_chat?(_1) }
     # Each was published as it was added (the family's message by Chats).
     assert_equal records.drop(1).map { _1["id"] }, @published.map { _1["id"] }
 
@@ -61,7 +60,8 @@ class AgentTest < Minitest::Test
     # Same system prompt and tools in every request.
     assert_equal 1, llm.requests.map { _1[:messages].first }.uniq.size
     assert llm.requests.all? { _1[:tools] == Mio::Mindsets::CHAT.definitions }
-    assert_equal %w[status read_history search_history fetch_events join_previous_session create_task], Mio::Mindsets::CHAT.tool_names
+    assert_equal %w[status read_history search_history get_task get_messages fetch_events join_previous_session create_task],
+                 Mio::Mindsets::CHAT.tool_names
     system = llm.requests.first[:messages].first["content"]
     assert_includes system, "Reply in your own voice, as yourself. About 80 characters; at most 160."
     assert_includes system, Mio::Mindsets::CHAT.prompt
@@ -77,11 +77,10 @@ class AgentTest < Minitest::Test
   def test_inside_has_no_web_tools
     names = ->(defs) { defs.map { _1.dig(:function, :name) } }
     [false, true].each do |tainted|
-      refute_includes names.(@tools.definitions("assistant", tainted:)), "web_search"
-      refute_includes names.(@tools.definitions("assistant", tainted:)), "web_fetch"
+      refute_includes names.(@tools.definitions("chat", tainted:)), "web_search"
+      refute_includes names.(@tools.definitions("chat", tainted:)), "web_fetch"
     end
-    assert_includes names.(@tools.definitions("assistant")), "create_task"
-    refute_includes names.(@tools.definitions("assistant")), "fetch_events" # the chat's only
+    assert_includes names.(@tools.definitions("chat")), "create_task"
     assert_includes @tools.call("web_search", { "query" => "x" }), "unknown tool"
     refute_match(/web_search|web_fetch/, Mio::Agent::RULES)
   end
@@ -104,12 +103,12 @@ class AgentTest < Minitest::Test
   # is not run again, it is told so.
   def test_a_call_cut_off_is_not_run_again
     rec = say(@chats, "Look up the weather")
-    @db.add_record(session_id: rec["session_id"], role: "assistant", origin: "model", content: "",
+    @db.add_record(session_id: rec["session_id"], role: "assistant", content: "",
                    tool_calls: [{ "id" => "c1", "function" => { "name" => "create_task", "arguments" => { "question" => "q" } } }])
     llm = FakeLLM.new(answer("Not sure it went through; shall I try again?"))
     agent(llm).run(claim)
     cut = @db.session_records([session])[2]
-    assert_equal ["tool", "system", "c1", "create_task", Mio::Agent::CUT_CALL], cut.values_at("role", "origin", "tool_call_id", "name", "content")
+    assert_equal ["tool", "c1", "create_task", Mio::Agent::CUT_CALL], cut.values_at("role", "tool_call_id", "name", "content")
     assert_empty @db.tasks # not run
     assert_equal Mio::Agent::CUT_CALL, llm.requests.first[:messages].last["content"]
   end
@@ -182,7 +181,7 @@ class AgentTest < Minitest::Test
   end
 
   def test_how_things_stand_is_asked_with_status_not_told_in_the_message
-    @db.add_task(scope: "external", proposed: { "question" => "Tomorrow's weather in Tokyo" }, origin: "chat")
+    @db.add_task(scope: "external", proposed: { "question" => "Tomorrow's weather in Tokyo" })
     assert_includes Mio::Agent::RULES, "check with status before saying"
     say(@chats, "Is any task under way?")
     llm = FakeLLM.new(tool_call("status", {}), answer("There's 1!"))
@@ -196,21 +195,24 @@ class AgentTest < Minitest::Test
   def test_history_tools_only_see_before_the_window
     t1 = exchange(@db, @chats, "Let's take next week's trip to LA", "LA, nice")
     t2 = exchange(@db, @chats, "Curry rice tonight", "Sounds good")
-    # Not said: an answer with tool calls, its result, a silent answer.
-    @db.add_record(session_id: session, role: "assistant", origin: "model", content: "LA, got it",
+    # Said: what Mio wrote alongside a tool call. Not said: a tool call with
+    # nothing written, its result, an answer that said nothing.
+    @db.add_record(session_id: session, role: "assistant", content: "LA, got it",
                    tool_calls: [{ "id" => "x", "function" => { "name" => "status", "arguments" => {} } }])
-    @db.add_record(session_id: session, role: "tool", origin: "model", content: "LA tool result", tool_call_id: "x", name: "status")
-    mio_said(@db, t2, Mio::Prompts::NOTHING_TO_SAY) # said: true is not up to the caller
+    @db.add_record(session_id: session, role: "tool", content: "LA tool result", tool_call_id: "x", name: "status")
+    @db.add_record(session_id: session, role: "assistant", content: "",
+                   tool_calls: [{ "id" => "y", "function" => { "name" => "status", "arguments" => {} } }])
+    mio_said(@db, t2, "")
     t3 = exchange(@db, @chats, "Find a hotel in LA", "Will do") # inside the visible window
     ctx = { before: t3["id"] }
-    @db.records.each { |r| assert_equal Mio::Records.said?(**r.slice("role", "origin", "content", "tool_calls").transform_keys(&:to_sym)), r["said"] unless r["content"] == Mio::Prompts::NOTHING_TO_SAY }
 
     out = @tools.call("read_history", {}, ctx)
     assert_match(/##{t1["id"]} \d{4}-\d\d-\d\d\(\w{3}\) \d\d:\d\d Emma: Let's take next week's trip/, out)
     assert_includes out, "Assistant: LA, nice" # no assistant name given to Tools
+    assert_includes out, "Assistant: LA, got it"
     refute_includes out, "hotel"
-    refute_includes out, "got it"
     refute_includes out, "tool result"
+    refute_match(/Assistant: $/, out)
 
     out = @tools.call("read_history", JSON.generate("before_id" => 9999, "n" => 1), ctx) # clamped to the window
     assert_includes out, "Curry rice"
@@ -222,10 +224,11 @@ class AgentTest < Minitest::Test
     assert_equal "There is no conversation before this.", @tools.call("read_history", { "before_id" => t1["id"] }, ctx)
 
     out = @tools.call("search_history", { "query" => "LA" }, ctx) # 2 chars: LIKE
-    assert_includes out, "Found 2"
+    assert_includes out, "Found 3"
     assert_includes out, "LA, nice"
+    assert_includes out, "LA, got it"
     refute_includes out, "hotel"
-    refute_includes out, "got it"
+    refute_includes out, "tool result"
     out = @tools.call("search_history", { "query" => "curry" }, ctx) # 3+ chars: FTS5 trigram
     assert_includes out, "##{t2["id"]} "
     out = @tools.call("search_history", { "query" => "curry　trip" }, ctx) # a full-width space separates terms too
@@ -290,17 +293,17 @@ class AgentTest < Minitest::Test
     agent(llm).run(claim)
     records = @db.session_records([session])
     # The event did not stop the answer it came during.
-    assert_equal [%w[user Hi], %w[assistant Hello!], ["assistant", ""], %w[tool], ["assistant", Mio::Prompts::NOTHING_TO_SAY]],
+    assert_equal [%w[user Hi], %w[assistant Hello!], ["assistant", ""], %w[tool], ["assistant", ""]], # saying nothing is nothing
                  records.map { [_1["role"], _1["content"]] }.each_with_index.map { |(r, c), i| i == 3 ? [r] : [r, c] }
     call, result = records[2], records[3]
-    assert_equal ["system", "fetch_events"], [call["origin"], call["tool_calls"][0]["function"]["name"]]
-    assert_equal ["system", call["tool_calls"][0]["id"], "fetch_events"], result.values_at("origin", "tool_call_id", "name")
+    assert_equal "fetch_events", call["tool_calls"][0]["function"]["name"]
+    assert_equal [call["tool_calls"][0]["id"], "fetch_events"], result.values_at("tool_call_id", "name")
     assert_equal [{ "event" => 1, "kind" => "task_finished", "task" => 1, "status" => "done" }],
                  JSON.parse(result["content"]).map { _1.except("at") }
     assert_equal %w[system user assistant assistant tool], llm.requests[1][:messages].map { _1["role"] }
-    refute records[4]["said"]
-    assert Mio::Records.json(records[4])["silent"]
-    refute Mio::Records.json(records[1])["silent"]
+    refute Mio::Records.said_in_chat?(records[2]) # the call that brought the events
+    refute Mio::Records.said_in_chat?(records[4])
+    assert Mio::Records.said_in_chat?(records[1])
     assert_equal [], JSON.parse(@tools.call("fetch_events", {}, { mindset: "chat", session: session })) # delivered once
   end
 end

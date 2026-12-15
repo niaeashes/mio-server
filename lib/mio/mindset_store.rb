@@ -4,115 +4,105 @@ require "time"
 
 module Mio
   module Mindsets
-    # Mindsets defined beside the built-in ones, as Markdown files (the
-    # original, like documents; read afresh every time):
-    #   proposed/<name>.md  written by propose_mindset; never used
-    #   active/<name>.md    approved by a family member in the app (or put
-    #                       there by hand)
+    # Every Mindset but the built-in ones (chat, router), as Markdown files
+    # in one directory (the original, like documents; read afresh every
+    # time): <dir>/<name>.md. They are all alike: the family makes, changes
+    # and removes them in the app, and every one that passes the checks is
+    # a candidate when a job's Mindset is chosen (Router). The directory
+    # starts with mindsets/defaults/*.md (assistant), copied once when it
+    # does not exist yet.
+    #
     # Front matter: description, toolsets, llm, max_tool_steps,
-    # timeout_seconds (and who proposed / approved it, when); the body is
+    # timeout_seconds (and who made / last changed it, when); the body is
     # the prompt. A file that fails the checks is listed with its error and
-    # never used. Only the family moves a file to active/: Mio proposes.
+    # never used.
     #
-    # A defined Mindset carries out tasks (Worker): its toolsets are
-    # those in DEFINABLE, and its prompt goes outside with it, so it is
-    # checked against the private terms like a task's content.
-    #
-    # Its llm is one of mio.yml's llms, which only the family writes; the
-    # endpoint sees the whole context, so one that touches the family's data
-    # must name an endpoint marked data: private there.
+    # Its prompt goes to its llm with every job, so it is checked against
+    # the private terms like a task's content. Its llm is one of mio.yml's
+    # llms, which only the family writes; the endpoint sees the whole
+    # context, so one that touches the family's data must run on an endpoint
+    # marked data: private there (its own llm, else agent.llm).
     class Store
-      STATES = %w[proposed active].freeze
       NAME = /\A[a-z][a-z0-9-]{1,39}\z/
-      # Built-in names a file may not take; a preset's (router) it may, to
-      # replace that preset.
-      RESERVED = (BUILT_IN.map(&:name) - PRESETS.keys).freeze
+      # The built-in ones, and the router's answer when none fits.
+      RESERVED = [*BUILT_IN.map(&:name), "none"].freeze
       MAX_DESCRIPTION_CHARS = 200
       MAX_PROMPT_CHARS = 4000
       MAX_TOOL_STEPS = 20
       MAX_TIMEOUT_SECONDS = 3600
-      META_KEYS = %w[description toolsets llm max_tool_steps timeout_seconds proposed_by proposed_at approved_by approved_at].freeze
+      # What a family member gives (the app), besides the name.
+      FIELDS = %w[description prompt toolsets llm max_tool_steps timeout_seconds].freeze
+      META_KEYS = %w[description toolsets llm max_tool_steps timeout_seconds created_by created_at updated_by updated_at].freeze
 
       attr_reader :dir
 
       # llms: {name => "private" / "public"}, mio.yml's llms and their data
-      # (a Mindset may name only those). rules: Privacy::Rules, for the
+      # (a Mindset may name only those). default_llm: the one a Mindset
+      # that names none runs on (agent.llm). rules: Privacy::Rules, for the
       # private terms (nil: not checked). definable: {name => Toolset} it
       # may be made of, or a callable giving it (toolsets approved later).
-      def initialize(dir, llms:, rules: nil, clock: -> { Time.now }, definable: DEFINABLE)
+      def initialize(dir, llms:, default_llm: nil, rules: nil, clock: -> { Time.now }, definable: DEFINABLE)
         @dir = dir
         @llms = llms
+        @default_llm = default_llm
         @definable = definable
         @rules = rules
         @clock = clock
       end
 
-      def dir_for(state) = File.join(@dir, state)
+      # What a Mindset may name: toolsets (the built-in ones it may be made
+      # of, and the family's active HTTP toolsets) and llms.
+      def definable_names = (@definable.respond_to?(:call) ? @definable.call : @definable).keys
 
-      # Writes a proposal (replacing an earlier proposal of the same name)
-      # and returns its Mindset; raises ArgumentError when it would not pass.
-      def propose(name:, description:, prompt:, toolsets: nil, llm: nil, max_tool_steps: nil, timeout_seconds: nil, proposed_by: nil)
-        meta = { "description" => description.to_s.gsub(/\s+/, " ").strip, "toolsets" => toolsets || Mindsets::DEFINABLE.keys,
-                 "llm" => llm, "max_tool_steps" => max_tool_steps, "timeout_seconds" => timeout_seconds,
-                 "proposed_by" => proposed_by, "proposed_at" => @clock.call.iso8601 }.compact
-        prompt = prompt.to_s.strip
-        mindset = build(name.to_s, meta, prompt)
-        write("proposed", name, meta, prompt)
-        mindset
+      def llm_names = @llms.keys
+
+      # The first time only (no directory yet): the defaults. A default the
+      # family removed later is not brought back.
+      def seed(from = DEFAULTS_DIR)
+        return false if File.directory?(@dir)
+        FileUtils.mkdir_p(@dir)
+        Dir.glob(File.join(from, "*.md")).each { FileUtils.cp(_1, @dir) } if File.directory?(from)
+        true
       end
 
-      # Every file in both states, with what follows from it (side, traits)
-      # or why it cannot be used (error). Without the prompt.
-      def list
-        STATES.flat_map do |state|
-          d = dir_for(state)
-          next [] unless File.directory?(d)
-          Dir.children(d).sort.filter_map do |file|
-            next unless file.end_with?(".md") && !file.start_with?(".")
-            entry(state, file.delete_suffix(".md"))&.except("prompt")
-          end
-        end
-      end
+      # Every file, with what follows from it (side, traits) or why it
+      # cannot be used (error). Without the prompt.
+      def list = names.filter_map { entry(_1)&.except("prompt") }
 
       # One file, with its prompt; nil when there is none.
-      def read(state, name)
-        entry(state, name)
-      end
+      def read(name) = entry(name)
 
-      # Every active Mindset that passes the checks.
-      def active_all
-        d = dir_for("active")
-        return [] unless File.directory?(d)
-        Dir.children(d).sort.filter_map { _1.end_with?(".md") && !_1.start_with?(".") && active(_1.delete_suffix(".md")) }
-      end
+      # Every Mindset that passes the checks: the candidates (Router).
+      def all = names.filter_map { get(_1) }
 
-      # The Mindset that runs under this name: the family's active one, else
-      # the preset of that name (also when the family's fails the checks), or nil.
-      def effective(name) = active(name) || PRESETS[name]
-
-      # An active Mindset that passes the checks, or nil.
-      def active(name)
-        meta, prompt = parse("active", name)
+      # The Mindset of this name, if it passes the checks; else nil.
+      def get(name)
+        meta, prompt = parse(name)
         meta && build(name, meta, prompt)
       rescue ArgumentError
         nil
       end
 
-      # Moves a proposal to active/ (replacing the active one of that name),
-      # checked again first. Returns the Mindset; raises ArgumentError.
-      def approve(name, by:)
-        meta, prompt = parse("proposed", name)
-        raise ArgumentError, "no proposal named #{name}" unless meta
-        mindset = build(name, meta, prompt)
-        meta = meta.merge("approved_by" => by, "approved_at" => @clock.call.iso8601)
-        write("active", name, meta, prompt)
-        File.delete(path("proposed", name))
-        mindset
+      # A new one. fields: FIELDS (string keys). Returns its entry; raises
+      # ArgumentError when it would not pass or the name is taken.
+      def create(name, fields, by: nil)
+        name = name.to_s
+        raise ArgumentError, "name: #{name} is taken" if path(name) && File.exist?(path(name))
+        now = @clock.call.iso8601
+        save(name, fields, "created_by" => by, "created_at" => now, "updated_by" => by, "updated_at" => now)
       end
 
-      # Deletes a proposal (declined) or an active Mindset (retired).
-      def remove(state, name)
-        p = path(state, name) or return false
+      # Replaces what it is (every field; one not given is unset). Returns
+      # its entry, or nil when there is none; raises ArgumentError when it
+      # would not pass (the file is left as it was).
+      def update(name, fields, by: nil)
+        meta, = parse(name)
+        return nil unless meta
+        save(name, fields, meta.slice("created_by", "created_at").merge("updated_by" => by, "updated_at" => @clock.call.iso8601))
+      end
+
+      def remove(name)
+        p = path(name) or return false
         return false unless File.file?(p) && !File.symlink?(p)
         File.delete(p)
         true
@@ -120,25 +110,46 @@ module Mio
 
       private
 
-      def path(state, name)
-        return nil unless STATES.include?(state) && name.is_a?(String) && NAME.match?(name)
-        File.join(dir_for(state), "#{name}.md")
+      def names
+        return [] unless File.directory?(@dir)
+        Dir.children(@dir).sort.filter_map { _1.end_with?(".md") && !_1.start_with?(".") ? _1.delete_suffix(".md") : nil }
+      end
+
+      def path(name)
+        return nil unless name.is_a?(String) && NAME.match?(name)
+        File.join(@dir, "#{name}.md")
       end
 
       # [meta, prompt], or nil when there is no such file.
-      def parse(state, name)
-        p = path(state, name) or return nil
+      def parse(name)
+        p = path(name) or return nil
         return nil if File.symlink?(p) || !File.file?(p)
         Mindsets.read_file(p)
       end
 
-      def entry(state, name)
-        meta, prompt = parse(state, name)
+      # Checked first; written only when it passes.
+      def save(name, fields, stamps)
+        f = fields.to_h.transform_keys(&:to_s)
+        unknown = f.keys - FIELDS - ["name"]
+        raise ArgumentError, "unknown fields: #{unknown.join(", ")}" unless unknown.empty?
+        meta = { "description" => f["description"].to_s.gsub(/\s+/, " ").strip, "toolsets" => f["toolsets"] || [],
+                 "llm" => blank(f["llm"]), "max_tool_steps" => f["max_tool_steps"], "timeout_seconds" => f["timeout_seconds"] }
+               .merge(stamps).compact
+        prompt = f["prompt"].to_s.strip
+        build(name, meta, prompt)
+        write(name, meta, prompt)
+        entry(name)
+      end
+
+      def blank(v) = v.to_s.strip.empty? ? nil : v.to_s.strip
+
+      def entry(name)
+        meta, prompt = parse(name)
         return nil unless meta
-        e = { "name" => name, "state" => state, "description" => meta["description"], "toolsets" => meta["toolsets"],
-              "llm" => meta["llm"], "max_tool_steps" => meta["max_tool_steps"], "timeout_seconds" => meta["timeout_seconds"],
-              "proposed_by" => meta["proposed_by"], "proposed_at" => meta["proposed_at"],
-              "approved_by" => meta["approved_by"], "approved_at" => meta["approved_at"], "prompt" => prompt }
+        e = { "name" => name, "description" => meta["description"], "toolsets" => meta["toolsets"], "llm" => meta["llm"],
+              "max_tool_steps" => meta["max_tool_steps"], "timeout_seconds" => meta["timeout_seconds"],
+              "created_by" => meta["created_by"], "created_at" => meta["created_at"],
+              "updated_by" => meta["updated_by"], "updated_at" => meta["updated_at"], "prompt" => prompt }
         m = build(name, meta, prompt)
         e.merge("side" => m.side, "traits" => m.traits, "error" => nil)
       rescue ArgumentError => err
@@ -158,7 +169,7 @@ module Mio
         raise ArgumentError, "prompt: at most #{MAX_PROMPT_CHARS} characters" if prompt.length > MAX_PROMPT_CHARS
         names = meta["toolsets"]
         definable = @definable.respond_to?(:call) ? @definable.call : @definable
-        # Empty is allowed: a Mindset may need no tools (the router).
+        # Empty is allowed: a Mindset may need no tools.
         raise ArgumentError, "toolsets: a list of names (#{definable.keys.join(", ")})" unless names.is_a?(Array)
         bad = names.map(&:to_s) - definable.keys
         raise ArgumentError, "toolsets: #{bad.join(", ")} cannot be used (only #{definable.keys.join(", ")})" unless bad.empty?
@@ -169,12 +180,10 @@ module Mio
         if @rules && (reason = (@rules.check({ "question" => prompt }) || @rules.check({ "question" => description })))
           raise ArgumentError, "it contains something that must not go outside (#{reason})"
         end
-        m = Mindset.new(name:, prompt:, toolsets: names.uniq.map { definable.fetch(_1.to_s) }, llm: llm&.to_s,
+        m = Mindset.new(name:, prompt:, toolsets: names.map(&:to_s).uniq.map { definable.fetch(_1) }, llm: llm&.to_s,
                         max_tool_steps: steps, timeout_seconds: timeout, description:)
-        if (preset = PRESETS[name]) && m.side != preset.side
-          raise ArgumentError, "it replaces the preset #{name}, which runs #{preset.side}; so must it"
-        end
-        if m.private_input? && @llms[llm.to_s] != "private"
+        runs_on = llm&.to_s || @default_llm
+        if m.private_input? && @llms[runs_on.to_s] != "private"
           raise ArgumentError, "llm: it touches the family's data, so it needs an endpoint marked data: private in mio.yml " \
                                "(#{@llms.select { _2 == "private" }.keys.join(", ").then { _1.empty? ? "none is" : _1 }})"
         end
@@ -189,12 +198,11 @@ module Mio
       end
 
       # To a temporary file first, then renamed (never read half-written).
-      def write(state, name, meta, prompt)
-        d = dir_for(state)
-        FileUtils.mkdir_p(d)
-        tmp = File.join(d, ".#{name}.#{Process.pid}.#{Thread.current.object_id}.tmp")
+      def write(name, meta, prompt)
+        FileUtils.mkdir_p(@dir)
+        tmp = File.join(@dir, ".#{name}.#{Process.pid}.#{Thread.current.object_id}.tmp")
         File.write(tmp, "#{YAML.dump(meta)}---\n#{prompt}\n")
-        File.rename(tmp, path(state, name))
+        File.rename(tmp, path(name))
       ensure
         FileUtils.rm_f(tmp) if tmp && File.exist?(tmp)
       end

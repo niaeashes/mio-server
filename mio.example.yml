@@ -43,10 +43,10 @@ documents:
   dir: data/documents            # Markdown files in unchecked/ checked/ quarantine/; the files are the original
 
 mindsets:
-  dir: data/mindsets             # proposed/ (written by Mio) and active/ (approved in the app, or put there by hand)
+  dir: data/mindsets             # one <name>.md each, made in the app (or by hand); starts with mindsets/defaults/ (assistant)
 
 toolsets:
-  dir: data/toolsets             # HTTP APIs as tools (web search too: ask Mio for the tavily practice): proposed/ and active/
+  dir: data/toolsets             # HTTP APIs as tools (web search too): proposed/ and active/
 
 credentials:                     # API keys the family enters in the app (asked for in the chat)
   key_file: data/credentials.key # encrypts them in the DB; made (mode 600) when missing. MIO_CREDENTIALS_KEY (base64 of 32 bytes) wins

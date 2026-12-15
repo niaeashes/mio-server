@@ -67,8 +67,8 @@ module Mio
 
     # content: {question, urls}. url_sources: {url => message id}, kept
     # inside the house only. Returns the saved task.
-    def create(content, origin:, origin_job_id: nil, requested_by: nil, reply_to: nil, url_sources: nil)
-      task = @db.add_task(scope: "external", proposed: content, origin: origin, origin_job_id: origin_job_id,
+    def create(content, origin_job_id: nil, requested_by: nil, reply_to: nil, url_sources: nil)
+      task = @db.add_task(scope: "external", proposed: content, origin_job_id: origin_job_id,
                           requested_by: requested_by, reply_to: reply_to, url_sources: url_sources)
       verdict = @cleanser.check(content)
       if verdict[:blocked]

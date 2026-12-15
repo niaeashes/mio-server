@@ -171,7 +171,7 @@ module Mio
     # Documents, one Markdown file each, in unchecked/ checked/ quarantine/;
     # the original, edited by hand freely.
     def documents_dir = project_path(@documents["dir"])
-    # Defined Mindsets, in proposed/ and active/ (Mindsets::Store).
+    # The Mindsets but the built-in ones, one file each (Mindsets::Store).
     def mindsets_dir = project_path(@mindsets["dir"])
     # The family's HTTP toolsets, in proposed/ and active/ (HTTPToolset::Store).
     def toolsets_dir = project_path(@toolsets["dir"])

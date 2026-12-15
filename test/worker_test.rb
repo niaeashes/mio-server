@@ -7,18 +7,15 @@ class WorkerTest < Minitest::Test
 
   def setup
     @db = Mio::DB.new(":memory:")
-    @dir = Dir.mktmpdir
-    @documents = Mio::Documents.new(File.join(@dir, "documents"))
     @chats = chats_for(@db)
   end
 
   def teardown
     @workers&.each { |w| w.instance_variable_get(:@thread)&.kill; w.instance_variable_get(:@watcher)&.kill }
-    FileUtils.rm_rf(@dir)
   end
 
   def queue_task(question = "Weather in Tokyo")
-    task = @db.add_task(scope: "external", proposed: { "question" => question }, origin: "chat")
+    task = @db.add_task(scope: "external", proposed: { "question" => question })
     @db.cleanse_task(task["id"], { "question" => question, "urls" => [] })
     @db.queue_task(task["id"], input: Mio::Prompts.task_input({ "question" => question }))
     task["id"]
@@ -33,12 +30,12 @@ class WorkerTest < Minitest::Test
       @ran << job["id"]
       return @agent.run(job, mindset) unless mindset.name == "chat"
       @db.take_events(job["session"])
-      @db.add_record(session_id: job["session"], role: "assistant", origin: "model", content: "Hello", said: true)
+      @db.add_record(session_id: job["session"], role: "assistant", content: "Hello")
     end
   end
 
   # A model whose first call hangs until it is interrupted; the calls after
-  # answer at once: the task's job writes its result, the check judges it.
+  # answer at once: the task's job looks something up, then ends.
   class HangingLLM
     include TestHelpers
     attr_reader :calls
@@ -51,18 +48,17 @@ class WorkerTest < Minitest::Test
         @entered << true
         sleep
       end
-      [write_document("# Weather\n## Conclusion\nSunny"), answer("Done"),
-       tool_call("judge_document", { "verdict" => "checked" }), answer("Done")][@calls - 2] or raise "no more"
+      [tool_call("web_fetch", { "url" => "https://x.example/" }), answer("Done")][@calls - 2] or raise "no more"
     end
   end
 
   def worker(takes, ran: [], llm: FakeLLM.new)
     agent = lambda do
-      Mio::Agent.new(db: @db, llm: Mio::Inferences::Meter.new(llm, db: @db, name: "local"), tools: Mio::Tools.new(db: @db, documents: @documents),
+      Mio::Agent.new(db: @db, llm: Mio::Inferences::Meter.new(llm, db: @db, name: "local"), tools: Mio::Tools.new(db: @db),
                      persona: Mio::Persona.new(""), config: default_config)
     end
     w = Mio::Worker.new(db: @db, agent_factory: ->(*) { Runner.new(@db, ran, agent.call) }, hub: Mio::Hub.new, logger: Logger.new(File::NULL),
-                        documents: @documents, chats: @chats, takes: takes, mindsets: ActiveMindsets.new([WEB_READING]))
+                        chats: @chats, takes: takes, mindsets: StoreOf.new([WEB_READING]))
     (@workers ||= []) << w
     w
   end
@@ -80,7 +76,7 @@ class WorkerTest < Minitest::Test
     assert_equal "chat", @db.claim_job(priorities: %w[high middle])["mindset"] # newer, but higher
     assert_nil @db.claim_job(priorities: %w[high])
     assert_equal 1, @db.claim_job(priorities: %w[middle low])["id"]
-    assert_raises(ArgumentError) { @db.enqueue(mindset: "assistant", input: "x", priority: "urgent") }
+    assert_raises(ArgumentError) { @db.enqueue(mindset: "web-reading", input: "x", priority: "urgent") }
     assert_raises(ArgumentError) { worker(%w[urgent]) }
   end
 
@@ -100,12 +96,11 @@ class WorkerTest < Minitest::Test
     w.wake
     chat = @db.latest_chat_job
     wait_until { ran.include?(chat["id"]) }
-    # Then the task's job again, its check after it, and the task is done.
+    # Then the task's job again, and the task is done.
     wait_until { @db.task(id)["status"] == "done" }
-    assert_equal 5, llm.calls
+    assert_equal 3, llm.calls
     assert_equal "done", @db.job(1)["status"]
     assert_equal [1, chat["id"], 1], ran.first(3) # given up for the chat, then run again
-    assert_equal "checked", @documents.locate(@db.task(id)["document"])
     assert_equal 2, @db.inferences(job_id: 1).size # the call given up is not recorded
   end
 

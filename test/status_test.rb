@@ -25,7 +25,7 @@ class StatusTest < Minitest::Test
   end
 
   def task(question, status:, **values)
-    t = @db.add_task(scope: "external", proposed: { "question" => "#{question} (proposed)" }, origin: "chat",
+    t = @db.add_task(scope: "external", proposed: { "question" => "#{question} (proposed)" },
                      requested_by: "Emma")
     content = status == "blocked" ? nil : JSON.generate({ "question" => question, "urls" => [] })
     raw.execute("UPDATE tasks SET status = ?, content = ?, blocked_reason = ?, document = ?, error = ?, finished_at = ? WHERE id = ?",
@@ -94,7 +94,7 @@ class StatusTest < Minitest::Test
 
   def test_any_job_may_read_it
     [[1, false], [0, false], [0, true]].each do |message_id, tainted|
-      assert_includes @tools.definitions("assistant", tainted:).map { _1.dig(:function, :name) }, "status"
+      assert_includes @tools.definitions("chat", tainted:).map { _1.dig(:function, :name) }, "status"
       refute_includes @tools.call("status", {}, { message_id:, tainted: }), "Error"
     end
     assert_includes @tools.call("status", {}), "# Jobs\n0 running, 0 queued, 0 failed in the last 24 hours"

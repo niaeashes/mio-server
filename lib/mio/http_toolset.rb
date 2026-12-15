@@ -6,7 +6,7 @@ require_relative "credentials"
 
 module Mio
   # An HTTP API made into a toolset by a definition (a file in the family's
-  # toolsets, HTTPToolset::Store, often first written by a practice):
+  # toolsets, HTTPToolset::Store):
   # like an MCP server, a list of tools and a way to call one by name, but
   # every request is fixed by the file. The model gives only the arguments
   # its parameters declare; the method, the path and the origin are the

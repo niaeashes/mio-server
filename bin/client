@@ -32,7 +32,7 @@ module MioClient
       name: "send_message",
       description: "Post a chat message to Mio as the signed-in family member (POST /api/messages), then wait until " \
                    "the chat has answered it: returns the message's record and every record of the chat after it (Mio's " \
-                   "tool calls and their results, events, the reply; an answer with silent: true is not shown in the app). " \
+                   "tool calls and their results, events, the reply; an answer with no content is not shown in the app). " \
                    "replied is false if the chat was still working after wait_seconds (use get_records with after to " \
                    "catch up); state is the chat's state then (waiting: done; failed: it could not answer).",
       inputSchema: {
@@ -61,9 +61,11 @@ module MioClient
       name: "api",
       description: "Any other call of the JSON API, as the app makes it. Paths: GET /api/session, /api/status " \
                    "(jobs, usage, chat), /api/records?session=&after=&limit=, /api/tasks, /api/logs?session=&before=&after=&limit=, /api/documents, " \
-                   "/api/documents/<state>/<name>, /api/mindsets, /api/mindsets/<state>/<name>, " \
-                   "POST /api/mindsets/proposed/<name>/approve, DELETE /api/mindsets/<state>/<name>, the same for " \
-                   "/api/toolsets, GET /api/credentials, PUT /api/credentials/<name> {value, expires_at?}, " \
+                   "/api/documents/<state>/<name>, GET /api/mindsets (with the toolsets and llms a mindset may name), " \
+                   "POST /api/mindsets {name, description, prompt, toolsets?, llm?, max_tool_steps?, timeout_seconds?}, " \
+                   "GET / PUT (every field but name) / DELETE /api/mindsets/<name>, GET /api/toolsets, " \
+                   "/api/toolsets/<state>/<name>, POST /api/toolsets/proposed/<name>/approve, DELETE /api/toolsets/<state>/<name>, " \
+                   "GET /api/credentials, PUT /api/credentials/<name> {value, expires_at?}, " \
                    "DELETE /api/credentials/<name>, GET /api/auth/devices, POST /api/invites, GET /api/version. " \
                    "/api/events (SSE) is not available here.",
       inputSchema: {
