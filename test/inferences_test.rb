@@ -133,13 +133,13 @@ class InferencesTest < Minitest::Test
     tools = Mio::Tools.new(db: @db, task_desk: Mio::TaskDesk.new(db: @db))
     say(chats_for(@db), "Look it up")
     chat = @db.claim_job
-    agent = Mio::Agent.new(db: @db, llm: llm.(tool_call("create_task", { "question" => "q" }), answer("a")),
+    agent = Mio::Agent.new(db: @db, llm: llm.(tool_call("status", {}), tool_call("create_task", { "question" => "q" }), answer("a")),
                            tools: tools, persona: persona, config: default_config)
     agent.run(chat)
     model = llm.(tool_call("web_fetch", { "url" => "https://x.example/" }), answer("Done"))
     outside = @db.claim_job
     outside_worker(db: @db, mindsets: StoreOf.new([WEB_READING]), llm: model).run(outside)
     got = @db.inferences.map { _1.values_at("job_id", "stage") }
-    assert_equal [[chat["id"], "tools"], [chat["id"], "tools"], [outside["id"], "tools"], [outside["id"], "tools"]], got
+    assert_equal [*[[chat["id"], "tools"]] * 3, [outside["id"], "tools"], [outside["id"], "tools"]], got
   end
 end

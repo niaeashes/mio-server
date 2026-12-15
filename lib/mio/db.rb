@@ -726,6 +726,15 @@ module Mio
       sync { @db.get_first_value("SELECT COUNT(*) FROM tasks WHERE origin_job_id = ? AND created_at >= ?", [job_id, since]) }
     end
 
+    # Whether the job got a result of the tool `name` since `since` (as
+    # tasks_since).
+    def called_since?(job_id, name, since)
+      sync do
+        !@db.get_first_value("SELECT 1 FROM records WHERE job_id = ? AND role = 'tool' AND name = ? AND created_at >= ? LIMIT 1",
+                             [job_id, name, since]).nil?
+      end
+    end
+
     # Ends the task (done / failed); with job_id, its job too (it ends with
     # the task).
     def end_task(task_id, status:, error: nil, job_id: nil)
