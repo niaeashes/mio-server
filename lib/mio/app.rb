@@ -246,8 +246,7 @@ module Mio
     def logs_json(params)
       int = ->(key) { params[key].to_s.match?(/\A\d+\z/) ? params[key].to_i : nil }
       limit = (int.("limit") || LOGS).clamp(1, MAX_LOGS)
-      # A session joined into another: its lines are there now.
-      lines = @db.logs(session: @sessions.resolve(int.("session")), before: int.("before"), after: int.("after"), limit: limit)
+      lines = @db.logs(session: int.("session"), before: int.("before"), after: int.("after"), limit: limit)
       { logs: lines.map { _1.slice(*LOG_KEYS) }, sessions: @sessions.summaries(lines.map { _1["session"] }) }
     end
 

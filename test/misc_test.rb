@@ -73,7 +73,7 @@ class MiscTest < Minitest::Test
     app = signed_in_app(db: db, hub: Mio::Hub.new, worker: nil, persona: persona)
     chats = chats_for(db)
     first = exchange(db, chats, "Hi", "Hello")
-    verdict = db.add_session["id"]
+    verdict = db.new_session
     db.add_record(session_id: verdict, role: "user", origin: "system", content: "a document")
     last = say(chats, "Bye")
     get = ->(p) { JSON.parse(app.call(Rack::MockRequest.env_for(p))[2].join)["records"] }

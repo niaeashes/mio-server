@@ -71,13 +71,13 @@ class LogsTest < Minitest::Test
                    web: Mio::WebTools.new(http: { "tavily" => search }))
       .run(task_job)
     outside_session = @db.job(task_job["id"])["session"]
-    assert_equal chat_session, @db.session(outside_session)["parent_id"]
+    assert_equal chat_session, sessions.parent(@db.job(task_job["id"]))
     refute @db.chat_session?(outside_session)
 
     check = @db.claim_job # its document is checked
     worker.(FakeLLM.new(tool_call("judge_document", { "verdict" => "checked" }), answer("Done"))).send(:run, check)
     check_session = @db.job(check["id"])["session"]
-    assert_equal chat_session, @db.session(check_session)["parent_id"]
+    assert_equal chat_session, sessions.parent(@db.job(check["id"]))
     assert_equal 3, [chat_session, outside_session, check_session].uniq.size
 
     assert(@db.logs(session: chat_session).any? { _1["text"].start_with?("tool create_task") })

@@ -72,7 +72,7 @@ module Mio
     def expired?(job)
       return false if job["status"] == "running"
       last = @db.last_said(job["session"])
-      at = last ? last["created_at"] : @db.session(job["session"])["started_at"]
+      at = last ? last["created_at"] : job["created_at"]
       @clock.call - Time.iso8601(at) >= @sessions.gap_minutes * 60
     end
 
@@ -147,7 +147,7 @@ module Mio
     def open
       job = current
       return job if job
-      session = @db.add_session["id"]
+      session = @db.new_session
       id = @db.enqueue(mindset: Mindsets::CHAT.name, session: session, priority: "high")
       @db.end_chat_jobs(except: id)
       @logger&.info("chat job #{id} started in session #{session}")

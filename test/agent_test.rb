@@ -141,16 +141,16 @@ class AgentTest < Minitest::Test
     window = -> { a.window(session, @db.session_records([session])) }
 
     assert_equal 6, window.call.size # 3 units fit in 2x
-    assert_nil @db.session(session)["window_start"]
+    assert_nil @db.window_start(session)
 
     t4 = exchange(@db, @chats, "a" * 80, "b" * 80) # 4 units > 2x -> cut back to the budget (1 unit)
     assert_equal [t4["id"]], window.call.map { _1["id"] }.first(1)
     assert_equal 2, window.call.size
-    assert_equal t4["id"], @db.session(session)["window_start"]
+    assert_equal t4["id"], @db.window_start(session)
 
     exchange(@db, @chats, "a" * 80, "b" * 80) # the window grows again from t4 instead of sliding
     assert_equal 4, window.call.size
-    assert_equal t4["id"], @db.session(session)["window_start"]
+    assert_equal t4["id"], @db.window_start(session)
 
     say(@chats, "That thing earlier")
     llm = FakeLLM.new(answer("Final"))
