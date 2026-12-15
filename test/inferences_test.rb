@@ -130,8 +130,7 @@ class InferencesTest < Minitest::Test
 
   def test_every_stage_of_a_round_is_recorded
     llm = ->(*answers) { Mio::Inferences::Meter.new(FakeLLM.new(*answers), db: @db, name: "local") }
-    cleanser = Mio::Privacy::Cleanser.new(rules: Mio::Privacy::Rules.new, llm: llm.(answer('{"verdict":"ok"}')))
-    tools = Mio::Tools.new(db: @db, task_desk: Mio::TaskDesk.new(db: @db, cleanser: cleanser))
+    tools = Mio::Tools.new(db: @db, task_desk: Mio::TaskDesk.new(db: @db))
     say(chats_for(@db), "Look it up")
     chat = @db.claim_job
     agent = Mio::Agent.new(db: @db, llm: llm.(tool_call("create_task", { "question" => "q" }), answer("a")),
@@ -141,6 +140,6 @@ class InferencesTest < Minitest::Test
     outside = @db.claim_job
     outside_worker(db: @db, mindsets: StoreOf.new([WEB_READING]), llm: model).run(outside)
     got = @db.inferences.map { _1.values_at("job_id", "stage") }
-    assert_equal [[chat["id"], "tools"], [chat["id"], "cleanse"], [chat["id"], "tools"], [outside["id"], "tools"], [outside["id"], "tools"]], got
+    assert_equal [[chat["id"], "tools"], [chat["id"], "tools"], [outside["id"], "tools"], [outside["id"], "tools"]], got
   end
 end

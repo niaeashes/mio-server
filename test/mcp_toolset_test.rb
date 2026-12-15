@@ -1,0 +1,202 @@
+require_relative "test_helper"
+
+class MCPToolsetTest < Minitest::Test
+  include TestHelpers
+  M = Mio::MCPToolset
+
+  KEY = "tvly-0123456789abcdef"
+
+  DEFINITION = <<~YAML
+    name: search
+    type: mcp
+    description: Web search by an MCP server
+    url: https://mcp.example.com/mcp/
+    credential:
+      purpose: Web search key
+    traits:
+      private_input: false
+      effect: read
+  YAML
+
+  LISTED = [
+    { "name" => "web-search", "description" => "Searches the Web.",
+      "inputSchema" => { "type" => "object", "properties" => { "query" => { "type" => "string" } }, "required" => ["query"] } },
+    { "name" => "ping", "description" => "x" * 2000 },
+  ].freeze
+
+  # A Streamable HTTP MCP server: answers initialize as an event stream
+  # with a session, the notification with 202, the rest as JSON.
+  class FakeServer
+    Reply = Struct.new(:code, :body, :headers) do
+      def each_header(&) = headers.each(&)
+    end
+
+    attr_reader :seen
+
+    def initialize(tools: LISTED, call: nil)
+      @tools = tools
+      @call = call || ->(args) { { "content" => [{ "type" => "text", "text" => "Found: #{args["query"]} at https://news.example/a." }] } }
+      @seen = []
+    end
+
+    def request(req)
+      msg = JSON.parse(req.body)
+      @seen << { "method" => msg["method"], "auth" => req["Authorization"], "session" => req["Mcp-Session-Id"],
+                 "version" => req["MCP-Protocol-Version"], "accept" => req["Accept"], "host" => req.uri&.host }
+      case msg["method"]
+      when "initialize"
+        result = { "protocolVersion" => M::PROTOCOL_VERSION, "capabilities" => { "tools" => {} }, "serverInfo" => { "name" => "fake" } }
+        sse(msg["id"], result, "mcp-session-id" => "s-1")
+      when "notifications/initialized" then Reply.new("202", "", {})
+      when "tools/list" then json(msg["id"], { "tools" => @tools })
+      when "tools/call" then sse(msg["id"], @call.call(msg.dig("params", "arguments")))
+      else json(msg["id"], nil, error: { "code" => -32_601, "message" => "no such method" })
+      end
+    end
+
+    def json(id, result, error: nil)
+      Reply.new("200", JSON.generate({ "jsonrpc" => "2.0", "id" => id }.merge(error ? { "error" => error } : { "result" => result })),
+                { "content-type" => "application/json" })
+    end
+
+    # A notification first, then the answer, as a server may stream them.
+    def sse(id, result, headers = {})
+      body = "event: message\ndata: #{JSON.generate({ "jsonrpc" => "2.0", "method" => "notifications/progress", "params" => {} })}\n\n" \
+             "event: message\ndata: #{JSON.generate({ "jsonrpc" => "2.0", "id" => id, "result" => result })}\n\n"
+      Reply.new("200", body, { "content-type" => "text/event-stream" }.merge(headers))
+    end
+  end
+
+  def setup
+    @db = Mio::DB.new(":memory:")
+    @dir = Dir.mktmpdir
+    @toolsets = Mio::HTTPToolset::Store.new(File.join(@dir, "toolsets"), reserved: Mio::Mindsets::TOOLSETS.map(&:name),
+                                            builtin_tools: Mio::Mindsets.catalog.map { _1.dig(:function, :name) })
+    @credentials = Mio::Credentials::Store.new(db: @db, cipher: Mio::Credentials::Cipher.new("k" * 32),
+                                               slots: -> { @toolsets.active_all.filter_map(&:slot) })
+  end
+
+  def teardown = FileUtils.rm_rf(@dir)
+
+  def with_server(server)
+    original = Net::HTTP.method(:start)
+    hosts = []
+    Net::HTTP.define_singleton_method(:start) do |host, port, **_opts, &blk|
+      hosts << [host, port]
+      blk.call(server)
+    end
+    yield
+    hosts
+  ensure
+    Net::HTTP.define_singleton_method(:start, original)
+  end
+
+  def set_key
+    @credentials.request("search")
+    @credentials.set("search", KEY, by: "Emma")
+  end
+
+  def tools = Mio::Tools.new(db: @db, toolsets: @toolsets, credentials: @credentials)
+
+  # Saved before its key: no tools yet, and nothing goes out. Once the key
+  # is set, its tools are listed and pinned in the file; only those are
+  # offered, and a call goes to the server with the key in the header.
+  def test_tools_are_pinned_when_the_key_is_entered_and_called
+    server = FakeServer.new
+    hosts = with_server(server) { assert_includes tools.save_toolset(DEFINITION), "tools: none yet" }
+    assert_empty hosts
+    assert_equal ["mcp", "https://mcp.example.com", [], "search"],
+                 @toolsets.list.first.values_at("type", "origin", "tools", "credential")
+
+    set_key
+    with_server(server) { @toolsets.pin_tools("search", credentials: @credentials) }
+    d = @toolsets.active("search")
+    assert_equal %w[web-search ping], d.tools.keys
+    assert_equal M::MAX_DESCRIPTION_CHARS, d.tools["ping"].description.length # what the server says is cut
+    assert_equal({ "type" => "object", "properties" => {} }, d.tools["ping"].parameters)
+    assert_includes @toolsets.read("active", "search")["definition"], "name: web-search" # pinned in the file
+    assert_equal ["external", false, true, "read"], d.toolset.then { [_1.egress.to_s, _1.private_input, _1.untrusted_output, _1.effect.to_s] }
+
+    # A job calls it: one session each time.
+    server.seen.clear
+    mindset = Mio::Mindsets::Mindset.new(name: "m", toolsets: [d.toolset, Mio::Mindsets::FETCH])
+    web = Mio::WebTools.new(http: { "search" => d.client(credentials: @credentials) }, fetcher: FakeFetcher.new)
+    state = Mio::WebTools.state
+    out = nil
+    with_server(server) { out = web.call("web-search", { "query" => "tokyo", "extra" => "dropped" }, mindset: mindset, state: state) }
+    assert_equal "Found: tokyo at https://news.example/a.", out
+    assert_equal %w[initialize notifications/initialized tools/call], server.seen.map { _1["method"] }
+    assert server.seen.all? { _1["auth"] == "Bearer #{KEY}" && _1["host"] == "mcp.example.com" }
+    assert_equal [nil, "s-1", "s-1"], server.seen.map { _1["session"] }
+    assert_equal [nil, M::PROTOCOL_VERSION, M::PROTOCOL_VERSION], server.seen.map { _1["version"] }
+    assert_equal "application/json, text/event-stream", server.seen.first["accept"]
+    # A URL in what it gave may be fetched now.
+    assert_equal ["https://news.example/a"], state["allowed"]
+    assert_equal 1, @db.credential_uses("search").count { _1["tool"] == "web-search" }
+  end
+
+  def test_saved_with_its_key_set_lists_its_tools_at_once
+    @toolsets.register(DEFINITION)
+    set_key
+    out = nil
+    with_server(FakeServer.new) { out = tools.save_toolset(DEFINITION) }
+    assert_includes out, "Saved toolset search (https://mcp.example.com; tools: web-search, ping;"
+  end
+
+  # The app lists them as the key is entered.
+  def test_the_app_pins_the_tools_as_the_key_is_entered
+    @toolsets.register(DEFINITION)
+    @credentials.request("search")
+    app = signed_in_app(db: @db, hub: Mio::Hub.new, worker: nil, persona: persona, credentials: @credentials, toolsets: @toolsets)
+    status = nil
+    with_server(FakeServer.new) do
+      status, = app.call(Rack::MockRequest.env_for("/api/credentials/search", method: "PUT", input: JSON.generate(value: KEY)))
+    end
+    assert_equal 200, status
+    assert_equal %w[web-search ping], @toolsets.active("search").tools.keys
+    # A server that cannot be reached leaves the key set and the tools as they were.
+    with_server(Class.new { def request(_) = raise(Errno::ECONNREFUSED) }.new) do
+      status, = app.call(Rack::MockRequest.env_for("/api/credentials/search", method: "PUT", input: JSON.generate(value: KEY)))
+    end
+    assert_equal 200, status
+    assert_equal %w[web-search ping], @toolsets.active("search").tools.keys
+  end
+
+  def test_what_goes_wrong_is_told
+    @toolsets.register(DEFINITION)
+    client = @toolsets.active("search").client(credentials: @credentials)
+    e = assert_raises(M::Error) { client.list_tools }
+    assert_includes e.message, "the search credential is not set"
+
+    set_key
+    with_server(FakeServer.new) { @toolsets.pin_tools("search", credentials: @credentials) }
+    d = @toolsets.active("search")
+    failing = FakeServer.new(call: ->(_) { { "isError" => true, "content" => [{ "type" => "text", "text" => "quota exceeded" }] } })
+    with_server(failing) do
+      assert_includes assert_raises(M::Error) { d.client(credentials: @credentials).call("web-search", { "query" => "q" }) }.message,
+                      "quota exceeded"
+      assert_includes assert_raises(M::Error) { d.client(credentials: @credentials).call("web-search", {}) }.message, "query is required"
+      assert_includes assert_raises(M::Error) { d.client(credentials: @credentials).call("nope", {}) }.message, "has no tool nope"
+    end
+    many = FakeServer.new(tools: Array.new(M::MAX_TOOLS + 1) { { "name" => "t#{_1}" } })
+    with_server(many) { assert_raises(M::Error) { @toolsets.pin_tools("search", credentials: @credentials) } }
+    bad = FakeServer.new(tools: [{ "name" => "web_fetch" }]) # a built-in tool's name
+    with_server(bad) do
+      assert_includes assert_raises(Mio::HTTPToolset::Error) { @toolsets.pin_tools("search", credentials: @credentials) }.message, "built in"
+    end
+    assert_equal %w[web-search ping], @toolsets.active("search").tools.keys # left as it was
+  end
+
+  def test_what_a_file_may_not_say
+    bad = {
+      DEFINITION.sub("https://mcp.example.com/mcp/", "http://mcp.example.com/mcp/") => "url",
+      DEFINITION.sub("/mcp/", "/mcp/?key=1") => "without a query",
+      DEFINITION.sub("  effect: read", "  effect: maybe") => "effect",
+      "#{DEFINITION}tools:\n  - name: \"a b\"\n" => "not a tool name",
+      "#{DEFINITION}tools:\n  - name: a\n    parameters: { type: string }\n" => "an object schema",
+    }
+    bad.each do |text, why|
+      assert_includes assert_raises(Mio::HTTPToolset::Error, why) { @toolsets.register(text) }.message, why
+    end
+  end
+end

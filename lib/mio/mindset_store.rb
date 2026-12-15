@@ -6,7 +6,7 @@ module Mio
   module Mindsets
     # Every Mindset but the built-in ones (chat, router), as Markdown files
     # in one directory (the original, like documents; read afresh every
-    # time): <dir>/<name>.md. They are all alike: the family makes, changes
+    # time): <dir>/<name>.md. They are all alike: the user makes, changes
     # and removes them in the app, and every one that passes the checks is
     # a candidate when a job's Mindset is chosen (Router). The directory
     # starts with mindsets/defaults/*.md (assistant), copied once when it
@@ -19,8 +19,8 @@ module Mio
     #
     # Its prompt goes to its llm with every job, so it is checked against
     # the private terms like a task's content. Its llm is one of mio.yml's
-    # llms, which only the family writes; the endpoint sees the whole
-    # context, so one that touches the family's data must run on an endpoint
+    # llms, which only the user writes; the endpoint sees the whole
+    # context, so one that touches the user's data must run on an endpoint
     # marked data: private there (its own llm, else agent.llm).
     class Store
       NAME = /\A[a-z][a-z0-9-]{1,39}\z/
@@ -30,7 +30,7 @@ module Mio
       MAX_PROMPT_CHARS = 4000
       MAX_TOOL_STEPS = 20
       MAX_TIMEOUT_SECONDS = 3600
-      # What a family member gives (the app), besides the name.
+      # What a user gives (the app), besides the name.
       FIELDS = %w[description prompt toolsets llm max_tool_steps timeout_seconds].freeze
       META_KEYS = %w[description toolsets llm max_tool_steps timeout_seconds created_by created_at updated_by updated_at].freeze
 
@@ -41,7 +41,7 @@ module Mio
       # that names none runs on (agent.llm). rules: Privacy::Rules, for the
       # private terms (nil: not checked). definable: {name => Toolset} it
       # may be made of, or a callable giving it (toolsets approved later).
-      def initialize(dir, llms:, default_llm: nil, rules: nil, clock: -> { Time.now }, definable: DEFINABLE)
+      def initialize(dir, llms:, default_llm: nil, rules: nil, clock: -> { Time.now }, definable: Mindsets.by_name)
         @dir = dir
         @llms = llms
         @default_llm = default_llm
@@ -51,13 +51,13 @@ module Mio
       end
 
       # What a Mindset may name: toolsets (the built-in ones it may be made
-      # of, and the family's active HTTP toolsets) and llms.
+      # of, and the user's active HTTP toolsets) and llms.
       def definable_names = (@definable.respond_to?(:call) ? @definable.call : @definable).keys
 
       def llm_names = @llms.keys
 
       # The first time only (no directory yet): the defaults. A default the
-      # family removed later is not brought back.
+      # user removed later is not brought back.
       def seed(from = DEFAULTS_DIR)
         return false if File.directory?(@dir)
         FileUtils.mkdir_p(@dir)
@@ -184,7 +184,7 @@ module Mio
                         max_tool_steps: steps, timeout_seconds: timeout, description:)
         runs_on = llm&.to_s || @default_llm
         if m.private_input? && @llms[runs_on.to_s] != "private"
-          raise ArgumentError, "llm: it touches the family's data, so it needs an endpoint marked data: private in mio.yml " \
+          raise ArgumentError, "llm: it touches the user's data, so it needs an endpoint marked data: private in mio.yml " \
                                "(#{@llms.select { _2 == "private" }.keys.join(", ").then { _1.empty? ? "none is" : _1 }})"
         end
         m

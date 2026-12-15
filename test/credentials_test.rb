@@ -153,28 +153,41 @@ class CredentialsTest < Minitest::Test
     assert_equal "Bearer #{KEY}", sent.first["Authorization"]
   end
 
-  # --- the chat asks; the app enters ---
+  # --- a job asks; the chat tells; the app enters ---
 
-  def tools = Mio::Tools.new(db: @db, credentials: @store)
+  ABOUT = { "name" => "tavily", "about" => "An API key for Tavily web search. Sign up and copy it.", "url" => "https://app.tavily.com" }.freeze
 
-  # The form is the call itself, in the chat's record: the app draws it.
-  def test_the_chat_puts_a_form_in_the_chat
-    ask = say(chats_for(@db), "Set up search")
-    out = tools.call("request_credential", { "name" => "tavily" }, { mindset: SETUP, speaker: "Emma", message_id: ask["id"] })
-    assert_includes out, "Put a form for tavily in the chat"
+  def tools = Mio::Tools.new(db: @db, credentials: @store, chats: chats_for(@db))
+
+  # Asked for in a task's job: the chat hears of it as an event, with the
+  # task, and the app shows a card for it. The value never goes by a model.
+  def test_a_job_asks_and_the_chat_hears_of_it
+    task = @db.add_task(scope: "internal", proposed: {}, content: { "question" => "Set up search" }, status: "cleansed",
+                        requested_by: "Emma")
+    @db.queue_task(task["id"], input: "Set up search")
+    job = @db.claim_job
+    out = tools.call("request_credential", ABOUT, { mindset: KEYS, job_id: job["id"], message_id: 0 })
+    assert_includes out, "Asked the user for tavily"
     assert_includes out, "only to https://api.tavily.com"
-    assert_equal [ask["id"]], @db.records.map { _1["id"] } # nothing else written
-    assert_equal ["requested", "Emma"], @store.list.first.values_at("status", "requested_by")
+    listed = @store.list.first
+    assert_equal ["requested", "Emma", ABOUT["about"]], listed.values_at("status", "requested_by", "purpose")
+    assert_equal [["credential_requested", { "credential" => "tavily", "about" => ABOUT["about"], "url" => "https://app.tavily.com",
+                                             "origin" => "https://api.tavily.com", "task" => task["id"], "requested_by" => "Emma" }]],
+                 @db.events.map { _1.values_at("kind", "body") }
     assert_includes tools.status, "# Credentials (ask for one with request_credential)\n1 needed by active toolsets: 1 asked for"
-    refute_includes tools.status, "api.tavily.com"
+  end
 
-    assert_includes tools.call("request_credential", { "name" => "tavily" }, { mindset: SETUP, message_id: 0 }), "only when replying"
-    assert_equal "Error: request_credential cannot be used now",
-                 tools.call("request_credential", { "name" => "tavily" }, { mindset: SETUP, message_id: 0, tainted: true })
-    assert_equal "Error: request_credential cannot be used now", tools.call("request_credential", { "name" => "tavily" }, {}) # not the chat's
-    assert_includes tools.call("request_credential", { "name" => "mail" }, { mindset: SETUP }), "no credential named mail. The names it takes: tavily"
+  def test_what_cannot_be_asked_for
+    assert_includes tools.call("request_credential", ABOUT.merge("name" => "mail"), { mindset: KEYS }), "no credential named mail. The names it takes: tavily"
+    assert_includes tools.call("request_credential", ABOUT.merge("about" => " "), { mindset: KEYS }), "about is empty"
+    assert_includes tools.call("request_credential", ABOUT.merge("url" => "http://tavily.com"), { mindset: KEYS }), "url must be an https URL"
+    assert_equal "Error: request_credential cannot be used now", tools.call("request_credential", ABOUT, { mindset: KEYS, tainted: true })
+    assert_equal "Error: request_credential cannot be used now", tools.call("request_credential", ABOUT, {}) # not the chat's
+    assert_empty @db.events
+    @store.request("tavily")
     @store.set("tavily", KEY, by: "Emma")
-    assert_includes tools.call("request_credential", { "name" => "tavily" }, { mindset: SETUP }), "already set"
+    assert_includes tools.call("request_credential", ABOUT, { mindset: KEYS }), "already set"
+    assert_empty @db.events
   end
 
   def test_the_app_enters_and_revokes_but_never_reads

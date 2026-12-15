@@ -6,6 +6,7 @@ require_relative "mio/persona"
 require_relative "mio/openai_compatible"
 require_relative "mio/credentials"
 require_relative "mio/http_toolset"
+require_relative "mio/mcp_toolset"
 require_relative "mio/toolset_store"
 require_relative "mio/web"
 require_relative "mio/tools"
@@ -17,6 +18,7 @@ require_relative "mio/privacy"
 require_relative "mio/web_tools"
 require_relative "mio/mindsets"
 require_relative "mio/mindset_store"
+require_relative "mio/recipes"
 require_relative "mio/router"
 require_relative "mio/documents"
 require_relative "mio/tasks"
@@ -43,12 +45,13 @@ module Mio
     ENV["TZ"] = config.time_zone
     db = DB.new(config.db_path)
     logger = Logs::Recorder.new(logger, db: db, keep_days: config.log_keep_days)
-    # HTTP APIs the family added: proposed by Mio, made active in the app.
-    # Read afresh where used, so an approval applies without a restart.
+    # HTTP APIs and MCP servers the user added (the assistant saves them as
+    # a recipe says). Read afresh where used, so a change applies without a
+    # restart.
     toolsets = HTTPToolset::Store.new(config.toolsets_dir, reserved: Mindsets::TOOLSETS.map(&:name),
                                       builtin_tools: Mindsets.catalog.map { _1.dig(:function, :name) })
     logger.info("toolsets: #{config.toolsets_dir}")
-    # Entered by the family in the app, used only as the slots say.
+    # Entered by the user in the app, used only as the slots say.
     credentials = Credentials::Store.new(db: db, slots: -> { toolsets.active_all.filter_map(&:slot) }, logger: logger,
                                          cipher: Credentials::Cipher.load(env: ENV, path: config.credentials_key_path, logger: logger))
     persona = Persona.load(config.persona_path)
@@ -72,24 +75,23 @@ module Mio
     # --- jobs ---
     # Which LLM session each job runs in; chat sessions are cut by time.
     sessions = Sessions.new(db: db, gap_minutes: config.session_gap_minutes)
-    # The family's chat: one job that lives on; messages and events go to it.
+    # The user's chat: one job that lives on; messages and events go to it.
     chats = Chats.new(db: db, sessions: sessions, hub: hub, logger: logger)
     rules = Privacy::Rules.new(path: config.private_terms_path, db: db)
-    cleanser = Privacy::Cleanser.new(rules: rules, llm: llm, logger: logger)
-    # Made, changed and removed by the family (in the app); the candidates
+    # Made, changed and removed by the user (in the app); the candidates
     # for every job but the chat. The defaults the first time.
     mindsets = Mindsets::Store.new(config.mindsets_dir, llms: config.llms.to_h { [_1.name, _1.data] }, default_llm: config.agent_llm,
                                    rules: rules,
-                                   definable: -> { Mindsets::DEFINABLE.merge(toolsets.active_all.to_h { [_1.name, _1.toolset] }) })
+                                   definable: -> { Mindsets.by_name.merge(toolsets.active_all.to_h { [_1.name, _1.toolset] }) })
     logger.info("mindsets: #{config.mindsets_dir}#{" (started with the defaults)" if mindsets.seed}")
-    desk = TaskDesk.new(db: db, cleanser: cleanser, logger: logger)
+    desk = TaskDesk.new(db: db, logger: logger)
     tools = Tools.new(db: db, assistant_name: persona.name, task_desk: desk, documents: documents,
-                      sessions: sessions, mindsets: mindsets, credentials: credentials, toolsets: toolsets)
+                      sessions: sessions, mindsets: mindsets, credentials: credentials, chats: chats, toolsets: toolsets)
 
-    # A fresh Agent per job: nothing carries over. The family's toolsets as
+    # A fresh Agent per job: nothing carries over. The user's toolsets as
     # they are now.
     factory = lambda do |on_status, on_record|
-      http = toolsets.active_all.to_h { [_1.name, HTTPToolset::Client.new(_1, credentials: credentials)] }
+      http = toolsets.active_all.to_h { [_1.name, _1.client(credentials: credentials)] }
       Agent.new(db: db, llm: llm_for, tools: tools, persona: persona, config: config, logger: logger, on_status: on_status,
                 on_record: on_record, sessions: sessions, web: WebTools.new(http: http, fetcher: fetcher))
     end

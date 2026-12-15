@@ -8,13 +8,13 @@ require "time"
 require "uri"
 
 module Mio
-  # Secrets that toolsets use, entered by the family in the app and never
+  # Secrets that toolsets use, entered by the user in the app and never
   # seen by a model.
   #
   # - What a credential is for is fixed in code: a toolset declares a Slot
   #   (name, how it is used, where it may go). Mio can only ask for a
-  #   declared slot (request_credential), which puts a form in the chat; a
-  #   family member enters the value there and it goes straight to the
+  #   declared slot (request_credential), which the chat tells the user of;
+  #   a user enters the value in the app and it goes straight to the
   #   server (PUT /api/credentials/<name>), never through a message.
   # - Write only: nothing returns the value. The only use is a header on an
   #   https request to the slot's origin, made by HTTP below, for the
@@ -119,16 +119,18 @@ module Mio
       def slot(name) = slot_map[name]
       def slots = slot_map.values
 
-      # Asks the family for a declared slot. Returns the row; nil for an
-      # unknown name. A set one stays as it is (ask again after revoking).
-      def request(name, requested_by: nil)
+      # Asks the user for a declared slot. purpose: what it is for and how
+      # to get one, as the asker put it (default: the slot's). Returns the
+      # row; nil for an unknown name. A set one stays as it is (ask again
+      # after revoking).
+      def request(name, requested_by: nil, purpose: nil)
         s = slot(name) or return nil
         row = @db.credential(name)
         return row if row && %w[requested set].include?(row["status"]) && row_spec(row) == s.spec
-        @db.request_credential(name: name, spec: s.spec, purpose: s.purpose, requested_by: requested_by)
+        @db.request_credential(name: name, spec: s.spec, purpose: purpose || s.purpose, requested_by: requested_by)
       end
 
-      # The family's value (the app). expires_at: ISO8601 or nil.
+      # The user's value (the app). expires_at: ISO8601 or nil.
       def set(name, value, by:, expires_at: nil)
         s = slot(name) or raise Error, "no credential named #{name}"
         row = @db.credential(name)
@@ -152,7 +154,7 @@ module Mio
         rows = @db.credentials.to_h { [_1["name"], _1] }
         slots.map do |s|
           r = rows[s.name] || {}
-          { "name" => s.name, "toolset" => s.toolset, "purpose" => s.purpose, "origin" => s.origin, "header" => s.header,
+          { "name" => s.name, "toolset" => s.toolset, "purpose" => r["purpose"] || s.purpose, "origin" => s.origin, "header" => s.header,
             "scheme" => s.scheme, "status" => status(r), "requested_by" => r["requested_by"], "requested_at" => r["requested_at"],
             "set_by" => r["set_by"], "set_at" => r["set_at"], "expires_at" => r["expires_at"], "last_used_at" => r["last_used_at"] }
         end
@@ -191,6 +193,9 @@ module Mio
     # The one place a credential is put on the wire: a request over https to
     # the slot's origin, redirects not followed.
     class HTTP
+      # What came back. headers: {lowercase name => value}.
+      Response = Data.define(:code, :body, :headers)
+
       def initialize(store, toolset:)
         @store = store
         @toolset = toolset
@@ -198,12 +203,24 @@ module Mio
 
       # => [status code, body]. json: the body, sent as JSON (nil: none).
       def request(method, url, credential:, tool:, json: nil, timeout: 60)
-        name, value = @store.header_for(credential, url: url, toolset: @toolset, tool: tool)
-        self.class.plain(method, url, json: json, headers: { name => value }, timeout: timeout)
+        r = exchange(method, url, credential: credential, tool: tool, json: json, timeout: timeout)
+        [r.code, r.body]
       end
 
-      # Without a credential.
+      # => Response. headers: more to send (never the credential's).
+      def exchange(method, url, credential:, tool:, json: nil, headers: {}, timeout: 60)
+        name, value = @store.header_for(credential, url: url, toolset: @toolset, tool: tool)
+        self.class.exchange(method, url, json: json, headers: headers.merge(name => value), timeout: timeout)
+      end
+
+      # Without a credential: [status code, body].
       def self.plain(method, url, json: nil, headers: {}, timeout: 60)
+        r = exchange(method, url, json: json, headers: headers, timeout: timeout)
+        [r.code, r.body]
+      end
+
+      # Without a credential: a Response.
+      def self.exchange(method, url, json: nil, headers: {}, timeout: 60)
         uri = URI(url)
         raise Error, "only https: #{url}" unless uri.scheme == "https"
         req = Net::HTTP.const_get(method.to_s.capitalize).new(uri, { "Accept" => "application/json" }.merge(headers))
@@ -212,7 +229,8 @@ module Mio
           req.body = JSON.generate(json)
         end
         res = Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: 15, read_timeout: timeout) { _1.request(req) }
-        [res.code.to_i, res.body.to_s]
+        got = res.respond_to?(:each_header) ? res.each_header.to_h { |k, v| [k.downcase, v] } : {}
+        Response.new(code: res.code.to_i, body: res.body.to_s, headers: got)
       end
     end
   end

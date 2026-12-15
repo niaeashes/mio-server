@@ -1,6 +1,6 @@
 module Mio
   # Runs jobs, one at a time, on a thread of its own. Every job has a
-  # priority (jobs.priority): high (the family's chat), middle (a task's
+  # priority (jobs.priority): high (the user's chat), middle (a task's
   # job), low (reserved: scheduled work). A worker takes the priorities it
   # is given (mio.yml workers), the highest waiting first, oldest first
   # within one.
@@ -34,7 +34,7 @@ module Mio
 
     # takes: the priorities it runs, the highest first.
     # sessions: decides the session each job runs in (Sessions).
-    # chats: the family's chat (Chats): whether a chat has input left, how
+    # chats: the user's chat (Chats): whether a chat has input left, how
     # it stands (status), where a task's end is told.
     # agent_factory: call(on_status, on_record) => an Agent.
     # mindsets: a Mindsets::Store (the candidates for a job).
@@ -74,7 +74,7 @@ module Mio
     def wake = @mutex.synchronize { @cond.broadcast }
 
     # The status (Workers.status): what is being done now, the jobs
-    # waiting, how the chat stands (Chats#state): the family is told it was
+    # waiting, how the chat stands (Chats#state): the user is told it was
     # received, is being answered, or failed, here.
     def publish_status(text = @current)
       return @pool.publish_status if @pool
@@ -136,7 +136,7 @@ module Mio
     end
 
     # Runs the job with its Mindset. A chat waits for its next input when
-    # done; a failed one is failed (the family sees it in the status) until
+    # done; a failed one is failed (the user sees it in the status) until
     # new input wakes it. A task's job, done, ends its task (finish); when
     # it fails, the task fails with it. What fails in ending it fails
     # neither: the job is left running, and runs again (from its records)
@@ -166,10 +166,10 @@ module Mio
         else
           @db.finish_job(job["id"], status: "failed", error: "#{e.class}: #{e.message}")
         end
-        # A family message that came during the run, or an event, is new
+        # A user message that came during the run, or an event, is new
         # input it never saw: tried once more. The input it failed on is not
         # (it would fail on and on while the model is down).
-        if chat && (@db.family_record_after?(job["session"], mark) || @db.pending_events?)
+        if chat && (@db.user_record_after?(job["session"], mark) || @db.pending_events?)
           @db.wake_job(job["id"])
         end
         return
@@ -180,7 +180,7 @@ module Mio
       finish(job, task) unless chat
     end
 
-    # The family's chat: its job runs with the chat Mindset (Chats).
+    # The user's chat: its job runs with the chat Mindset (Chats).
     def chat?(job) = job["mindset"] == Mindsets::CHAT.name
 
     # A job that is not the chat is done; a task's ends its task.

@@ -11,7 +11,7 @@ module Mio
   #   input (its first record) and ends with the job. A task's job belongs
   #   under the session the task was asked in (parent).
   # - the chat: one chat job lives on in it (Chats), and its life is gap_minutes
-  #   from the last thing said: the family's chat is one endless
+  #   from the last thing said: the user's chat is one endless
   #   conversation with no natural breaks, so it is cut by time.
   #
   # A chat session that turns out to continue the one before can be joined
@@ -75,7 +75,7 @@ module Mio
 
     # For the log: each session that has jobs, newest first, with what ran
     # in it (kind: chat, or job), what started it (title: the chat's first
-    # family message; a task's job: what the task is about), the session it
+    # user message; a task's job: what the task is about), the session it
     # belongs under, and when it started and its last job ended.
     def summaries(ids)
       @db.sessions_with_jobs(ids).map do |s|
@@ -89,7 +89,7 @@ module Mio
     private
 
     def title(id, job, chat)
-      return @db.first_said(id, family: true)&.dig("content") if chat
+      return @db.first_said(id, user: true)&.dig("content") if chat
       task = (task_id = DB.task_id(job["payload"])) && @db.task(task_id)
       task && Tasks.question(task)
     end

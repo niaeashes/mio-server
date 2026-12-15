@@ -1,5 +1,5 @@
 #!/usr/bin/env ruby
-# The family's users (passkey sign-in, see lib/mio/auth.rb), from this Mac.
+# The users (passkey sign-in, see lib/mio/auth.rb), from this Mac.
 # Uses the DB of mio.yml; safe to run while the server runs.
 #   bin/mio-user invite              an invite code for one new user (24 hours); the first user needs this
 #   bin/mio-user invite USER_ID      an invite code that adds a passkey to the user (another Apple account,

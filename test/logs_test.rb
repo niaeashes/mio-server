@@ -48,10 +48,9 @@ class LogsTest < Minitest::Test
   # job names the chat's as its parent. The outside job's tool use is
   # logged in its session.
   def test_each_llm_run_logs_in_its_own_session
-    cleanser = Mio::Privacy::Cleanser.new(rules: Mio::Privacy::Rules.new, llm: FakeLLM.new(answer('{"verdict":"ok"}')))
     sessions = Mio::Sessions.new(db: @db)
     chats = Mio::Chats.new(db: @db, sessions: sessions, logger: @log)
-    tools = Mio::Tools.new(db: @db, task_desk: Mio::TaskDesk.new(db: @db, cleanser: cleanser, logger: @log))
+    tools = Mio::Tools.new(db: @db, task_desk: Mio::TaskDesk.new(db: @db, logger: @log))
     worker = lambda do |llm|
       Mio::Worker.new(db: @db, hub: Mio::Hub.new, logger: @log, sessions: sessions, chats: chats,
                       agent_factory: ->(*) { Mio::Agent.new(db: @db, llm: llm, tools: tools, persona: persona, config: default_config, logger: @log, sessions: sessions) })

@@ -47,8 +47,11 @@ class StatusTest < Minitest::Test
     name = @documents.write(task_id: 2, question: "Elementary school winter break", markdown: "# Length of winter break\n## Conclusion\nThe body text", sources: [])
 
     out = @tools.call("status", {})
-    jobs, tasks, docs, rest = out.split("\n\n")
+    jobs, tasks, docs, recipes, rest = out.split("\n\n")
     assert_nil rest
+    # Every recipe: what Mio can be set up to do.
+    assert_equal "# Recipes (what Mio can be set up to do; setting one up is a task)\n" \
+                 "- web-research: Looking things up on the Web (search, read the pages found, answer with where it was found)", recipes
     assert_equal "# Jobs\n1 running, 1 queued, 1 failed in the last 24 hours", jobs
     refute_includes out, "secret detail"
 

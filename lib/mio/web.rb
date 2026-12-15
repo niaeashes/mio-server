@@ -4,7 +4,7 @@ require "securerandom"
 
 module Mio
   # The way out to the Web that is built in, besides the HTTP toolsets the
-  # family approved.
+  # user approved.
   # Only WebTools holds them.
 
   # Runs fetcher/ (Python + trafilatura) in a throwaway container. No env vars

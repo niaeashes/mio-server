@@ -5,7 +5,7 @@ require "time"
 
 module Mio
   # Documents: Markdown files, which are the original. The DB only knows
-  # which task wrote which file. The family may edit, delete, add or move
+  # which task wrote which file. The user may edit, delete, add or move
   # files by hand; everything is read afresh each time, nothing is cached.
   #
   # The directory a document is in is its state, as far as checking it for
@@ -13,7 +13,7 @@ module Mio
   #   unchecked/   came from outside; not checked yet
   #   checked/     passed the check
   #   quarantine/  caught by the check: the inside never reads it
-  # A file the family put somewhere by hand has the state of that place.
+  # A file the user put somewhere by hand has the state of that place.
   # Whoever shows or reads a document that is not checked must treat it as
   # untrusted. Nothing writes documents for now (tasks no longer do).
   class Documents

@@ -34,7 +34,7 @@ module TestHelpers
     end
   end
 
-  # The tavily toolset as a family would add it (web search is not built in).
+  # The tavily toolset as a user would add it (web search is not built in).
   TAVILY_DEFINITION = YAML.safe_load_file(File.join(__dir__, "fixtures", "tavily.yml"))
   TAVILY = Mio::HTTPToolset.new(TAVILY_DEFINITION)
 
@@ -55,9 +55,8 @@ module TestHelpers
   WEB_READING = Mio::Mindsets::Mindset.new(name: "web-reading", prompt: WEB_SEARCH_PROMPT, description: WEB_SEARCH_DESCRIPTION,
                                            toolsets: [Mio::Mindsets::FETCH])
 
-  # A Mindset with the tools only a family message may use, which no
-  # Mindset has now (asking for a credential, proposing a toolset).
-  SETUP = Mio::Mindsets::Mindset.new(name: "setup", toolsets: [Mio::Mindsets::CREDENTIALS, Mio::Mindsets::PROPOSALS])
+  # A Mindset that may ask for a credential.
+  KEYS = Mio::Mindsets::Mindset.new(name: "keys", toolsets: [Mio::Mindsets::VAULT])
 
   # The Mindsets as a Worker sees them (Mindsets::Store#all, #get).
   StoreOf = Struct.new(:all) do
@@ -74,7 +73,7 @@ module TestHelpers
   # A Worker for tasks' jobs, run by an Agent on `llm` with these Web tools
   # (by default a search with no results and a fetcher), or, with
   # `factory`, handed to it (mindset => anything; it may raise). By default
-  # the family has the web search Mindset.
+  # the user has the web search Mindset.
   def outside_worker(db:, llm: nil, factory: nil, web: nil, tools: nil, mindsets: StoreOf.new([WEB_SEARCH]),
                      logger: Logger.new(File::NULL), sessions: nil, clock: -> { Time.now }, **kw)
     agent_factory =
@@ -119,7 +118,7 @@ module TestHelpers
   # The defaults, with auth.origin.
   def default_config = Mio::Config.new(config_values)
 
-  # A family member signed in without the passkey ceremony (auth_test
+  # A user signed in without the passkey ceremony (auth_test
   # covers that): [user, bearer token].
   def sign_in_user(db, name = "Emma")
     code_hash = SecureRandom.hex(32)
@@ -138,7 +137,7 @@ module TestHelpers
   end
 
   # An App as the server builds it (sign-in is required), called as a
-  # signed-in family member named `name`.
+  # signed-in user named `name`.
   def signed_in_app(db:, name: "Emma", **kw)
     _, token = sign_in_user(db, name)
     SignedIn.new(Mio::App.new(db: db, auth: Mio::Auth.new(db: db, origin: ORIGIN), **kw), token)
@@ -147,10 +146,10 @@ module TestHelpers
   def tool_call(name, args) = { "message" => { "content" => "", "tool_calls" => [{ "function" => { "name" => name, "arguments" => args } }] } }
   def answer(text) = { "message" => { "content" => text } }
 
-  # The family's chat on `db` (Chats), with its sessions.
+  # The user's chat on `db` (Chats), with its sessions.
   def chats_for(db, sessions: Mio::Sessions.new(db: db)) = Mio::Chats.new(db: db, sessions: sessions)
 
-  # A family message in the chat, as POST /api/messages gives it; its record.
+  # A user message in the chat, as POST /api/messages gives it; its record.
   def say(chats, text, name: "Emma") = chats.post_message(text, speaker: "user:1", speaker_name: name, user_id: 1)
 
   # What Mio said in the same session as `rec`, as if the chat had answered.
@@ -158,7 +157,7 @@ module TestHelpers
     db.add_record(session_id: rec["session_id"], role: "assistant", content: text)
   end
 
-  # A family message and the answer to it; the message's record.
+  # A user message and the answer to it; the message's record.
   def exchange(db, chats, text, reply, name: "Emma")
     rec = say(chats, text, name: name)
     mio_said(db, rec, reply)

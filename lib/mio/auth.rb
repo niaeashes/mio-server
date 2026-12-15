@@ -95,23 +95,23 @@ module Mio
         stored = @db.passkey(c.id) or raise Error, "This passkey is not registered on this server"
         StoredKey.new(stored["public_key"], stored["sign_count"])
       end
-      user = @db.user(stored["user_id"]) or raise Error, "The family member for this passkey was not found"
+      user = @db.user(stored["user_id"]) or raise Error, "The user for this passkey was not found"
       handle = cred.user_handle
-      raise Error, "The passkey does not match the family member" if handle && handle != user["webauthn_id"]
+      raise Error, "The passkey does not match the user" if handle && handle != user["webauthn_id"]
       @db.touch_passkey(stored["id"], sign_count: cred.sign_count.to_i)
       { "redirect" => redirect(user["id"], p["app_challenge"]) }
     rescue WebAuthn::Error => e
       raise Error, "The passkey could not be verified (#{e.class.name.split("::").last})"
     end
 
-    # A new user, with an invite and the name the family will call them.
+    # A new user, with an invite and the name the user will call them.
     # An invite made for a user (invite(for_user:)) adds a passkey to that
     # user instead, and the name is not asked.
     def register_options(app_challenge:, invite:, name:)
       check_app_challenge(app_challenge)
       found = @db.usable_invite(digest(normalize_invite(invite)), at: now_s) or raise Error, "The invite code is wrong or has expired"
       if found["for_user"]
-        user = @db.user(found["for_user"]) or raise Error, "The family member for this invite code was not found"
+        user = @db.user(found["for_user"]) or raise Error, "The user for this invite code was not found"
         name = user["name"]
         webauthn_id = user["webauthn_id"]
         exclude = @db.passkeys_of(user["id"]).map { _1["credential_id"] }
@@ -151,7 +151,7 @@ module Mio
 
     # The code from mio://auth and the verifier it was asked with -> a
     # bearer token, and the user ({"token", "user" => row}). device: the
-    # name the family gave this device (shown in the device list only).
+    # name the user gave this device (shown in the device list only).
     def exchange(code:, verifier:, device: nil)
       entry = @mutex.synchronize { @codes.delete(digest(code.to_s)) }
       raise Error, "The code is wrong or has expired" unless entry && entry["expires"] > @clock.call

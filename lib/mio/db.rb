@@ -26,10 +26,10 @@ module Mio
         tool_calls   TEXT,                      -- assistant: JSON [{id, function: {name, arguments}}]
         tool_call_id TEXT,                      -- tool: the call it answers
         name         TEXT,                      -- tool: the tool's name
-        speaker      TEXT,                      -- a family message: "user:<id>"
+        speaker      TEXT,                      -- a user message: "user:<id>"
         speaker_name TEXT,
         user_id      INTEGER,
-        job_id       INTEGER,                   -- the job that wrote it (NULL: a family message)
+        job_id       INTEGER,                   -- the job that wrote it (NULL: a user message)
         created_at   TEXT NOT NULL,
         UNIQUE (session_id, seq)
       );
@@ -49,7 +49,7 @@ module Mio
       -- of fetch_events.
       CREATE TABLE IF NOT EXISTS events (
         id           INTEGER PRIMARY KEY AUTOINCREMENT,
-        kind         TEXT NOT NULL,             -- task_finished / credential_set / credential_revoked
+        kind         TEXT NOT NULL,             -- task_finished / credential_requested / credential_set / credential_revoked
         body         TEXT NOT NULL,             -- JSON
         created_at   TEXT NOT NULL,
         session_id   INTEGER,                   -- the chat session it was delivered to; NULL: not yet
@@ -64,7 +64,7 @@ module Mio
         mindset     TEXT NOT NULL,            -- the Mindset it runs with (Mindsets), decided by whoever made it; '' for a task's job until it starts (the Router chooses then)
         input       TEXT,                     -- what it takes in and is to do, when it is not a chat (Prompts); its session's first record
         tainted     INTEGER NOT NULL DEFAULT 0, -- 1: its input is untrusted (a document from outside): it starts tainted
-        priority    TEXT NOT NULL DEFAULT 'middle', -- high (the family's chat) / middle (tasks) / low (reserved: scheduled work); see Worker
+        priority    TEXT NOT NULL DEFAULT 'middle', -- high (the user's chat) / middle (tasks) / low (reserved: scheduled work); see Worker
         tell        TEXT NOT NULL DEFAULT 'tell', -- no longer used
         reply_to    INTEGER,                  -- no longer used
         status      TEXT NOT NULL,            -- queued / running / done / failed; a chat also waiting (for its next input), and failed is not its end (Chats)
@@ -109,7 +109,7 @@ module Mio
       );
       CREATE INDEX IF NOT EXISTS logs_session ON logs(session, id);
       CREATE INDEX IF NOT EXISTS logs_at ON logs(at);
-      -- Work the family asked for (see Tasks). scope: external (its content
+      -- Work the user asked for (see Tasks). scope: external (its content
       -- goes out; cleansed first) / internal (stays in the house).
       -- proposed is what the model wrote; content is what the task works
       -- on (external: after cleansing), NULL until then and when blocked.
@@ -120,8 +120,8 @@ module Mio
         content        TEXT,                  -- JSON
         requested_by   TEXT,
         origin_job_id  INTEGER,               -- the chat job it was asked in
-        reply_to       INTEGER,               -- the family message (records.id) it was asked after
-        url_sources    TEXT,                  -- JSON {url => records.id of the family message it was pasted in}; stays inside
+        reply_to       INTEGER,               -- the user message (records.id) it was asked after
+        url_sources    TEXT,                  -- JSON {url => records.id of the user message it was pasted in}; stays inside
         status         TEXT NOT NULL,         -- proposed / cleansed / queued / running / done / failed / blocked
         blocked_reason TEXT,
         document       TEXT,                  -- the result's file name (see Documents)
@@ -130,7 +130,7 @@ module Mio
         created_at     TEXT NOT NULL,
         finished_at    TEXT
       );
-      -- The family members who sign in with passkeys (see Auth). name is
+      -- The users who sign in with passkeys (see Auth). name is
       -- what the chat and the model call them; webauthn_id is the user
       -- handle stored in their passkeys (base64url, random).
       CREATE TABLE IF NOT EXISTS users (
@@ -153,7 +153,7 @@ module Mio
         id           INTEGER PRIMARY KEY AUTOINCREMENT,
         user_id      INTEGER NOT NULL,
         token_hash   TEXT NOT NULL UNIQUE,
-        device       TEXT,                    -- the name the family gave the device when signing in
+        device       TEXT,                    -- the name the user gave the device when signing in
         created_at   TEXT NOT NULL,
         last_used_at TEXT NOT NULL
       );
@@ -278,27 +278,27 @@ module Mio
     end
 
     # The latest / first record of the session that was said (see SAID);
-    # family: only family messages.
-    def last_said(session_id, family: false)
-      sync { record_row(@db.execute("SELECT * FROM records WHERE session_id = ? AND #{SAID} #{FAMILY if family} ORDER BY id DESC LIMIT 1", [session_id]).first) }
+    # user: only user messages.
+    def last_said(session_id, user: false)
+      sync { record_row(@db.execute("SELECT * FROM records WHERE session_id = ? AND #{SAID} #{USER if user} ORDER BY id DESC LIMIT 1", [session_id]).first) }
     end
 
-    def first_said(session_id, family: false)
-      sync { record_row(@db.execute("SELECT * FROM records WHERE session_id = ? AND #{SAID} #{FAMILY if family} ORDER BY id LIMIT 1", [session_id]).first) }
+    def first_said(session_id, user: false)
+      sync { record_row(@db.execute("SELECT * FROM records WHERE session_id = ? AND #{SAID} #{USER if user} ORDER BY id LIMIT 1", [session_id]).first) }
     end
 
-    # Whether a family message came into the session after record `id`.
-    def family_record_after?(session_id, id)
-      sync { !@db.execute("SELECT 1 FROM records WHERE session_id = ? AND id > ? #{FAMILY} LIMIT 1", [session_id, id]).empty? }
+    # Whether a user message came into the session after record `id`.
+    def user_record_after?(session_id, id)
+      sync { !@db.execute("SELECT 1 FROM records WHERE session_id = ? AND id > ? #{USER} LIMIT 1", [session_id, id]).empty? }
     end
 
     # What was said with id in [from, before), in id order. With limit, from
-    # the last `limit` family messages on (and what was said after the first
+    # the last `limit` user messages on (and what was said after the first
     # of them).
     def said_records(before:, from: 0, limit: nil)
       sync do
         if limit
-          first = @db.execute("SELECT id FROM records WHERE #{SAID} #{FAMILY} AND id >= ? AND id < ? ORDER BY id DESC LIMIT 1 OFFSET ?",
+          first = @db.execute("SELECT id FROM records WHERE #{SAID} #{USER} AND id >= ? AND id < ? ORDER BY id DESC LIMIT 1 OFFSET ?",
                               [from, before, limit - 1]).first
           from = first["id"] if first
         end
@@ -316,11 +316,11 @@ module Mio
       end
     end
 
-    # How many family messages there are before the given id, and when the
+    # How many user messages there are before the given id, and when the
     # oldest of them was written.
     def said_summary(before:)
       sync do
-        r = @db.execute("SELECT COUNT(*) AS n, MIN(created_at) AS oldest FROM records WHERE #{SAID} #{FAMILY} AND id < ?", [before]).first
+        r = @db.execute("SELECT COUNT(*) AS n, MIN(created_at) AS oldest FROM records WHERE #{SAID} #{USER} AND id < ?", [before]).first
         { count: r["n"], oldest_at: r["oldest"] }
       end
     end
@@ -431,7 +431,7 @@ module Mio
     end
 
     # A chat done with its run: queued again when there is input it has not
-    # answered (its session ends with a family message or a tool result, or
+    # answered (its session ends with a user message or a tool result, or
     # an event waits), else waiting; decided and set in one statement, so
     # nobody sees it waiting with input left. Returns the new status, or nil
     # when it was not running.
@@ -825,7 +825,7 @@ module Mio
     # the house.
     def speaker_names
       sync do
-        spoken = @db.execute("SELECT DISTINCT speaker_name FROM records WHERE 1 #{FAMILY}").map { _1["speaker_name"] }
+        spoken = @db.execute("SELECT DISTINCT speaker_name FROM records WHERE 1 #{USER}").map { _1["speaker_name"] }
         users = @db.execute("SELECT name FROM users").map { _1["name"] }
         (spoken + users).compact.uniq
       end
@@ -941,7 +941,7 @@ module Mio
     # Signs the user out everywhere (bin/mio-user revoke).
     def delete_auth_tokens(user_id) = sync { @db.execute("DELETE FROM auth_tokens WHERE user_id = ?", [user_id]) }
 
-    # The id of the family message (a record), among message_id (the latest
+    # The id of the user message (a record), among message_id (the latest
     # one) and those from `from` up to it (the visible window), where this
     # URL was written (compared normalized, see URLs); the newest if
     # several. nil if none: only such URLs may be put in a task that goes
@@ -953,7 +953,7 @@ module Mio
       sync do
         @db.execute(<<~SQL, [[from, message_id].min, message_id, pattern])
           SELECT id, content FROM records
-          WHERE 1 #{FAMILY} AND id BETWEEN ? AND ? AND content LIKE ? ESCAPE '\\'
+          WHERE 1 #{USER} AND id BETWEEN ? AND ? AND content LIKE ? ESCAPE '\\'
           ORDER BY id DESC
         SQL
            .find { URLs.extract(_1["content"]).include?(url) }&.fetch("id")
@@ -966,13 +966,13 @@ module Mio
     # sessions they run in.
     CHAT_JOB = "mindset = 'chat'"
     CHAT_SESSIONS = "SELECT session FROM jobs WHERE #{CHAT_JOB} AND session IS NOT NULL"
-    # What was said: in the chat, a family message (user) or what Mio said
+    # What was said: in the chat, a user message (user) or what Mio said
     # (assistant), with content. Any other record is not part of the
     # conversation (a tool call with nothing said, a result, another job's).
     SAID = "(session_id IN (#{CHAT_SESSIONS}) AND role IN ('user', 'assistant') AND COALESCE(content, '') != '')"
-    # Family messages only: the chat's user records.
-    FAMILY = "AND session_id IN (#{CHAT_SESSIONS}) AND role = 'user'"
-    private_constant :CHAT_JOB, :CHAT_SESSIONS, :SAID, :FAMILY
+    # User messages only: the chat's user records.
+    USER = "AND session_id IN (#{CHAT_SESSIONS}) AND role = 'user'"
+    private_constant :CHAT_JOB, :CHAT_SESSIONS, :SAID, :USER
 
     def quoted(list) = list.map { "'#{_1}'" }.join(", ")
 

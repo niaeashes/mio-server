@@ -12,12 +12,12 @@ class MindsetsTest < Minitest::Test
     assert_equal all.uniq, all
   end
 
-  # Built in: chat (replies to the family) and the router (chooses every
+  # Built in: chat (replies to the user) and the router (chooses every
   # other job's Mindset). Every other Mindset is the Store's.
   def test_the_built_in_mindsets
-    assert_equal %w[create_task status fetch_events read_history search_history get_task get_messages join_previous_session],
+    assert_equal %w[create_task status fetch_events search_history get_task read_messages join_previous_session load_skill],
                  names(M::CHAT.definitions)
-    assert_equal %w[status fetch_events read_history search_history get_task get_messages], names(M::CHAT.definitions(tainted: true))
+    assert_equal %w[status fetch_events search_history read_messages load_skill], names(M::CHAT.definitions(tainted: true))
     assert_equal "inside", M::CHAT.side
     assert_empty M::ROUTER.definitions # it only names one
     assert_equal %w[chat router], M::BUILT_IN.map(&:name)
@@ -26,10 +26,16 @@ class MindsetsTest < Minitest::Test
     assert_nil M.built_in("report") # a cause, not a Mindset
   end
 
-  # What a Mindset file may be made of: what works in a job that answers no
-  # family message.
-  def test_the_toolsets_a_mindset_may_be_made_of
-    assert_equal %w[records fetch], M::DEFINABLE.keys
+  # A tool that works only in the chat refuses in another job.
+  def test_the_chats_own_tools_refuse_elsewhere
+    m = M::Mindset.new(name: "m", toolsets: [M::EVENTS, M::SESSION])
+    db = Mio::DB.new(":memory:")
+    tools = Mio::Tools.new(db: db, sessions: Mio::Sessions.new(db: db))
+    assert_equal "Error: events are only for the chat", tools.call("fetch_events", {}, { mindset: m, session: 1 })
+    assert_equal "Error: only available when replying in chat", tools.call("join_previous_session", {}, { mindset: m, session: 1 })
+    assert Mio::Tools.chat?({})
+    assert Mio::Tools.chat?({ mindset: "chat" })
+    refute Mio::Tools.chat?({ mindset: m })
   end
 
   # Taint leaves only what reads: a task's job that read pages keeps reading.
@@ -62,22 +68,22 @@ class MindsetsTest < Minitest::Test
   end
 
   def test_taint_leaves_read_tools_and_with_private_input_no_egress
-    # A mailbox: the family's data, mail written by others (untrusted), at a
+    # A mailbox: the user's data, mail written by others (untrusted), at a
     # place that holds it already (internal). Reading it taints the job,
     # and the job may still read it.
     mail = M::Toolset.new(name: "mail", tools: %w[read_mail], egress: :internal, private_input: true, untrusted_output: true, effect: :read)
     m = M::Mindset.new(name: "m", toolsets: [M::RECORDS, M::TASKS, mail])
-    assert_equal %w[status read_history search_history get_task get_messages create_task read_mail], m.tool_names
-    assert_equal %w[status read_history search_history get_task get_messages read_mail], m.tool_names(tainted: true)
+    assert_equal %w[status search_history read_messages create_task get_task read_mail], m.tool_names
+    assert_equal %w[status search_history read_messages read_mail], m.tool_names(tainted: true)
     refute m.allowed?("create_task", tainted: true)
     # Beside a place outside (external), it is refused outright.
     web = M::Toolset.new(name: "web", tools: %w[look_up], egress: :external, private_input: false, untrusted_output: false, effect: :read)
     assert_raises(ArgumentError) { M::Mindset.new(name: "bad", toolsets: [mail, web]) }
-    # With family data and no untrusted output, an external one may sit beside; once tainted, it goes.
+    # With user data and no untrusted output, an external one may sit beside; once tainted, it goes.
     calendar = M::Toolset.new(name: "calendar", tools: %w[read_calendar], egress: :internal, private_input: true, untrusted_output: false, effect: :read)
     m = M::Mindset.new(name: "m", toolsets: [calendar, web])
     assert_equal %w[read_calendar], m.tool_names(tainted: true)
-    # Without family data, egress stays; anything with an effect does not.
+    # Without user data, egress stays; anything with an effect does not.
     poster = M::Toolset.new(name: "poster", tools: %w[post], egress: :external, private_input: false, untrusted_output: true, effect: :world)
     out = M::Mindset.new(name: "out", toolsets: [TAVILY.toolset, M::FETCH, poster])
     assert_equal %w[web_search web_fetch], out.tool_names(tainted: true)
@@ -95,7 +101,7 @@ class MindsetsTest < Minitest::Test
   def test_a_tainted_job_cannot_change_anything
     db = Mio::DB.new(":memory:")
     tools = Mio::Tools.new(db: db)
-    assert_equal %w[status fetch_events read_history search_history get_task get_messages], names(tools.definitions("chat", tainted: true))
+    assert_equal %w[status fetch_events search_history read_messages load_skill], names(tools.definitions("chat", tainted: true))
     assert_equal "Error: create_task cannot be used now", tools.call("create_task", { "question" => "x" }, { tainted: true })
   end
 end

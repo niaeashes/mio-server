@@ -13,9 +13,9 @@ module Mio
     # One named inference endpoint. api_key_env names an environment variable;
     # the key itself never appears in the YAML file. usage: an http(s) URL of
     # the service's own usage / billing page, only shown as a link in the app.
-    # data: what it may be given, written by the family (an endpoint sees
+    # data: what it may be given, written by the user (an endpoint sees
     # the whole context, and nothing but this file can tell where it goes):
-    # private (the family's data too) or public (only what may go outside;
+    # private (the user's data too) or public (only what may go outside;
     # the default).
     class LLM
       DATA = %w[private public].freeze
@@ -102,9 +102,9 @@ module Mio
                                          "session_gap_minutes" => 60 })
       @agent_llm = string(agent, "llm", "agent.llm")
       raise Error, "agent.llm: unknown inference endpoint #{@agent_llm.inspect}" unless @llms.key?(@agent_llm)
-      # The inside's chat sees the family's data (Mindsets: its mindsets touch it).
+      # The inside's chat sees the user's data (Mindsets: its mindsets touch it).
       unless @llms[@agent_llm].private?
-        raise Error, "agent.llm: #{@agent_llm} is given the family's data; set llms.#{@agent_llm}.data: private " \
+        raise Error, "agent.llm: #{@agent_llm} is given the user's data; set llms.#{@agent_llm}.data: private " \
                      "(only on an endpoint you trust with it)"
       end
       numbers(agent, "agent", { "max_tool_steps" => :integer, "history_tokens" => :integer, "reply_chars" => :integer,
@@ -143,7 +143,7 @@ module Mio
       raise Error, "logs.keep_days: must be at least 1" if @logs["keep_days"] < 1
 
       # Passkey sign-in (see Auth): required, every /api/ call needs a
-      # signed-in family member. The relying party ID is its host, so
+      # signed-in user. The relying party ID is its host, so
       # passkeys stop working if it changes.
       @auth = section(values, "auth", { "origin" => nil })
       @auth["origin"] = parse_auth_origin(string(@auth, "origin", "auth.origin"))
@@ -173,7 +173,7 @@ module Mio
     def documents_dir = project_path(@documents["dir"])
     # The Mindsets but the built-in ones, one file each (Mindsets::Store).
     def mindsets_dir = project_path(@mindsets["dir"])
-    # The family's HTTP toolsets, in proposed/ and active/ (HTTPToolset::Store).
+    # The user's HTTP toolsets, in proposed/ and active/ (HTTPToolset::Store).
     def toolsets_dir = project_path(@toolsets["dir"])
     # The key credentials are encrypted with, unless MIO_CREDENTIALS_KEY is set (Credentials).
     def credentials_key_path = project_path(@credentials["key_file"])
@@ -186,7 +186,7 @@ module Mio
     def max_tool_steps = @agent["max_tool_steps"]
     def history_tokens = @agent["history_tokens"]
     def reply_target_chars = @agent["reply_chars"]
-    # Minutes of silence after which a family message starts a new chat session (Sessions).
+    # Minutes of silence after which a user message starts a new chat session (Sessions).
     def session_gap_minutes = @agent["session_gap_minutes"]
     # Days the log lines kept in the DB (see Logs) are kept.
     def log_keep_days = @logs["keep_days"]
@@ -236,7 +236,7 @@ module Mio
     def project_path(path) = File.expand_path(path, ROOT)
 
     # workers: a list of {takes: [high / middle / low ...]}. One must take
-    # high: the family's chat runs nowhere else.
+    # high: the user's chat runs nowhere else.
     def parse_workers(list)
       raise Error, "workers: must be a list of workers ({takes: [...]})" unless list.is_a?(Array) && !list.empty?
       workers = list.each_with_index.map do |w, i|
@@ -248,7 +248,7 @@ module Mio
         end
         DB::PRIORITIES & takes
       end
-      raise Error, "workers: at least one worker must take high (the family's chat)" unless workers.any? { _1.include?("high") }
+      raise Error, "workers: at least one worker must take high (the user's chat)" unless workers.any? { _1.include?("high") }
       @logger&.warn("workers: none takes middle; tasks will not run") unless workers.any? { _1.include?("middle") }
       workers
     end

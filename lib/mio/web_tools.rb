@@ -4,10 +4,11 @@ require_relative "urls"
 
 module Mio
   # The tools that reach the Web: web_fetch (built in: Fetcher) and the
-  # tools of the family's HTTP toolsets. A job uses them only as its Mindset
-  # allows (Agent). What web_fetch may open is the job's own: the task's
-  # urls, and the URLs that tools returned (fields of kind url in an HTTP
-  # toolset's file), kept in the job's state.
+  # tools of the user's HTTP and MCP toolsets. A job uses them only as its
+  # Mindset allows (Agent). What web_fetch may open is the job's own: the
+  # task's urls, and the URLs that tools returned (fields of kind url in an
+  # HTTP toolset's file; any URL in an MCP tool's text), kept in the job's
+  # state.
   class WebTools
     WEB_FETCH = {
       type: "function",
@@ -29,7 +30,7 @@ module Mio
     # A job's state to begin with: it may open its task's urls.
     def self.state(urls = []) = { "allowed" => Array(urls).filter_map { URLs.normalize(_1) }.uniq }
 
-    # http: {toolset name => HTTPToolset::Client} for the HTTP toolsets.
+    # http: {toolset name => HTTPToolset::Client / MCPToolset::Client}.
     def initialize(http: {}, fetcher: nil)
       @http = http
       @fetcher = fetcher
@@ -49,7 +50,20 @@ module Mio
       set = mindset.toolset(name) or return "Error: unknown tool #{name}"
       return web_fetch(args["url"].to_s, state) if name == "web_fetch"
       client = @http[set.name] or return "Error: #{name} is not available"
+      return mcp_tool(client, name, args, state) if client.is_a?(MCPToolset::Client)
       http_tool(client, name, args, state)
+    end
+
+    # A tool of an MCP toolset: the text it gave. URLs in it may be fetched
+    # from now on, as an HTTP toolset's fields of kind url.
+    def mcp_tool(client, name, args, state)
+      text = client.call(name, args)
+      URLs.extract(text).each { |u| state["allowed"] << u unless state["allowed"].include?(u) }
+      text
+    rescue HTTPToolset::Error => e
+      "Error: #{e.message}"
+    rescue StandardError => e
+      "Error: #{name} failed (#{e.class})"
     end
 
     # A tool of an HTTP toolset: its items, numbered, one field a line.

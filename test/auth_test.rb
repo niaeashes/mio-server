@@ -251,7 +251,7 @@ class AuthTest < Minitest::Test
     assert_equal [true, false], devices.map { _1["current"] }
     refute devices.any? { _1.key?("token_hash") }
 
-    # Another family member cannot see or sign out these.
+    # Another user cannot see or sign out these.
     other, = register("Liam", client: WebAuthn::FakeClient.new(ORIGIN))
     assert_equal 1, call("GET", "/api/auth/devices", token: other, origin: nil)[1]["devices"].size
     assert_equal 404, call("DELETE", "/api/auth/devices/#{devices[1]["id"]}", token: other, origin: nil)[0]
