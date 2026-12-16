@@ -17,11 +17,19 @@ module Mio
 
     # The same as [kind, why]: kind says what was found without what it
     # was (Privacy#match), for the audit; why may quote it. nil when they
-    # may cross.
+    # may cross. Decoding may give bytes that are no UTF-8 ("100%E3"):
+    # those are read as replaced, the rest still checked.
     def self.judge(texts, privacy:)
-      texts = Array(texts).map(&:to_s).flat_map { [_1, (URI.decode_www_form_component(_1) rescue _1)] }
+      texts = Array(texts).map(&:to_s).flat_map { [_1, decoded(_1)] }
       kind, found = privacy.match(*texts)
       kind && [kind, "it contains #{found}"]
     end
+
+    def self.decoded(text)
+      URI.decode_www_form_component(text).force_encoding(Encoding::UTF_8).scrub
+    rescue ArgumentError
+      text
+    end
+    private_class_method :decoded
   end
 end

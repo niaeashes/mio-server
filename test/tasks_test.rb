@@ -151,6 +151,10 @@ class TasksTest < Minitest::Test
     assert_match(/private term/, ok.({ "urls" => ["https://ex.com/search?q=%59%61%6D%61%64%61"] }))
     assert_match(/email address/, ok.({ "urls" => ["https://ex.com/#to=a@b.jp"] }))
     assert_nil ok.({ "urls" => ["https://ex.com/news/2026-12-13/article"] })
+    # Decoding that gives no UTF-8 is not an error; the rest is still read.
+    assert_nil ok.({ "question" => "why is 100%E3 shown" })
+    assert_match(/email address/, ok.({ "question" => "mail foo%40example.jp%E3" }))
+    assert_nil tools.start_task({ "question" => "why is 100%ff shown" }, {})[/\AError/]
   end
 
   # --- tasks -------------------------------------------------------------------
