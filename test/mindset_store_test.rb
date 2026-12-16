@@ -137,8 +137,8 @@ class MindsetStoreTest < Minitest::Test
   end
 
   # The chat only registers what to do; it does not choose how.
-  def test_create_task_names_no_mindset
-    props = Mio::Tool.find("create_task").parameters[:properties]
+  def test_start_task_names_no_mindset
+    props = Mio::Tool.find("start_task").parameters[:properties]
     refute props.key?(:mindset)
   end
 

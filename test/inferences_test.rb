@@ -147,7 +147,7 @@ class InferencesTest < Minitest::Test
     tools = Mio::Tools.new(db: @db, task_desk: Mio::TaskDesk.new(db: @db))
     say(chats_for(@db), "Look it up")
     chat = @db.claim_job
-    agent = Mio::Agent.new(db: @db, llm: llm.(tool_call("status", {}), tool_call("create_task", { "question" => "q" }), answer("a")),
+    agent = Mio::Agent.new(db: @db, llm: llm.(tool_call("status", {}), tool_call("start_task", { "question" => "q" }), answer("a")),
                            tools: tools, persona: persona, config: default_config)
     agent.run(chat)
     model = llm.(tool_call("web_fetch", { "url" => "https://x.example/" }), answer("Done"))

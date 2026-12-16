@@ -107,7 +107,7 @@ module Mio
       },
       "credential_set" => ->(_) {
         "they entered it themselves: do not tell them back. If something they asked for waited for it, take that up now " \
-          "(create_task) and say you are on it; else answer only #{Prompts::NOTHING_TO_SAY}."
+          "(start_task) and say you are on it; else answer only #{Prompts::NOTHING_TO_SAY}."
       },
       "credential_revoked" => ->(_) {
         "they removed it themselves: do not tell them back. Say what Mio can no longer do without it only if it bears on " \

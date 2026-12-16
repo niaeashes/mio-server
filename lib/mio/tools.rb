@@ -8,7 +8,7 @@ module Mio
   # The tools offered to the inside model (the one that holds the user's
   # data, and the jobs of tasks). Nothing here talks to the Web: that is
   # WebTools, which only a task's Mindset has; the chat hands work to it
-  # with create_task.
+  # with start_task.
   # Each tool is defined (Tool.define) with the code it runs, in
   # lib/mio/tools/; it returns plain text for a "tool" message.
   class Tools
@@ -29,7 +29,7 @@ module Mio
     def self.in_answer(text) = "#{IN_ANSWER} #{text}"
 
     # history_max_chars caps what read_messages / search_history return.
-    # task_desk: a TaskDesk, for create_task.
+    # task_desk: a TaskDesk, for start_task.
     # documents: a Documents, for status.
     # sessions: a Sessions, for join_previous_session.
     # mindsets: a Mindsets::Store, for status and save_mindset.
@@ -70,7 +70,7 @@ module Mio
     # 0 when the job answers none (an event, a job's input), and then some
     # tools are refused (from_user?). context[:session]: the session
     # the job runs in (join_previous_session, fetch_events).
-    # context[:input_at]: when the input being answered came (create_task's
+    # context[:input_at]: when the input being answered came (start_task's
     # limit is per reply).
     def call(name, args, context = {})
       args = JSON.parse(args) if args.is_a?(String)

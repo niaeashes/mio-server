@@ -59,7 +59,7 @@ class LogsTest < Minitest::Test
     chat = @db.claim_job
     chat_session = chat["session"] # made with it
     assert @db.chat_session?(chat_session)
-    worker.(FakeLLM.new(tool_call("status", {}), tool_call("create_task", { "question" => "Tomorrow's weather in Tokyo" }), answer("a"))).send(:run, chat)
+    worker.(FakeLLM.new(tool_call("status", {}), tool_call("start_task", { "question" => "Tomorrow's weather in Tokyo" }), answer("a"))).send(:run, chat)
 
     task_job = @db.claim_job
     search = FakeSearch.new([{ title: "Weather", url: "https://ex.com/w", content: "Sunny" }])
@@ -71,7 +71,7 @@ class LogsTest < Minitest::Test
     assert_equal chat_session, sessions.parent(@db.job(task_job["id"]))
     refute @db.chat_session?(outside_session)
 
-    assert(@db.logs(session: chat_session).any? { _1["text"].start_with?("tool create_task") })
+    assert(@db.logs(session: chat_session).any? { _1["text"].start_with?("tool start_task") })
     outside_lines = @db.logs(session: outside_session).map { _1["text"] }
     assert(outside_lines.any? { _1.start_with?("tool web_search") })
     assert(outside_lines.any? { _1.start_with?("job #{task_job["id"]} start (task ") })

@@ -60,7 +60,7 @@ class AgentTest < Minitest::Test
     # Same system prompt and tools in every request.
     assert_equal 1, llm.requests.map { _1[:messages].first }.uniq.size
     assert llm.requests.all? { _1[:tools] == Mio::Mindsets::CHAT.definitions }
-    assert_equal %w[reply ask_choice fetch_events join_previous_session create_task get_task answer_task status read_mindsets search_history read_messages load_skill],
+    assert_equal %w[reply ask_choice fetch_events join_previous_session start_task get_task answer_task status read_mindsets search_history read_messages load_skill],
                  Mio::Mindsets::CHAT.tool_names
     system = llm.requests.first[:messages].first["content"]
     assert_includes system, "Reply in your own voice, as yourself. About 80 characters; at most 160."
@@ -109,7 +109,7 @@ class AgentTest < Minitest::Test
     names = ->(defs) { defs.map { _1.dig(:function, :name) } }
     refute_includes names.(@tools.definitions("chat")), "web_search"
     refute_includes names.(@tools.definitions("chat")), "web_fetch"
-    assert_includes names.(@tools.definitions("chat")), "create_task"
+    assert_includes names.(@tools.definitions("chat")), "start_task"
     assert_includes @tools.call("web_search", { "query" => "x" }), "unknown tool"
     refute_match(/web_search|web_fetch/, Mio::Agent::RULES)
   end
@@ -133,11 +133,11 @@ class AgentTest < Minitest::Test
   def test_a_call_cut_off_is_not_run_again
     rec = say(@chats, "Look up the weather")
     @db.add_record(session_id: rec["session_id"], role: "assistant", content: "",
-                   tool_calls: [{ "id" => "c1", "function" => { "name" => "create_task", "arguments" => { "question" => "q" } } }])
+                   tool_calls: [{ "id" => "c1", "function" => { "name" => "start_task", "arguments" => { "question" => "q" } } }])
     llm = FakeLLM.new(answer("Not sure it went through; shall I try again?"))
     agent(llm).run(claim)
     cut = @db.session_records([session])[2]
-    assert_equal ["tool", "c1", "create_task", Mio::Agent::CUT_CALL], cut.values_at("role", "tool_call_id", "name", "content")
+    assert_equal ["tool", "c1", "start_task", Mio::Agent::CUT_CALL], cut.values_at("role", "tool_call_id", "name", "content")
     assert_empty @db.tasks # not run
     assert_equal Mio::Agent::CUT_CALL, llm.requests.first[:messages].last["content"]
   end

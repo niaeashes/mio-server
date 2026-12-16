@@ -3,7 +3,7 @@
 Every built-in tool (`Tool.define`) returns text that a model reads. That text decides what the model then says. When the text gives only the mechanics, the model says the mechanics. Here is what happened when the results gave only the mechanics:
 
 - `reply` said only what to do next ("answer only NOTHING_TO_SAY"). It did not say the users already had the message, so the chat sent it again in other words (cooo-17).
-- `create_task` said "Created task #N … comes later as an event". The chat told the users "I registered it" and "I'll get it as an event" (cooo-19).
+- `create_task` (now `start_task`) said "Created task #N … comes later as an event". The chat told the users "I registered it" and "I'll get it as an event" (cooo-19).
 - `get_task` showed a finished setup task whose result said "once the key is entered, it looks things up". The chat told the users the task was "paused, waiting for the key" (cooo-20).
 
 Follow this guide whenever you add or change a tool, and also for any other text a model reads the same way.
@@ -54,7 +54,7 @@ These words are how Mio works inside. The users do not know them, and the chat m
 
 | Inner word | What the users hear instead |
 | --- | --- |
-| task, create_task, "registered" | what is being looked up or done: "I'll look up …", "I'm setting it up" |
+| task, start_task, "registered" | what is being looked up or done: "I'll look up …", "I'm setting it up" |
 | task finished / failed | the answer itself, or that it could not be done and why |
 | event, fetch_events, "woken" | nothing: just tell the news ("It's done: …", "Emma entered the key") |
 | job, queue, worker, session | nothing |
@@ -84,7 +84,7 @@ An error result has the same two parts.
   This gives only the next step. Nothing says the users now have the message, so the closing answer says it again.
 - Good: `Sent: it is in the chat, before the users now. Your turn goes on: call the tool for what you told them you would do.` followed by `For the users: they already have this message; do not say it again, in these or other words. When the tools are called and nothing new is left to tell, answer only NOTHING_TO_SAY (nothing more is sent).`
 
-`create_task` (cooo-19)
+`start_task`, formerly `create_task` (cooo-19)
 
 - Bad: `Created task #1: Plot of Pokémon episode 160. The result does not come back here; it comes later as an event.`
   This gives only the mechanics. The chat says "I registered it; I'll get it as an event".
