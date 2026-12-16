@@ -15,7 +15,7 @@ class MindsetsTest < Minitest::Test
   # Built in: chat (replies to the user) and the router (chooses every
   # other job's Mindset). Every other Mindset is the Store's.
   def test_the_built_in_mindsets
-    assert_equal %w[reply ask_choice create_task status read_mindsets fetch_events search_history get_task read_messages join_previous_session load_skill],
+    assert_equal %w[reply ask_choice create_task status read_mindsets fetch_events search_history answer_task get_task read_messages join_previous_session load_skill],
                  names(M::CHAT.definitions)
     assert_equal %w[status read_mindsets fetch_events search_history read_messages load_skill], names(M::CHAT.definitions(tainted: true))
     assert_equal "inside", M::CHAT.side
@@ -74,7 +74,7 @@ class MindsetsTest < Minitest::Test
     # and the job may still read it.
     mail = M::Toolset.new(name: "mail", tools: %w[read_mail], egress: :internal, private_input: true, untrusted_output: true, effect: :read)
     m = M::Mindset.new(name: "m", toolsets: [M::RECORDS, M::TASKS, mail])
-    assert_equal %w[status read_mindsets search_history read_messages create_task get_task read_mail], m.tool_names
+    assert_equal %w[status read_mindsets search_history read_messages create_task get_task answer_task read_mail], m.tool_names
     assert_equal %w[status read_mindsets search_history read_messages read_mail], m.tool_names(tainted: true)
     refute m.allowed?("create_task", tainted: true)
     # Beside a place outside (external), it is refused outright.

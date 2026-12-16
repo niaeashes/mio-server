@@ -107,7 +107,7 @@ class MindsetStoreTest < Minitest::Test
     assert @store.seed
     assert_equal %w[assistant], @store.all.map(&:name)
     assistant = @store.get("assistant")
-    assert_equal ["inside", %w[status read_mindsets search_history read_messages read_recipe save_toolset save_mindset request_credential]],
+    assert_equal ["inside", %w[status read_mindsets search_history read_messages read_recipe save_toolset save_mindset request_credential ask_user]],
                  [assistant.side, assistant.tool_names]
     @store.remove("assistant")
     refute @store.seed
@@ -302,7 +302,7 @@ class MindsetStoreTest < Minitest::Test
   def test_the_user_makes_changes_and_removes_them_in_the_app
     a = app
     status, body = request(a, "/api/mindsets")
-    assert_equal [200, [], %w[records events session tasks vault recipes mindset reply skills fetch tavily], %w[local cloud]],
+    assert_equal [200, [], %w[records events session tasks vault ask recipes mindset reply skills fetch tavily], %w[local cloud]],
                  [status, *body.values_at("mindsets", "toolsets", "llms")]
 
     status, body = request(a, "/api/mindsets", "POST", PRICE.merge("name" => "price-compare"))

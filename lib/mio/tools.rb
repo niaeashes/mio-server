@@ -123,6 +123,38 @@ module Mio
       {
         type: "function",
         function: {
+          name: "answer_task",
+          description: "Gives a task the users' answer to what it asked them (an event says what it asks), and it goes on from it. " \
+                       "Give their answer as they said it, with nothing added. When they will not answer, or want it stopped, give cancel " \
+                       "and why: the task ends there.",
+          parameters: {
+            type: "object",
+            properties: {
+              task: { type: "integer", description: "The task's number" },
+              answer: { type: "string", description: "Their answer; with cancel, why they did not answer" },
+              cancel: { type: "boolean", description: "They will not answer, or want the task stopped (optional)" },
+            },
+            required: %w[task answer],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "ask_user",
+          description: "Asks the users a question and waits for their answer: the chat puts it to them, and gives their answer back " \
+                       "as this call's result. Ask everything you need at once, in words that make sense without your task: " \
+                       "what you need to know, and what they need to know to answer (the options, what each costs, what you recommend).",
+          parameters: {
+            type: "object",
+            properties: { question: { type: "string", description: "The question, with what they need to answer it" } },
+            required: %w[question],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
           name: "get_task",
           description: "Shows one task: what went outside, who asked for it and when, how it stands, the message it was asked in " \
                        "(read the conversation around it with read_messages), and, once it has finished, what came of it. " \
@@ -241,7 +273,7 @@ module Mio
     STATUS = {
       "read_messages" => "Rereading the conversation", "search_history" => "Searching earlier conversation",
       "create_task" => "Registering a task", "status" => "Checking the records", "read_mindsets" => "Checking what Mio can do",
-      "get_task" => "Checking a task",
+      "get_task" => "Checking a task", "answer_task" => "Giving a task its answer", "ask_user" => "Asking the users",
       "join_previous_session" => "Recalling earlier conversation",
       "request_credential" => "Asking for a key",
       "fetch_events" => "Checking what happened",
@@ -319,6 +351,8 @@ module Mio
       when "read_messages" then read_messages(args["around_id"], args["before"], args["after"], visible: context[:before])
       when "search_history" then search_history(args["query"].to_s, before: context[:before])
       when "get_task" then get_task(args["id"])
+      when "answer_task" then answer_task(args, context)
+      when "ask_user" then ask_user(args, context)
       when "create_task" then create_task(args, context)
       when "status" then status
       when "read_mindsets" then read_mindsets
@@ -391,6 +425,9 @@ module Mio
       lines << "Not sent outside: #{task["blocked_reason"]}" if task["blocked_reason"]
       lines << "Why it failed: #{task["error"]}" if task["error"]
       lines << "Mindset: #{task["mindset"]}" if task["mindset"]
+      if (asked = awaited_question(task["id"]))
+        lines << "Waiting for the users' answer to: #{asked.dig("function", "arguments", "question")} (give it with answer_task)"
+      end
       if task["status"] == "done"
         result = task_result(task["id"])
         lines << if result
@@ -535,11 +572,58 @@ module Mio
       AWAIT
     end
 
+    # A task's job asks the users: the chat hears of it (an event, with the
+    # call it answers) and puts it to them; the call waits (AWAIT) until it
+    # gives their answer (answer_task).
+    def ask_user(args, context)
+      return "Error: ask_user works only in a task's job" if self.class.chat?(context)
+      task = task_of(context) or return "Error: ask_user works only in a task's job"
+      return "Error: the chat is not available" unless @chats
+      question = args["question"].to_s.strip
+      return "Error: question is empty" if question.empty?
+      @chats.post_event("task_question", { "task" => task["id"], "question" => question, "requested_by" => Prompts.who(task),
+                                           "call" => context[:call_id] }.compact)
+      AWAIT
+    end
+
+    # The users' answer to what a task asked (ask_user): its call's result,
+    # and the task's job is queued to go on from it. With cancel, it is told
+    # to stop.
+    def answer_task(args, context)
+      return "Error: answer_task works only in the chat" unless self.class.chat?(context)
+      id = args["task"].to_s[/\A\s*#?(\d+)\s*\z/, 1]&.to_i or return "Error: task must be a task's number"
+      answer = args["answer"].to_s.strip
+      return "Error: answer is empty" if answer.empty?
+      job = @db.task_job(id)
+      call = job && awaited_question(id)
+      return "Error: task ##{id} is not waiting for an answer" unless call
+      cancel = [true, "true"].include?(args["cancel"])
+      content = if cancel
+                  "The users did not answer (#{answer}). Do not ask again: stop here, and end with what you did and what is left undone."
+                else
+                  "The users answered: #{answer}"
+                end
+      @db.add_record(session_id: job["session"], job_id: job["id"], role: "tool", tool_call_id: call["id"], name: "ask_user",
+                     content: content)
+      @db.wake_job(job["id"])
+      @task_desk&.wake
+      cancel ? "Told task ##{id} to stop." : "Gave task ##{id} the answer; it goes on from it."
+    end
+
+    # The ask_user call the task's job waits on, or nil.
+    def awaited_question(task_id)
+      job = @db.task_job(task_id) or return nil
+      call = job["session"] && Records.awaited_call(@db.session_records([job["session"]]))
+      call if call&.dig("function", "name") == "ask_user"
+    end
+    private :awaited_question
+
     def load_skill(name)
       Skills.read(name) || "Error: there is no skill named #{name} (load_skill's description lists them)"
     end
 
-    # Without a name, the recipes there are; with one, its text.
+    # Without a name, the recipes there are, with what the user chooses
+    # for each; with one, its text.
     def read_recipe(name)
       if name.empty?
         list = Recipes.all(@recipes)

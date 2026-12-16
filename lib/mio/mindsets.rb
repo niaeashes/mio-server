@@ -127,13 +127,19 @@ module Mio
     # Moves the job into the session before (Sessions).
     SESSION = Toolset.new(name: "session", tools: %w[join_previous_session],
                           egress: :none, private_input: true, untrusted_output: false, effect: :write)
-    # Registers a task, and shows one and what came of it.
-    TASKS = Toolset.new(name: "tasks", tools: %w[create_task get_task],
+    # Registers a task, shows one and what came of it, and gives one the
+    # users' answer to what it asked them.
+    TASKS = Toolset.new(name: "tasks", tools: %w[create_task get_task answer_task],
                         egress: :none, private_input: true, untrusted_output: false, effect: :write)
     # Asks the user for a credential: the chat tells them (an event), and
     # they enter the value in the app. No model ever sees it (Credentials).
     VAULT = Toolset.new(name: "vault", tools: %w[request_credential],
                         egress: :none, private_input: false, untrusted_output: false, effect: :write)
+    # A task's job asks the users something, and waits for their answer
+    # (the chat puts it to them: Tools#ask_user). What comes back is the
+    # users' own words: private input.
+    ASK = Toolset.new(name: "ask", tools: %w[ask_user],
+                      egress: :none, private_input: true, untrusted_output: false, effect: :write)
     # Reads the recipes (Recipes): what Mio can be set up to do, and how.
     RECIPES = Toolset.new(name: "recipes", tools: %w[read_recipe],
                           egress: :none, private_input: false, untrusted_output: false, effect: :read)
@@ -157,7 +163,7 @@ module Mio
     # Every built-in toolset (an HTTP toolset may not take their names). A
     # Mindset file may name any of them: a tool that works only in some
     # jobs refuses in the others (Tools.chat?).
-    TOOLSETS = [RECORDS, EVENTS, SESSION, TASKS, VAULT, RECIPES, MINDSET, REPLY, SKILLS, FETCH].freeze
+    TOOLSETS = [RECORDS, EVENTS, SESSION, TASKS, VAULT, ASK, RECIPES, MINDSET, REPLY, SKILLS, FETCH].freeze
 
     # {name => Toolset}, for looking them up by the names a Mindset file gives.
     def self.by_name(toolsets = TOOLSETS) = toolsets.to_h { [_1.name, _1] }
@@ -195,6 +201,7 @@ module Mio
       - Skills (load_skill) say how to handle some situations: when one fits, read it and follow it before you answer.
       - When an event says a task finished: see what came of it with get_task, read the conversation it was asked in with read_messages (around the message get_task names), and then tell the user, in the light of both, what they need to know.
       - When an event says a task failed: tell the user it failed and why. Do not promise to try again or to look for another way: you do only what you call a tool for, now.
+      - When an event says a task asks the users something (task_question): put the question to them, with what they need to answer it (with ask_choice when it is a choice among a few options). When they have answered, give their answer to the task with answer_task, as they said it. If they will not answer, or want the task stopped, give answer_task with cancel.
       - When an event asks for a credential: tell the user what it is for and how to get one (its about), with its url, and that they enter it in the card the app shows. If you need to know why it was asked for, the event names its task: read it with get_task. Never ask them to write a key in the chat.
       - When an event says a credential was entered: if something the user asked for was waiting for it, carry it out now, in this turn (create_task), and let them know; how it goes is known only when it finishes. Nothing is carried out by saying it will be.
       - Anything else cannot be done from here. Say so; do not pretend to have done it.

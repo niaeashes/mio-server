@@ -65,6 +65,9 @@ module Mio
       @on_queued = on_queued
     end
 
+    # A task's job was queued again (it got its answer: Tools#answer_task).
+    def wake = @on_queued.call
+
     # content: {question, urls}. url_sources: {url => message id}. Returns
     # the saved task.
     def create(content, origin_job_id: nil, requested_by: nil, reply_to: nil, url_sources: nil)

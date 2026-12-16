@@ -224,6 +224,70 @@ class TasksTest < Minitest::Test
     assert_equal 1, @db.tasks.size
   end
 
+  # --- a task asks the users ----------------------------------------------------
+
+  ASKER = Mio::Mindsets::Mindset.new(name: "asker", description: "Sets Mio up", toolsets: [Mio::Mindsets::ASK])
+
+  def asking_tools = Mio::Tools.new(db: @db, task_desk: desk, chats: @chats)
+
+  def run_task_job(llm, tools)
+    outside_worker(db: @db, llm: llm, tools: tools, chats: @chats, mindsets: StoreOf.new([ASKER])).run(@db.claim_job)
+  end
+
+  # ask_user waits: no result, the job waits and its task is still running;
+  # the chat hears the question. The chat gives the users' answer as the
+  # call's result, and the job goes on from it to the end.
+  def test_a_task_asks_the_users_and_goes_on_from_their_answer
+    t = asking_tools
+    t.create_task({ "question" => "Set Mio up for web search" }, {})
+    asking = FakeLLM.new(tool_call("ask_user", { "question" => "Which service: Tavily (free) or Exa ($10 free a month)?" }))
+    run_task_job(asking, t)
+    job = @db.task_job(1)
+    assert_equal %w[running waiting], [@db.task(1)["status"], job["status"]]
+    call = @db.session_records([job["session"]]).find { _1["tool_calls"] }["tool_calls"][0]
+    event = @db.events.find { _1["kind"] == "task_question" }
+    assert_equal [1, "Which service: Tavily (free) or Exa ($10 free a month)?", call["id"]], event["body"].values_at("task", "question", "call")
+    assert_includes t.get_task(1), "Waiting for the users' answer to: Which service: Tavily (free) or Exa ($10 free a month)?"
+
+    # Only the chat answers, and only a task that waits.
+    assert_includes t.call("answer_task", { "task" => 1, "answer" => "Exa" }, { mindset: ASKER }), "cannot be used now"
+    assert_includes t.call("answer_task", { "task" => 2, "answer" => "Exa" }, { mindset: "chat" }), "not waiting"
+    queued = @queued
+    assert_equal "Gave task #1 the answer; it goes on from it.", t.call("answer_task", { "task" => 1, "answer" => "Exa, please" }, { mindset: "chat" })
+    assert_equal "queued", @db.job(job["id"])["status"]
+    assert_equal queued + 1, @queued # the workers are woken
+    assert_includes t.call("answer_task", { "task" => 1, "answer" => "Tavily" }, { mindset: "chat" }), "not waiting" # once
+
+    goes_on = FakeLLM.new(answer("Saved the exa toolset."))
+    run_task_job(goes_on, t)
+    assert_equal "done", @db.task(1)["status"]
+    assert_equal %w[system user assistant tool], goes_on.requests.first[:messages].map { _1["role"] }
+    assert_equal "The users answered: Exa, please", goes_on.requests.first[:messages].last["content"]
+  end
+
+  # With cancel, the task is told to stop, and ends.
+  def test_a_task_the_users_will_not_answer_is_told_to_stop
+    t = asking_tools
+    t.create_task({ "question" => "Set Mio up for web search" }, {})
+    run_task_job(FakeLLM.new(tool_call("ask_user", { "question" => "Which service?" })), t)
+    assert_equal "Told task #1 to stop.", t.call("answer_task", { "task" => 1, "answer" => "they changed their mind", "cancel" => true }, { mindset: "chat" })
+    stops = FakeLLM.new(answer("Stopped; nothing saved."))
+    run_task_job(stops, t)
+    assert_equal "done", @db.task(1)["status"]
+    assert_match(/\AThe users did not answer \(they changed their mind\)\. Do not ask again/, stops.requests.first[:messages].last["content"])
+  end
+
+  # Only a task's job asks; what comes back is the users' own words, so a
+  # Mindset that also reads the outside and sends there may not have it.
+  def test_only_a_tasks_job_asks
+    t = asking_tools
+    assert_includes t.call("ask_user", { "question" => "q" }, { mindset: "chat" }), "cannot be used now"
+    assert_includes t.call("ask_user", { "question" => "q" }, { mindset: ASKER }), "only in a task's job"
+    assert_raises(ArgumentError) do
+      Mio::Mindsets::Mindset.new(name: "leaky", toolsets: [Mio::Mindsets::ASK, TAVILY.toolset, Mio::Mindsets::FETCH])
+    end
+  end
+
   # --- the whole round ---------------------------------------------------------
 
   def test_chat_task_report

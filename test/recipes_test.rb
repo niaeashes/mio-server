@@ -74,7 +74,7 @@ class RecipesTest < Minitest::Test
     outside_worker(db: @db, llm: llm, tools: @tools, mindsets: @mindsets).run(@db.claim_job)
 
     assert_equal ["done", "assistant"], @db.task(task["id"]).values_at("status", "mindset")
-    assert_equal %w[status read_mindsets search_history read_messages request_credential read_recipe save_toolset save_mindset],
+    assert_equal %w[status read_mindsets search_history ask_user read_messages request_credential read_recipe save_toolset save_mindset],
                  names(llm.requests.first[:tools])
     results = llm.requests.drop(1).map { _1[:messages].last["content"] }
     assert_includes results[0], "- web-research:"

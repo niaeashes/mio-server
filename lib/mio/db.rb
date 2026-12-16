@@ -49,7 +49,7 @@ module Mio
       -- of fetch_events.
       CREATE TABLE IF NOT EXISTS events (
         id           INTEGER PRIMARY KEY AUTOINCREMENT,
-        kind         TEXT NOT NULL,             -- task_finished / credential_requested / credential_set / credential_revoked
+        kind         TEXT NOT NULL,             -- task_finished / task_question / credential_requested / credential_set / credential_revoked
         body         TEXT NOT NULL,             -- JSON
         created_at   TEXT NOT NULL,
         session_id   INTEGER,                   -- the chat session it was delivered to; NULL: not yet
@@ -450,8 +450,8 @@ module Mio
       end
     end
 
-    # A job that waits for the users' answer to `call`
-    # (Records.awaited_call): only that answer is input to it (the
+    # A job (the chat, or a task's) that waits for the users' answer to
+    # `call` (Records.awaited_call): only that answer is input to it (the
     # call's result, or a user message after it), whatever else waits.
     # Waiting until it comes; queued when it came while the job ran.
     # Decided and set in one statement, as rest_chat. Returns the new
