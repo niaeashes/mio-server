@@ -251,4 +251,39 @@ class CredentialsTest < Minitest::Test
     assert_equal 1, db.audit.size
     assert_raises(ArgumentError) { Mio::Audit.record(db, "unknown") }
   end
+
+  # The audit cannot be written while the block runs.
+  def audit_failing(db)
+    db.define_singleton_method(:add_audit) { |**| raise SQLite3::IOException, "disk I/O error" }
+    yield
+  ensure
+    db.singleton_class.send(:remove_method, :add_audit)
+  end
+
+  # A change and its audit row are written together, or neither: what
+  # cannot be recorded is not done, and a key is not sent.
+  def test_what_cannot_be_audited_is_not_done
+    db = Mio::DB.new(File.join(@dir, "f.sqlite3"))
+    store = C::Store.new(db: db, cipher: C::Cipher.new("k" * 32), slots: [SLOT])
+    audit_failing(db) { assert_raises(SQLite3::IOException) { store.request("tavily") } }
+    assert_nil db.credential("tavily")
+    store.request("tavily")
+    audit_failing(db) { assert_raises(SQLite3::IOException) { store.set("tavily", KEY, by: "Emma") } }
+    assert_equal "requested", db.credential("tavily")["status"]
+    store.set("tavily", KEY, by: "Emma")
+    hosts, = with_http do
+      audit_failing(db) do
+        assert_raises(SQLite3::IOException) do
+          C::HTTP.new(store, toolset: "web").request("POST", "https://api.tavily.com/search", json: {}, credential: "tavily", tool: "web_search")
+        end
+      end
+    end
+    assert_empty hosts
+    assert_nil db.credential("tavily")["last_used_at"]
+    audit_failing(db) { assert_raises(SQLite3::IOException) { store.revoke("tavily", by: "Emma") } }
+    assert_equal "set", db.credential("tavily")["status"]
+    assert_equal %w[credential_requested credential_set], db.audit.map { _1["kind"] }
+    assert store.revoke("tavily", by: "Emma")
+    assert_equal "set", db.audit.last["detail"]["was"]
+  end
 end

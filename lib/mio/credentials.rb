@@ -128,50 +128,60 @@ module Mio
       # erased and a new one asked for.
       def request(name, purpose: nil, again: false)
         s = slot(name) or return nil
-        row = @db.credential(name)
         keep = again ? %w[requested] : %w[requested set]
-        return row if row && keep.include?(row["status"]) && row_spec(row) == s.spec
-        asked = @db.request_credential(name: name, spec: s.spec, purpose: purpose || s.purpose)
-        # Not the purpose: the asker wrote it.
-        Audit.record(@db, "credential_requested", { "name" => name, "toolset" => s.toolset, "origin" => s.origin,
-                                                    "again" => again, "was" => status(row) })
-        asked
+        @db.atomically do
+          row = @db.credential(name)
+          next row if row && keep.include?(row["status"]) && row_spec(row) == s.spec
+          asked = @db.request_credential(name: name, spec: s.spec, purpose: purpose || s.purpose)
+          # Not the purpose: the asker wrote it.
+          Audit.record(@db, "credential_requested", { "name" => name, "toolset" => s.toolset, "origin" => s.origin,
+                                                      "again" => again, "was" => status(row) })
+          asked
+        end
       end
 
       # The user's value (the app). expires_at: ISO8601 or nil.
       def set(name, value, by:, expires_at: nil)
         s = slot(name) or raise Error, "no credential named #{name}"
-        row = @db.credential(name)
-        raise Error, "#{name} has not been asked for" unless row && %w[requested set].include?(row["status"])
-        raise Error, "#{name} was asked for another use; ask again" unless row_spec(row) == s.spec
         value = value.to_s.strip
         raise Error, "the value is empty" if value.empty?
         raise Error, "the value is too long" if value.length > MAX_VALUE_CHARS
         raise Error, "the value cannot hold line breaks or control characters" if value.match?(/[[:cntrl:]]/)
-        expires_at = expires_at && Time.iso8601(expires_at.to_s).iso8601
-        @db.set_credential(name, secret: @cipher.encrypt(value, aad(row)), set_by: by, expires_at: expires_at)
-        Audit.record(@db, "credential_set", { "name" => name, "toolset" => s.toolset, "origin" => s.origin, "by" => by,
-                                              "expires_at" => expires_at, "was" => status(row) })
-        @db.credential(name)
-      rescue ArgumentError
-        raise Error, "expires_at must be an ISO8601 time"
+        begin
+          expires_at = expires_at && Time.iso8601(expires_at.to_s).iso8601
+        rescue ArgumentError
+          raise Error, "expires_at must be an ISO8601 time"
+        end
+        @db.atomically do
+          row = @db.credential(name)
+          raise Error, "#{name} has not been asked for" unless row && %w[requested set].include?(row["status"])
+          raise Error, "#{name} was asked for another use; ask again" unless row_spec(row) == s.spec
+          @db.set_credential(name, secret: @cipher.encrypt(value, aad(row)), set_by: by, expires_at: expires_at)
+          Audit.record(@db, "credential_set", { "name" => name, "toolset" => s.toolset, "origin" => s.origin, "by" => by,
+                                                "expires_at" => expires_at, "was" => status(row) })
+          @db.credential(name)
+        end
       end
 
       # Erases the value. by: who did (a user's name). False when there was
       # nothing to revoke.
       def revoke(name, by: nil)
-        was = status(@db.credential(name))
-        return false unless @db.revoke_credential(name)
-        Audit.record(@db, "credential_revoked", { "name" => name, "by" => by, "was" => was })
-        true
+        @db.atomically do
+          was = status(@db.credential(name))
+          next false unless @db.revoke_credential(name)
+          Audit.record(@db, "credential_revoked", { "name" => name, "by" => by, "was" => was })
+          true
+        end
       end
 
       # The user will not enter the one asked for. False when it was not
       # waiting for a value.
       def decline(name, by: nil)
-        return false unless @db.decline_credential(name)
-        Audit.record(@db, "credential_declined", { "name" => name, "by" => by })
-        true
+        @db.atomically do
+          next false unless @db.decline_credential(name)
+          Audit.record(@db, "credential_declined", { "name" => name, "by" => by })
+          true
+        end
       end
 
       # What may be shown: no value, ever.
@@ -195,7 +205,8 @@ module Mio
       def usable?(name) = status(@db.credential(name)) == "set"
 
       # [header, value] for a request to url by toolset's tool; raises when
-      # it may not be used there. Records the use. For HTTP only.
+      # it may not be used there. Records the use, before it is made: when
+      # it cannot be recorded, it is not made.
       def header_for(name, url:, toolset:, tool:)
         s = slot(name) or raise Error, "no credential named #{name}"
         raise Error, "#{name} belongs to #{s.toolset}, not #{toolset}" unless s.toolset == toolset
@@ -204,8 +215,10 @@ module Mio
         raise Error, "#{name} is #{status(row)}" unless status(row) == "set"
         raise Error, "#{name} was asked for another use; ask again" unless row_spec(row) == s.spec
         value = @cipher.decrypt(row["secret"], aad(row)) or raise Error, "#{name} cannot be read (another key?)"
-        @db.touch_credential(name)
-        Audit.record(@db, "credential_used", { "name" => name, "toolset" => toolset, "tool" => tool, "origin" => s.origin })
+        @db.atomically do
+          @db.touch_credential(name)
+          Audit.record(@db, "credential_used", { "name" => name, "toolset" => toolset, "tool" => tool, "origin" => s.origin })
+        end
         [s.header, s.scheme ? "#{s.scheme} #{value}" : value]
       end
 
