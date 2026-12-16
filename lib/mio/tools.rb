@@ -30,7 +30,8 @@ module Mio
         function: {
           name: "create_task",
           description: "Registers a task: work another Mindset carries out, such as looking something up on the Web or setting something up. " \
-                       "Only a Mindset whose description fits it can carry it out (status lists them); in the chat, check first with status. " \
+                       "A Mindset whose description fits it carries it out; when none does, the task fails saying Mio is not set up for it, " \
+                       "and you hear so: until it finishes, whether it can be done is not known. " \
                        "Its result does not come back here; it arrives later as an event. " \
                        "Write it in sentences that make sense without the conversation. " \
                        "Do not use it for what you can answer from your own knowledge.",
@@ -49,8 +50,17 @@ module Mio
           name: "status",
           description: "Shows the current state in one go (read only): how many jobs are running, queued and failed in the last 24 hours, " \
                        "tasks (in progress, and those finished in the last 24 hours), how many checked documents there are, " \
-                       "mindsets, toolsets (with the credential each uses) and how many credentials are set. " \
+                       "how many mindsets there are, toolsets (with the credential each uses) and how many credentials are set. " \
                        "Use it before saying whether a task is registered, under way or finished.",
+          parameters: { type: "object", properties: {} },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "read_mindsets",
+          description: "Lists the Mindsets, each with its description: what tasks can do now, and which cannot be used and why. " \
+                       "Use it when you are asked whether Mio can do something.",
           parameters: { type: "object", properties: {} },
         },
       },
@@ -196,7 +206,7 @@ module Mio
 
     STATUS = {
       "read_messages" => "Rereading the conversation", "search_history" => "Searching earlier conversation",
-      "create_task" => "Registering a task", "status" => "Checking the records",
+      "create_task" => "Registering a task", "status" => "Checking the records", "read_mindsets" => "Checking what Mio can do",
       "get_task" => "Checking a task",
       "join_previous_session" => "Recalling earlier conversation",
       "request_credential" => "Asking for a key",
@@ -277,6 +287,7 @@ module Mio
       when "get_task" then get_task(args["id"])
       when "create_task" then create_task(args, context)
       when "status" then status
+      when "read_mindsets" then read_mindsets
       when "fetch_events" then fetch_events(context)
       when "join_previous_session" then join_previous_session(context)
       when "request_credential" then request_credential(args, context)
@@ -291,8 +302,12 @@ module Mio
     end
 
     def status
-      Status.new(db: @db, documents: @documents, mindsets: @mindsets, credentials: @credentials, toolsets: @toolsets,
-                 recipes: @recipes).text
+      Status.new(db: @db, documents: @documents, mindsets: @mindsets, credentials: @credentials, toolsets: @toolsets).text
+    end
+
+    def read_mindsets
+      return "Error: mindsets are not available" unless @mindsets
+      Status.mindsets(@mindsets)
     end
 
     # Whether the job answers a user message (context[:message_id]; a
@@ -411,13 +426,6 @@ module Mio
       if context[:job_id] && @db.tasks_since(context[:job_id], context[:input_at] || "") >= MAX_TASKS_PER_JOB
         return "Error: at most #{MAX_TASKS_PER_JOB} tasks can be created in one reply"
       end
-      # The chat registers only what it has checked a Mindset can carry out:
-      # a task no Mindset fits fails later, after the user was told it is
-      # under way.
-      if context[:job_id] && self.class.chat?(context) && !@db.called_since?(context[:job_id], "status", context[:input_at] || "")
-        return "Error: not registered. First find out whether Mio can do this, starting with status (a skill says how). " \
-               "Do not tell the user it is under way."
-      end
       new_task(args, context)
     end
 
@@ -437,7 +445,8 @@ module Mio
         reply_to: context[:message_id].to_i.positive? ? context[:message_id] : nil, url_sources: sources,
       )
       "Created task ##{task["id"]}: #{Tasks.describe(task["content"])}\n" \
-        "The result does not come back here; it comes later as an event. Tell the user briefly that it is under way."
+        "The result does not come back here; it comes later as an event. Until then it is not known how it goes " \
+        "(it may turn out Mio is not set up for it)."
     end
     private :new_task
 
@@ -479,9 +488,9 @@ module Mio
     # Without a name, the recipes there are; with one, its text.
     def read_recipe(name)
       if name.empty?
-        list = Recipes.list(@recipes)
+        list = Recipes.all(@recipes)
         return "There are no recipes." if list.empty?
-        return "Recipes (read one with read_recipe(name)):\n#{list.map { "- #{_1}: #{_2}" }.join("\n")}"
+        return "Recipes (read one with read_recipe(name)):\n#{list.map(&:describe).join("\n")}"
       end
       Recipes.read(name, @recipes) || "Error: there is no recipe named #{name} (read_recipe without a name lists them)"
     end

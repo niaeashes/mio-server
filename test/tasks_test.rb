@@ -212,24 +212,16 @@ class TasksTest < Minitest::Test
     assert_includes t.create_task({ "question" => "q", "urls" => ["https://later.example/"] }, { message_id: later["id"] }), "Created task"
   end
 
-  # The chat registers a task only after checking with status, in the same
-  # reply, what Mio can do: one no Mindset fits would fail after the user
-  # was told it is under way.
-  def test_the_chat_checks_with_status_before_a_task
+  # The chat registers a task without checking first what Mio can do: how
+  # it goes is not known until it finishes, and a task no Mindset fits
+  # fails saying Mio is not set up for it.
+  def test_the_chat_registers_a_task_without_checking_first
     chat("Look up tomorrow's weather in Tokyo")
-    run_inside(tool_call("create_task", { "question" => "q" }), tool_call("status", {}),
-               tool_call("create_task", { "question" => "q" }), answer("On it"))
+    run_inside(tool_call("create_task", { "question" => "q" }), answer("I'll give it a try"))
     results = @db.session_records([@chats.current["session"]]).select { _1["role"] == "tool" }.map { _1["content"] }
-    assert_match(/\AError: not registered.*starting with status/, results[0])
-    assert_includes results[2], "Created task #1"
+    assert_includes results[0], "Created task #1"
+    assert_includes results[0], "Until then it is not known how it goes (it may turn out Mio is not set up for it)"
     assert_equal 1, @db.tasks.size
-    # A later reply checks again: what Mio can do may have changed.
-    sleep 0.002 # the next input comes later
-    chat("And the day after?")
-    run_inside(tool_call("create_task", { "question" => "q2" }), answer("Let me check"))
-    assert_equal 1, @db.tasks.size
-    # Only the chat is held to it; a call outside a job is not.
-    assert_includes tools.create_task({ "question" => "q3" }, { message_id: 7 }), "Created task"
   end
 
   # --- the whole round ---------------------------------------------------------
@@ -321,7 +313,7 @@ class TasksTest < Minitest::Test
   # that changes anything is left; untainted, the tools are the Mindset's.
   def test_untrusted_jobs_get_no_tool_that_changes_anything
     t = tools
-    assert_equal %w[status fetch_events search_history read_messages load_skill],
+    assert_equal %w[status read_mindsets fetch_events search_history read_messages load_skill],
                  t.definitions("chat", tainted: true).map { _1.dig(:function, :name) }
     assert_includes t.definitions("chat").map { _1.dig(:function, :name) }, "create_task"
   end

@@ -195,9 +195,15 @@ module Mio
 
     # No Mindset can carry the job out: it fails with this message. Said as
     # what it means to the user (Mio is not set up for it), in the words
-    # of the skill that handles it (skills/can-mio-do-this.md).
+    # of the skill that handles it (skills/can-mio-do-this.md); with the
+    # recipe the router proposes, when it does, so the chat can offer it.
     class NoMindset < StandardError; end
     NOT_SET_UP = "Mio is not set up to carry out this task yet"
+
+    def self.not_set_up(recipe = nil)
+      return NOT_SET_UP unless recipe
+      "#{NOT_SET_UP}. It can be set up with the recipe #{recipe.name}: #{recipe.heading}"
+    end
 
     # The Mindset the job runs with: the chat's, named; any other job's, the
     # one it was given when it started (a job resumed after a crash keeps
@@ -215,8 +221,8 @@ module Mio
     def choose(job, task)
       raise "job #{job["id"]} has no task to choose a Mindset for" unless task
       candidates = Array(@mindsets&.all)
-      m = @router ? @router.choose(Tasks.content(task), candidates) : candidates.first
-      raise NoMindset, NOT_SET_UP unless m
+      route = @router ? @router.choose(Tasks.content(task), candidates) : Router::Route.new(mindset: candidates.first, recipe: nil)
+      m = route.mindset or raise NoMindset, self.class.not_set_up(route.recipe)
       @db.set_task_mindset(task["id"], m.name)
       @db.set_job_mindset(job["id"], m.name)
       m

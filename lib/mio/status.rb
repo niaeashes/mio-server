@@ -3,23 +3,21 @@ require "time"
 module Mio
   # What the status tool returns: how jobs, tasks, documents, mindsets,
   # toolsets and credentials stand, in one call. Read only, so any job may
-  # call it. What keeps growing (jobs, documents, credentials) is given as
-  # counts only; nothing of a single job or document is shown.
+  # call it. What keeps growing (jobs, documents, mindsets, credentials) is
+  # given as counts only; nothing of a single job or document is shown,
+  # and the Mindsets are read with read_mindsets (Status.mindsets). Never
+  # cut: what is in it is all there.
   class Status
-    MAX_CHARS = 3000
     ACTIVE_TASKS = 10
     ENDED_TASKS = 5
     ENDED_SECONDS = 86_400
-    CUT = "\n…(rest omitted)"
     ERROR_CHARS = 80
     QUESTION_CHARS = 80
 
     # mindsets: a Mindsets::Store. credentials: a Credentials::Store.
-    # toolsets: an HTTPToolset::Store. recipes: the recipes' directory
-    # (Recipes).
-    def initialize(db:, documents: nil, mindsets: nil, credentials: nil, toolsets: nil, recipes: nil, clock: -> { Time.now })
+    # toolsets: an HTTPToolset::Store.
+    def initialize(db:, documents: nil, mindsets: nil, credentials: nil, toolsets: nil, clock: -> { Time.now })
       @db = db
-      @recipes = recipes
       @toolsets = toolsets
       @mindsets = mindsets
       @credentials = credentials
@@ -27,9 +25,18 @@ module Mio
       @clock = clock
     end
 
-    def text
-      out = [jobs, tasks, documents, mindsets, recipes, toolsets, credentials].compact.join("\n\n")
-      out.length > MAX_CHARS ? "#{out[0, MAX_CHARS - CUT.length]}#{CUT}" : out
+    def text = [jobs, tasks, documents, mindsets, toolsets, credentials].compact.join("\n\n")
+
+    # The Store's Mindsets (the built-in ones are not listed), each with
+    # its description in full: what tasks can do now (read_mindsets).
+    def self.mindsets(store)
+      list = store.list
+      return "There are no Mindsets: no task can be carried out until one is added." if list.empty?
+      lines = list.map do |m|
+        state = m["error"] ? "cannot be used: #{cut(m["error"], ERROR_CHARS)}" : "usable"
+        "- #{m["name"]} (#{state}): #{cut(m["description"], Mindsets::Store::MAX_DESCRIPTION_CHARS)}"
+      end
+      "Mindsets (what tasks can do now: when a task starts, a usable one it fits is chosen for it):\n#{lines.join("\n")}"
     end
 
     def self.at(iso) = iso ? Time.iso8601(iso).localtime.strftime("%-m/%-d %H:%M") : "?"
@@ -83,25 +90,13 @@ module Mio
       "# Documents\n#{@documents.count("checked")} checked"
     end
 
-    # The Store's (the built-in ones are not listed); nothing when there is
-    # no store. Their descriptions in full: they say what tasks can do.
+    # Counts only (read_mindsets lists them); nothing when there is no store.
     def mindsets
       return nil unless @mindsets
       list = @mindsets.list
-      return "# Mindsets\n(none; no task can be carried out until a user adds one in the app)" if list.empty?
-      lines = list.map do |m|
-        state = m["error"] ? "cannot be used: #{self.class.cut(m["error"], ERROR_CHARS)}" : "usable"
-        "- #{m["name"]} (#{state}): #{self.class.cut(m["description"], Mindsets::Store::MAX_DESCRIPTION_CHARS)}"
-      end
-      "# Mindsets (what tasks can do now: when a task starts, a usable one it fits is chosen for it)\n#{lines.join("\n")}"
-    end
-
-    # What Mio can be set up to do (Recipes), every one.
-    def recipes
-      return nil unless @recipes
-      list = Recipes.list(@recipes)
-      return "# Recipes\n(none)" if list.empty?
-      "# Recipes (what Mio can be set up to do; setting one up is a task)\n#{list.map { "- #{_1}: #{_2}" }.join("\n")}"
+      return "# Mindsets\nnone: no task can be carried out until one is added" if list.empty?
+      broken = list.count { _1["error"] }
+      "# Mindsets (read them with read_mindsets)\n#{list.size - broken} usable#{", #{broken} cannot be used" if broken.positive?}"
     end
 
     # The user's HTTP toolsets (HTTPToolset::Store); nothing when there is no store.

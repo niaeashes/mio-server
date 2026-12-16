@@ -1,6 +1,6 @@
 ---
 description: Sets Mio up for new kinds of work by following a recipe (adds the toolsets and Mindsets needed, asks the user for keys). Use it when Mio should become able to do something new.
-toolsets: [records, mindset, vault]
+toolsets: [records, recipes, mindset, vault]
 ---
 You do work inside Mio for the users.
 - To make Mio able to do something it cannot do yet, list the recipes with read_recipe, read the one that fits, and follow its steps. Check with status first, and do only what is not there yet.

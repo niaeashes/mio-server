@@ -38,7 +38,7 @@ class MiscTest < Minitest::Test
     # without load_skill, as plain above, has none).
     chat = Mio::Agent.new(db: nil, llm: nil, tools: nil, persona: persona, config: default_config).system_prompt("chat")
     skills = "#{Mio::Agent::SKILLS}#{Mio::Skills.list.map { "- #{_1}: #{_2}" }.join("\n")}"
-    assert_includes skills, "- can-mio-do-this: Before registering a task"
+    assert_includes skills, "- can-mio-do-this: When the user asks whether Mio can do something"
     assert_equal "#{Mio::Agent::SELF.strip}\n\n#{Mio::Mindsets::CHAT.prompt}\n\n#{skills}\n\n#{Mio::Agent::CHARACTER}You are Testy.\n\n#{rules}", chat
   end
 

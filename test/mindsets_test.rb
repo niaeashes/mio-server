@@ -15,11 +15,12 @@ class MindsetsTest < Minitest::Test
   # Built in: chat (replies to the user) and the router (chooses every
   # other job's Mindset). Every other Mindset is the Store's.
   def test_the_built_in_mindsets
-    assert_equal %w[reply create_task status fetch_events search_history get_task read_messages join_previous_session load_skill],
+    assert_equal %w[reply create_task status read_mindsets fetch_events search_history get_task read_messages join_previous_session load_skill],
                  names(M::CHAT.definitions)
-    assert_equal %w[status fetch_events search_history read_messages load_skill], names(M::CHAT.definitions(tainted: true))
+    assert_equal %w[status read_mindsets fetch_events search_history read_messages load_skill], names(M::CHAT.definitions(tainted: true))
     assert_equal "inside", M::CHAT.side
-    assert_empty M::ROUTER.definitions # it only names one
+    assert_equal %w[read_recipe], names(M::ROUTER.definitions) # it names one, or proposes a recipe
+    assert_equal "outside", M::ROUTER.side # nothing of the user's
     assert_equal %w[chat router], M::BUILT_IN.map(&:name)
     assert_same M::ROUTER, M.built_in("router")
     assert_nil M.built_in("assistant") # the Store's, like any other
@@ -73,8 +74,8 @@ class MindsetsTest < Minitest::Test
     # and the job may still read it.
     mail = M::Toolset.new(name: "mail", tools: %w[read_mail], egress: :internal, private_input: true, untrusted_output: true, effect: :read)
     m = M::Mindset.new(name: "m", toolsets: [M::RECORDS, M::TASKS, mail])
-    assert_equal %w[status search_history read_messages create_task get_task read_mail], m.tool_names
-    assert_equal %w[status search_history read_messages read_mail], m.tool_names(tainted: true)
+    assert_equal %w[status read_mindsets search_history read_messages create_task get_task read_mail], m.tool_names
+    assert_equal %w[status read_mindsets search_history read_messages read_mail], m.tool_names(tainted: true)
     refute m.allowed?("create_task", tainted: true)
     # Beside a place outside (external), it is refused outright.
     web = M::Toolset.new(name: "web", tools: %w[look_up], egress: :external, private_input: false, untrusted_output: false, effect: :read)
@@ -101,7 +102,7 @@ class MindsetsTest < Minitest::Test
   def test_a_tainted_job_cannot_change_anything
     db = Mio::DB.new(":memory:")
     tools = Mio::Tools.new(db: db)
-    assert_equal %w[status fetch_events search_history read_messages load_skill], names(tools.definitions("chat", tainted: true))
+    assert_equal %w[status read_mindsets fetch_events search_history read_messages load_skill], names(tools.definitions("chat", tainted: true))
     assert_equal "Error: create_task cannot be used now", tools.call("create_task", { "question" => "x" }, { tainted: true })
   end
 end
