@@ -17,7 +17,8 @@ module Mio
   # name the task keeps.
   #
   # Two rules belong to tasks:
-  # - external: cleansed before anything goes out (Privacy::Cleanser).
+  # - external: cleansed before anything goes out (to be written again;
+  #   every task is internal for now: Privacy).
   # - a job that reads untrusted input is given no tool that changes
   #   anything: see Mindsets (taint; REPORT starts tainted). What it writes
   #   is an unchecked document.

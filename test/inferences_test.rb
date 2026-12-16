@@ -25,14 +25,14 @@ class InferencesTest < Minitest::Test
   def test_openai_numbers_are_returned_and_recorded
     res = { "choices" => [{ "message" => { "content" => "x" } }], "usage" => { "prompt_tokens" => 300, "completion_tokens" => 40 } }
     llm = Mio::Inferences::Meter.new(FakeOpenAIServer.new(res), db: @db, name: "together")
-    out = Mio::Inferences.with(job_id: 3, stage: "cleanse") { llm.chat(messages: [], think: false) }
+    out = Mio::Inferences.with(job_id: 3, stage: "route") { llm.chat(mindset: Mio::Mindsets::ROUTER, messages: [], think: false) }
     assert_equal "x", out.dig("message", "content")
     stats = out["stats"]
     assert_equal [300, 40], stats.values_at("input_tokens", "output_tokens")
     assert stats["duration_ms"] >= 20 # measured around the call
     assert_in_delta 40_000.0 / stats["generation_ms"], stats["tokens_per_second"], 0.01
     row = @db.inferences.first
-    assert_equal [3, "cleanse", "together", 300, 40, "m", 0, nil],
+    assert_equal [3, "route", "together", 300, 40, "m", 0, nil],
                  row.values_at("job_id", "stage", "llm", "input_tokens", "output_tokens", "model", "cached_tokens", "cost_usd")
     assert row["duration_ms"] >= 20
   end
@@ -43,13 +43,14 @@ class InferencesTest < Minitest::Test
                "usage" => { "prompt_tokens" => 1000, "completion_tokens" => 100, "cached_tokens" => 400 } }
     reported = { "choices" => [{ "message" => { "content" => "x" } }],
                  "usage" => { "prompt_tokens" => 10, "completion_tokens" => 10, "cost" => 0.0123 } }
+    chat = Mio::Mindsets::CHAT
     Mio::Inferences::Meter.new(FakeOpenAIServer.new(priced, model: "vendor/big", prices: prices), db: @db, name: "together")
-                          .chat(messages: [])
+                          .chat(mindset: chat, messages: [])
     # A service that reports the cost itself (OpenRouter): that is used, prices or not.
     Mio::Inferences::Meter.new(FakeOpenAIServer.new(reported, model: "other/small", prices: prices), db: @db, name: "router")
-                          .chat(messages: [])
+                          .chat(mindset: chat, messages: [])
     # No prices, no reported cost: not known.
-    Mio::Inferences::Meter.new(FakeOpenAIServer.new(priced, model: "vendor/big"), db: @db, name: "free").chat(messages: [])
+    Mio::Inferences::Meter.new(FakeOpenAIServer.new(priced, model: "vendor/big"), db: @db, name: "free").chat(mindset: chat, messages: [])
     a, b, c = @db.inferences
     assert_equal ["vendor/big", 400], a.values_at("model", "cached_tokens")
     assert_in_delta (600 * 1.0 + 400 * 0.5 + 100 * 2.0) / 1_000_000, a["cost_usd"], 1e-12
@@ -119,13 +120,26 @@ class InferencesTest < Minitest::Test
 
   def test_without_numbers_the_call_is_still_recorded_and_timed
     llm = Mio::Inferences::Meter.new(FakeLLM.new(answer("x")), db: @db, name: "local")
-    llm.chat(messages: [], think: false)
+    llm.chat(mindset: Mio::Mindsets::CHAT, messages: [], think: false)
     row = @db.inferences.first
     assert_equal [nil, nil, "local", nil], row.values_at("job_id", "stage", "llm", "input_tokens")
     assert row["duration_ms"]
     # The context does not leak out of its block.
-    Mio::Inferences.with(job_id: 1) { Mio::Inferences.with(stage: "cleanse") { assert_equal({ job_id: 1, stage: "cleanse" }, Mio::Inferences.context) } }
+    Mio::Inferences.with(job_id: 1) { Mio::Inferences.with(stage: "route") { assert_equal({ job_id: 1, stage: "route" }, Mio::Inferences.context) } }
     assert_equal({}, Mio::Inferences.context)
+  end
+
+  # A model is called only as a Mindset: a call that names none reaches
+  # nothing, and nothing is recorded.
+  def test_a_call_that_names_no_mindset_is_refused
+    fake = FakeLLM.new(answer("x"))
+    llm = Mio::Inferences::Meter.new(fake, db: @db, name: "local")
+    assert_raises(ArgumentError) { llm.chat(messages: []) }
+    assert_raises(ArgumentError) { llm.chat(mindset: "chat", messages: []) }
+    assert_empty fake.requests
+    assert_empty @db.inferences
+    llm.chat(mindset: Mio::Mindsets::CHAT, messages: [])
+    assert_equal [nil], fake.requests.map { _1[:mindset] } # the client is not given it
   end
 
   def test_every_stage_of_a_round_is_recorded

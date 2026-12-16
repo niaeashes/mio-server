@@ -19,7 +19,8 @@ module TestHelpers
     MD
   end
 
-  # Inference endpoint stand-in: returns queued responses and records requests.
+  # Inference endpoint stand-in: returns queued responses and records requests
+  # (with the Mindset each was made as).
   class FakeLLM
     attr_reader :requests
 
@@ -28,8 +29,8 @@ module TestHelpers
       @requests = []
     end
 
-    def chat(messages:, tools: nil, think: false)
-      @requests << { messages: messages.map { _1.transform_keys(&:to_s) }, tools: tools, think: think }
+    def chat(messages:, tools: nil, think: false, mindset: nil)
+      @requests << { messages: messages.map { _1.transform_keys(&:to_s) }, tools: tools, think: think, mindset: mindset&.name }
       @responses.shift or raise "no more fake responses"
     end
   end

@@ -12,8 +12,13 @@ module Mio
   # the job and the stage that the code around the call set with
   # Inferences.with (per thread: each worker has its own).
   # The workers also put the job's session there, for the log (Logs).
+  #
+  # Every call to a model is made as a Mindset (Mindsets): a job's, or a
+  # built-in one (chat, router). There is no other way to call a model:
+  # the server hands out only Meters, and a Meter refuses a call that names
+  # no Mindset.
   module Inferences
-    STAGES = %w[tools cleanse route].freeze
+    STAGES = %w[tools route].freeze
 
     def self.context = Thread.current[:mio_inference] || {}
 
@@ -54,7 +59,10 @@ module Mio
         @logger = logger
       end
 
-      def chat(**kw)
+      # mindset: the Mindset the call is made as (Mindsets::Mindset); it is
+      # not passed on to the client.
+      def chat(mindset:, **kw)
+        raise ArgumentError, "a model is called only as a Mindset" unless mindset.is_a?(Mindsets::Mindset)
         started = Time.now
         t0 = Inferences.monotonic_ms
         res = Thread.handle_interrupt(Preempted => :immediate) { @llm.chat(**kw) }

@@ -479,11 +479,12 @@ module Mio
       "(There are #{older[:count]} exchanges before this conversation. The oldest is from #{oldest}. You can read them with read_messages / search_history.)"
     end
 
-    # Every call to the model is recorded with the job (Inferences).
-    # The endpoint is the Mindset's (Agent.new's llm).
+    # Every call to the model is made as the job's Mindset, and recorded
+    # with the job (Inferences). The endpoint is the Mindset's (Agent.new's
+    # llm).
     def infer(job, **kw)
       llm = @llm.respond_to?(:chat) ? @llm : @llm.call(@mindset)
-      Inferences.with(job_id: job["id"], stage: "tools") { llm.chat(**kw) }
+      Inferences.with(job_id: job["id"], stage: "tools") { llm.chat(mindset: @mindset, **kw) }
     end
 
     def status(text) = @on_status.call(text)

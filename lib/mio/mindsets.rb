@@ -32,6 +32,11 @@ module Mio
   #   untrusted_output was called), only :read tools stay, and in a mindset
   #   with private input only those without external egress.
   #
+  # No model is ever called but as a Mindset: a job's, or a built-in one
+  # (the chat, the router). Whatever a model is asked to do, there is a
+  # Mindset that says what it sees and what it may use; a call that names
+  # none is refused (Inferences::Meter).
+  #
   # Two are built in and named where they are used: chat (the user's
   # chat) and router (chooses the Mindset of every other job). They are
   # never changed nor removed, and never chosen. Every other Mindset is a
