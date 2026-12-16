@@ -167,6 +167,10 @@ module Mio
         if task
           error = e.is_a?(NoMindset) ? e.message : "#{e.class}: #{e.message}"
           end_task(task_id, session, "failed", error: error)
+        elsif task_id
+          # Its task could not be read: nothing to end, but the job goes
+          # (a failed job is the chat's alone, kept until new input).
+          @jobs.finish(session)
         else
           @jobs.fail(session, "#{e.class}: #{e.message}")
         end
