@@ -177,7 +177,7 @@ module Mio
         # A user message that came during the run, or an event, is new
         # input it never saw: tried once more. The input it failed on is not
         # (it would fail on and on while the model is down).
-        @jobs.wake(session) if chat && (@db.user_record_after?(session, mark) || @db.pending_events?)
+        @jobs.wake(session, chat: true) if chat && (@db.user_record_after?(session, mark) || @db.pending_events?)
         return
       ensure
         @current = nil

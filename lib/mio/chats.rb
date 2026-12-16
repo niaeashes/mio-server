@@ -124,7 +124,7 @@ module Mio
         session = open
         r = @db.add_record(session_id: session, role: "user", content: content, speaker: speaker,
                            speaker_name: speaker_name, user_id: user_id)
-        @db.jobs.wake(session)
+        @db.jobs.wake(session, chat: true)
         r
       end
       Inferences.with(session: rec["session_id"]) { @logger&.info("message #{rec["id"]} from #{speaker_name || speaker}: #{content}") }
@@ -140,7 +140,7 @@ module Mio
     # JSON object.
     def post_event(kind, body)
       event = @db.add_event(kind, body)
-      @mutex.synchronize { @db.jobs.wake(open) }
+      @mutex.synchronize { @db.jobs.wake(open, chat: true) }
       @logger&.info("event #{event["id"]} (#{kind}) posted")
       @on_input.call
       event
@@ -163,7 +163,7 @@ module Mio
                            content: "#{speaker_name || "The user"} chose #{choice}.\n" +
                                     Tools.for_users("they chose it themselves with the button: do not tell them back what they chose, " \
                                                     "nor the question. Go on with it."))
-        @db.jobs.wake(session)
+        @db.jobs.wake(session, chat: true)
         r
       end
       @logger&.info("choice #{tool_call_id}: #{choice} by #{speaker_name}")
@@ -201,9 +201,9 @@ module Mio
       woken = @mutex.synchronize do
         session = startup ? latest : current
         if session && pending?(session)
-          @db.jobs.wake(session)
+          @db.jobs.wake(session, chat: true)
         elsif !current && @db.pending_events?
-          @db.jobs.wake(open) || true
+          @db.jobs.wake(open, chat: true) || true
         end
       end
       @on_input.call if woken
