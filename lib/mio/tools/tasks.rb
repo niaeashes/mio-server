@@ -115,7 +115,8 @@ module Mio
       case task["status"]
       when "done"
         "it is over: nothing of it is paused or waiting, and it does not go on by itself. Tell them what came of it as it bears on " \
-          "what they asked (read the conversation it was asked in). If it says something is still needed from them (a key, a choice), " \
+          "what they asked (read the conversation it was asked in), and only what it says: not that something was looked up, " \
+          "found or works now unless it says so. If it says something is still needed from them (a key, a choice), " \
           "tell them what to do, and that you will take up what they asked once it is done. #{inner}"
       when "failed", "blocked"
         "it is over and what they asked was not done: tell them so and why, in plain words. Do not promise another try. #{inner}"
