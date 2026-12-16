@@ -115,7 +115,7 @@ module Mio
     end
 
     # Every built-in tool definition, in the order they are sent.
-    def self.catalog = Tools::DEFINITIONS + WebTools::TOOLS
+    def self.catalog = Tool.all.map(&:definition)
 
     # The records: how things stand, and the conversation.
     RECORDS = Toolset.new(name: "records", tools: %w[status read_mindsets search_history read_messages],

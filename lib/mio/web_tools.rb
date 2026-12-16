@@ -1,6 +1,7 @@
 require "json"
 require "time"
 require_relative "urls"
+require_relative "tool"
 
 module Mio
   # The tools that reach the Web: web_fetch (built in: Fetcher) and the
@@ -10,22 +11,15 @@ module Mio
   # HTTP toolset's file; any URL in an MCP tool's text), kept in the job's
   # state.
   class WebTools
-    WEB_FETCH = {
-      type: "function",
-      function: {
-        name: "web_fetch",
-        description: "Returns the body of a Web page as Markdown. Only the task's URLs or URLs that came up in tool results.",
-        parameters: {
-          type: "object",
-          properties: { url: { type: "string", description: "The URL to fetch" } },
-          required: ["url"],
-        },
-      },
-    }.freeze
-    # The built-in Web tools; an HTTP toolset brings its own.
-    TOOLS = [WEB_FETCH].freeze
-
-    STATUS = { "web_search" => "Searching", "web_fetch" => "Reading a page" }.freeze
+    # The one built-in Web tool; an HTTP toolset brings its own. It is run
+    # here (call), not by Tools: it has no handler.
+    Tool.define "web_fetch", status: "Reading a page",
+      description: "Returns the body of a Web page as Markdown. Only the task's URLs or URLs that came up in tool results.",
+      parameters: {
+        type: "object",
+        properties: { url: { type: "string", description: "The URL to fetch" } },
+        required: ["url"],
+      }
 
     # A job's state to begin with: it may open its task's urls.
     def self.state(urls = []) = { "allowed" => Array(urls).filter_map { URLs.normalize(_1) }.uniq }

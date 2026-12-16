@@ -1,0 +1,139 @@
+module Mio
+  class Tools
+    # The records: how things stand (status, read_mindsets), what happened
+    # in the house (fetch_events), the conversation (search_history,
+    # read_messages) and its sessions (join_previous_session).
+
+    SEARCH_MAX_HITS = 10
+    SEARCH_HIT_CHARS = 300
+    MAX_SEARCH_TERMS = 5
+    AROUND_BEFORE = 10
+    AROUND_AFTER = 4
+    AROUND_MAX = 20
+    NO_LIMIT = 2**62 # "before" when there is no visible window (tests, direct calls)
+
+    Tool.define "status", status: "Checking the records",
+      description: "Shows the current state in one go (read only): how many jobs are running, queued and failed in the last 24 hours, " \
+                   "tasks (in progress, and those finished in the last 24 hours), how many checked documents there are, " \
+                   "how many mindsets there are, toolsets (with the credential each uses) and how many credentials are set. " \
+                   "Use it before saying whether a task is registered, under way or finished." do |_args, _context|
+      status
+    end
+
+    Tool.define "read_mindsets", status: "Checking what Mio can do",
+      description: "Lists the Mindsets, each with its description: what tasks can do now, and which cannot be used and why. " \
+                   "Use it when you are asked whether Mio can do something." do |_args, _context|
+      read_mindsets
+    end
+
+    Tool.define "fetch_events", status: "Checking what happened",
+      description: "Fetches what has happened in the house since it was last fetched (a task finished, a credential was entered, and the like), " \
+                   "as a JSON list; [] when nothing has. Events are also fetched for you when they happen." do |_args, context|
+      fetch_events(context)
+    end
+
+    Tool.define "search_history", status: "Searching earlier conversation",
+      description: "Searches exchanges with the user from before the visible conversation by words. Returns messages containing any of the space-separated words. " \
+                   "What was said around a hit can be read with read_messages(around_id=the hit's ID).",
+      parameters: {
+        type: "object",
+        properties: { query: { type: "string", description: "Words to search for, separated by spaces if more than one" } },
+        required: ["query"],
+      } do |args, context|
+      search_history(args["query"].to_s, before: context[:before])
+    end
+
+    Tool.define "read_messages", status: "Rereading the conversation",
+      description: "Reads what was said with the user, oldest first. Without around_id, it reads the messages just before the visible conversation. " \
+                   "With around_id, it reads the messages up to that message and after it, wherever it is. " \
+                   "To read further back, pass the oldest ID shown as around_id with after 0.",
+      parameters: {
+        type: "object",
+        properties: {
+          around_id: { type: "integer", description: "A message's ID, such as a hit of search_history or the one get_task names (optional)" },
+          before: { type: "integer", description: "How many messages up to it, it included (default 10, max 20)" },
+          after: { type: "integer", description: "How many messages after it (default 4, max 20; only with around_id)" },
+        },
+      } do |args, context|
+      read_messages(args["around_id"], args["before"], args["after"], visible: context[:before])
+    end
+
+    Tool.define "join_previous_session", status: "Recalling earlier conversation",
+      description: "Joins the current session to the session just before it, which was split off after a gap in time. Once joined, the conversation of that session becomes visible. " \
+                   "Use it only when the latest message starts with a note about the previous session and the current topic continues it (when \"that thing earlier\", \"it\" and the like refer to that session). " \
+                   "Only the session just before can be joined, and only once. For anything earlier, read with read_messages / search_history." do |_args, context|
+      join_previous_session(context)
+    end
+
+    def status
+      Status.new(db: @db, documents: @documents, mindsets: @mindsets, credentials: @credentials, toolsets: @toolsets).text
+    end
+
+    def read_mindsets
+      return "Error: mindsets are not available" unless @mindsets
+      Status.mindsets(@mindsets)
+    end
+
+    # The events not fetched yet, delivered to the chat's session. Another
+    # Mindset may name the toolset, but its job has no events of its own.
+    def fetch_events(context)
+      return "Error: events are only for the chat" unless context[:session] && self.class.chat?(context)
+      self.class.events_text(@db.take_events(context[:session]))
+    end
+
+    # Events as the model reads them: a JSON list, [] when none.
+    def self.events_text(events)
+      JSON.generate(events.map { { "event" => _1["id"], "at" => Agent.stamp(_1["created_at"]), "kind" => _1["kind"] }.merge(_1["body"]) })
+    end
+
+    def search_history(query, before: nil)
+      terms = query.split(/[\s　、,]+/).reject(&:empty?).uniq.first(MAX_SEARCH_TERMS)
+      return "Error: query is empty" if terms.empty?
+      hits = @db.search_records(terms, before: before || NO_LIMIT, limit: SEARCH_MAX_HITS)
+      return "No earlier conversation containing \"#{query}\" was found." if hits.empty?
+      lines = hits.map { format_message(_1, max: SEARCH_HIT_CHARS) }
+      truncate(["Found #{hits.size} for \"#{query}\" (best match first, then newest first)", *lines].join("\n"), @history_max_chars)
+    end
+
+    # What was said around a message, wherever it is; without around_id,
+    # just before the visible conversation (visible: its first record id).
+    # Oldest first, with how many exchanges lie before these.
+    def read_messages(around_id, before, after, visible: nil)
+      count = ->(v, default) { (v.to_s[/\d+/]&.to_i || default).clamp(0, AROUND_MAX) }
+      up_to = [count.(before, AROUND_BEFORE), 1].max
+      id = nil
+      if around_id.to_s.strip.empty?
+        said = @db.said_around((visible || NO_LIMIT) - 1, before: up_to, after: 0)
+        return "There is no conversation before this." if said.empty?
+        head = visible ? "#{said.size} messages just before the visible conversation" : "the latest #{said.size} messages"
+      else
+        id = around_id.to_s[/\A\s*#?(\d+)\s*\z/, 1]&.to_i or return "Error: around_id must be a message's ID"
+        said = @db.said_around(id, before: up_to, after: count.(after, AROUND_AFTER))
+        return "There is no conversation around ##{id}." if said.empty?
+        head = "#{said.size} messages around ##{id}"
+      end
+      rest = @db.said_summary(before: said.first["id"])[:count]
+      head += rest.positive? ? "; #{rest} more exchanges before these" : "; nothing before these"
+      lines = said.map { |m| "#{format_message(m)}#{"  <- ##{id}" if id && m["id"] == id}" }
+      truncate(["(#{head}, oldest first)", *lines].join("\n"), @history_max_chars)
+    end
+
+    # "#12 2026-12-01(Tue) 14:03 Emma: ..." — speaker, time and ID on every message.
+    def format_message(m, max: nil)
+      who = m["role"] == "assistant" ? (@assistant_name || "Assistant") : (m["speaker_name"] || m["speaker"] || "User")
+      text = m["content"].to_s
+      text = truncate(text, max) if max
+      "##{m["id"]} #{Agent.stamp(m["created_at"])} #{who}: #{text}"
+    end
+
+    # The chat only: other jobs are sessions of their own (Sessions).
+    def join_previous_session(context = {})
+      return "Error: sessions are not available" unless @sessions
+      return "Error: only available when replying in chat" unless self.class.chat?(context)
+      return "Error: only available when replying in chat" unless self.class.from_user?(context)
+      prev = @sessions.join_previous(context[:session])
+      return "Error: there is no previous session to join (only the session just before can be joined, and only once). Read earlier conversation with read_messages / search_history" unless prev
+      "Joined the previous session (from #{Agent.stamp(prev["started_at"])}). Its conversation is visible from now on."
+    end
+  end
+end

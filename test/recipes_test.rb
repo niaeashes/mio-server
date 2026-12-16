@@ -68,7 +68,7 @@ class RecipesTest < Minitest::Test
   # one whole.
   def test_the_skills_are_listed_and_read
     assert_equal ["can-mio-do-this"], Mio::Skills.list.map(&:first)
-    listed = Mio::Tools::DEFINITIONS.find { _1.dig(:function, :name) == "load_skill" }.dig(:function, :description)
+    listed = Mio::Tool.find("load_skill").description
     assert_match(/^- can-mio-do-this: When the user asks whether Mio can do something/, listed)
     out = @tools.call("load_skill", { "name" => "can-mio-do-this" }, { mindset: "chat" })
     assert out.start_with?("What Mio can do is what its Mindsets can do")
@@ -95,7 +95,7 @@ class RecipesTest < Minitest::Test
     outside_worker(db: @db, llm: llm, tools: @tools, mindsets: @mindsets).run(@db.claim_job)
 
     assert_equal ["done", "assistant"], @db.task(task["id"]).values_at("status", "mindset")
-    assert_equal %w[status read_mindsets search_history ask_user read_messages request_credential read_recipe save_toolset save_mindset],
+    assert_equal %w[ask_user status read_mindsets search_history read_messages request_credential read_recipe save_toolset save_mindset],
                  names(llm.requests.first[:tools])
     results = llm.requests.drop(1).map { _1[:messages].last["content"] }
     assert_includes results[0], "- web-research:"

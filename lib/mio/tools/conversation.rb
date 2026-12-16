@@ -1,0 +1,75 @@
+module Mio
+  class Tools
+    # Talking to the users in the middle of the chat's turn (the answer at
+    # its end is the other way): a message (reply), or options to choose
+    # from, waited on (ask_choice).
+
+    MAX_OPTIONS = 6
+    OPTION_NAME = /\A[a-z0-9][a-z0-9_-]{0,39}\z/
+
+    Tool.define "reply", status: "Replying",
+      description: "Sends a message to the users now, and your turn goes on. Use it only for a few words before something you go on to do " \
+                   "in this turn (\"I'll register it now\"), then call the tool that does it. A question to them, or anything that closes " \
+                   "what you have to say, goes in your answer at the end, not here. Your answer is sent too; do not repeat in it what you sent.",
+      parameters: {
+        type: "object",
+        properties: { text: { type: "string", description: "The message, as it is to be shown to them" } },
+        required: %w[text],
+      } do |args, context|
+      reply(args["text"].to_s, context)
+    end
+
+    Tool.define "ask_choice", status: "Asking to choose",
+      description: "Asks the users to choose one of a few options, and waits for it: the app shows the question with a button for each option, " \
+                   "and the option they choose is this call's result. Nothing goes on until they choose (or write a message instead). " \
+                   "Put in each option what they need to know to choose (what it is, what it costs them). Do not ask the same in words too.",
+      parameters: {
+        type: "object",
+        properties: {
+          question: { type: "string", description: "What they are to choose, as a question" },
+          options: { type: "array", description: "2 to #{MAX_OPTIONS} options", items: {
+            type: "object",
+            properties: {
+              name: { type: "string", description: "Its name, the result when it is chosen: lowercase letters, digits, - and _" },
+              label: { type: "string", description: "What its button says" },
+              about: { type: "string", description: "What it is and what it costs them, in a sentence or two (optional)" },
+            },
+            required: %w[name label],
+          } },
+          recommended: { type: "string", description: "The name of the option you recommend (optional)" },
+          why: { type: "string", description: "Why you recommend it, in a sentence (with recommended)" },
+        },
+        required: %w[question options],
+      } do |args, context|
+      ask_choice(args, context)
+    end
+
+    # The text itself reaches the users as the content of the call's record
+    # (Agent#step), so it is drawn and read back as anything else said.
+    def reply(text, context)
+      return "Error: reply works only in the chat" unless self.class.chat?(context)
+      return "Error: text is empty" if text.strip.empty? || Records.silent?(text)
+      "Sent to the users. Your turn goes on: call the tool for what you told them you would do. When nothing is left to do or say, " \
+        "answer only #{Prompts::NOTHING_TO_SAY} (nothing more is sent)."
+    end
+
+    # The call waits for the users (AWAIT) when it is whole; else an error
+    # result, and the model may ask again.
+    def ask_choice(args, context)
+      return "Error: ask_choice works only in the chat" unless self.class.chat?(context)
+      return "Error: question is empty" if args["question"].to_s.strip.empty?
+      options = args["options"]
+      options = (JSON.parse(options) rescue nil) if options.is_a?(String)
+      unless options.is_a?(Array) && (2..MAX_OPTIONS).cover?(options.size)
+        return "Error: options: a list of 2 to #{MAX_OPTIONS} options, each {name, label, about}"
+      end
+      names = options.map { _1.is_a?(Hash) ? _1["name"].to_s : "" }
+      bad = options.find { !_1.is_a?(Hash) || !OPTION_NAME.match?(_1["name"].to_s) || _1["label"].to_s.strip.empty? }
+      return "Error: options: each needs a name (lowercase letters, digits, - and _) and a label" if bad
+      return "Error: options: the names must differ" unless names.uniq.size == names.size
+      rec = args["recommended"].to_s
+      return "Error: recommended: the name of one of the options" unless rec.empty? || names.include?(rec)
+      AWAIT
+    end
+  end
+end

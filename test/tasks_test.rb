@@ -73,7 +73,7 @@ class TasksTest < Minitest::Test
   # --- the outside -------------------------------------------------------------
 
   def test_outside_has_only_web_tools_and_sees_only_the_task
-    assert_equal %w[web_fetch], names(Mio::WebTools::TOOLS) # web search is a toolset
+    assert_nil Mio::Tool.find("web_fetch").handler # run by WebTools; web search is a toolset
     # Built-in tools first, then the ones a toolset brings.
     assert_equal %w[web_fetch web_search], names(WEB_SEARCH.definitions)
     # A job's task carries only what was cleansed; anything else on it does not go.
