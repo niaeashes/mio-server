@@ -200,12 +200,25 @@ module Mio
         origin_job_id: context[:job_id],
         reply_to: context[:message_id].to_i.positive? ? context[:message_id] : nil, url_sources: sources,
       )
-      "Task ##{task["id"]} started: #{Tasks.describe(task["content"])}\n" \
-        "Its result does not come back in this turn: an event says when it ends, and until then it is not known how it goes " \
-        "(it may turn out Mio is not set up for it).\n" +
-        Tools.for_users("say what is being looked up or done, in their words (\"I'll look up when the winter break starts\"), and that you " \
-                        "will tell them when you know; promise no outcome. If you said so with reply already, say nothing more about it. " \
-                        "Do not speak of tasks, events or registering.")
+      what = Tasks.describe(task["content"])
+      inner = "If you said so with reply already, say nothing more about it. Do not speak of tasks, events or registering."
+      later = "Its result does not come back in this turn: an event says when it ends, and until then it is not known how it goes " \
+              "(it may turn out Mio is not set up for it)."
+      case @task_desk.outlook
+      in [:never]
+        "Task ##{task["id"]} is queued but will not begin: no worker runs tasks (mio.yml workers: none takes middle).\n" +
+          Tools.for_users("say you cannot look into it or do it now, as Mio is not set up to; do not say it is under way.")
+      in [:later, ahead, lanes]
+        "Task ##{task["id"]} queued: #{what}\n" \
+          "#{ahead} #{ahead == 1 ? "task is" : "tasks are"} ahead of it, and #{lanes} #{lanes == 1 ? "runs" : "run"} at a time: " \
+          "it begins when one ends, so it may take a while. #{later}\n" +
+          Tools.for_users("say what you will look up or do, in their words, and that it may take a while, as other things come first; " \
+                          "do not promise when, nor the outcome. #{inner}")
+      else # begins now, or not known
+        "Task ##{task["id"]} started: #{what}\n#{later}\n" +
+          Tools.for_users("say what is being looked up or done, in their words (\"I'll look up when the winter break starts\"), and that you " \
+                          "will tell them when you know; promise no outcome. #{inner}")
+      end
     end
 
     # {normalized url => id of the user message it was pasted in}, or an

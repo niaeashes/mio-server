@@ -179,6 +179,7 @@ class SessionsTest < Minitest::Test
     task_desk.define_singleton_method(:create) do |content, origin_job_id:, **|
       db.add_task(scope: "external", proposed: content, content: content, origin_job_id: origin_job_id)
     end
+    task_desk.define_singleton_method(:outlook) { nil }
     @tools = Mio::Tools.new(db: @db, sessions: @sessions, task_desk: task_desk)
     say(@chats, "Look up three things")
     run_next(tool_call("status", {}), *Array.new(3) { tool_call("create_task", { "question" => "q" }) },
