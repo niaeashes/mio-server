@@ -24,8 +24,8 @@ class MindsetStoreTest < Minitest::Test
   def test_made_changed_and_removed
     e = create(llm: "cloud", max_tool_steps: 4, timeout_seconds: 300)
     assert File.file?(File.join(@dir, "mindsets", "price-compare.md"))
-    assert_equal ["price-compare", "outside", nil, "Emma", "Emma"], e.values_at("name", "side", "error", "created_by", "updated_by")
-    assert_equal({ "egress" => "external", "private_input" => false, "untrusted_output" => true, "effect" => "read" }, e["traits"])
+    assert_equal ["price-compare", %w[external_query external_fetch], nil, "Emma", "Emma"],
+                 e.values_at("name", "may", "error", "created_by", "updated_by")
     refute @store.list.first.key?("prompt")
     m = @store.get("price-compare")
     assert_equal ["cloud", 4, 300, %w[web_search web_fetch]], [m.llm, m.max_tool_steps, m.timeout_seconds, m.tool_names]
@@ -83,16 +83,16 @@ class MindsetStoreTest < Minitest::Test
   end
 
   # The user's data (the records, one day a mailbox): only on an endpoint
-  # mio.yml marks private (its own llm, else agent.llm), never beside the Web.
+  # mio.yml marks private (its own llm, else agent.llm). Beside the Web it
+  # may be made: its job is stopped as it goes (Flow).
   def test_user_data_needs_a_private_endpoint
     fields = { "description" => "Reads back what was said", "prompt" => "Find what was said about it.", "toolsets" => %w[records] }
     assert_includes assert_raises(ArgumentError) { @store.create("recall", fields.merge("llm" => "cloud")) }.message,
-                    "data: private in mio.yml (local)"
-    assert_equal "inside", @store.create("recall", fields)["side"] # agent.llm: local
+                    "may do internal_read, which needs an endpoint marked data: private in mio.yml (local)"
+    assert_equal %w[internal_read], @store.create("recall", fields)["may"] # agent.llm: local
     public_default = Mio::Mindsets::Store.new(File.join(@dir, "m2"), llms: { "local" => "private", "cloud" => "public" }, default_llm: "cloud")
     assert_raises(ArgumentError) { public_default.create("recall", fields) }
-    e = assert_raises(ArgumentError) { @store.create("recall2", fields.merge("toolsets" => %w[records fetch])) }
-    assert_includes e.message, "private input, untrusted output and external egress"
+    assert_equal %w[internal_read external_fetch], @store.create("recall2", fields.merge("toolsets" => %w[records fetch]))["may"]
   end
 
   def test_names_that_cannot_be_opened
@@ -107,8 +107,8 @@ class MindsetStoreTest < Minitest::Test
     assert @store.seed
     assert_equal %w[assistant], @store.all.map(&:name)
     assistant = @store.get("assistant")
-    assert_equal ["inside", %w[status read_mindsets search_history read_messages read_recipe save_toolset save_mindset request_credential ask_user]],
-                 [assistant.side, assistant.tool_names]
+    assert_equal %w[status read_mindsets search_history read_messages read_recipe save_toolset save_mindset request_credential ask_user],
+                 assistant.tool_names
     @store.remove("assistant")
     refute @store.seed
     assert_empty @store.list
@@ -306,7 +306,7 @@ class MindsetStoreTest < Minitest::Test
                  [status, *body.values_at("mindsets", "toolsets", "llms")]
 
     status, body = request(a, "/api/mindsets", "POST", PRICE.merge("name" => "price-compare"))
-    assert_equal [201, "Ken", "outside"], [status, body["mindset"]["created_by"], body["mindset"]["side"]]
+    assert_equal [201, "Ken", %w[external_query external_fetch]], [status, body["mindset"]["created_by"], body["mindset"]["may"]]
     assert @store.get("price-compare")
     assert_equal 422, request(a, "/api/mindsets", "POST", PRICE.merge("name" => "price-compare"))[0] # taken
     assert_equal "price-compare", request(a, "/api/mindsets")[1]["mindsets"].first["name"]

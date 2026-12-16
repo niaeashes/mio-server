@@ -100,9 +100,9 @@ class RecipesTest < Minitest::Test
     results = llm.requests.drop(1).map { _1[:messages].last["content"] }
     assert_includes results[0], "- web-research:"
     assert_includes results[1], "save_toolset"
-    assert_includes results[2], "Saved toolset tavily (https://mcp.tavily.com; tools: none yet; effect: read; needs the credential tavily"
+    assert_includes results[2], "Saved toolset tavily (https://mcp.tavily.com; tools: none yet; does: external_query; needs the credential tavily"
     assert_includes results[2], "Its tools are listed from the server once the user enters the credential tavily."
-    assert_includes results[3], "Saved Mindset web-research (toolsets: tavily, fetch; side: outside)"
+    assert_includes results[3], "Saved Mindset web-research (toolsets: tavily, fetch)"
     assert_includes results[4], "Asked the user for tavily"
 
     # Until the key is entered, the toolset has no tools: only reading pages.
@@ -124,9 +124,9 @@ class RecipesTest < Minitest::Test
     @tools.save_mindset(web_research)
     assert_includes @tools.save_mindset(web_research("description" => "Searches the Web")), "Saved Mindset web-research"
     assert_equal "Searches the Web", @mindsets.read("web-research")["description"]
-    # The checks are the Store's: the user's data beside the Web is refused.
-    out = @tools.save_mindset(web_research("name" => "bad", "toolsets" => %w[records tavily]))
-    assert_includes out, "Error: mindset bad: private input, untrusted output and external egress together"
+    # The checks are the Store's: the user's data on an endpoint not marked private is refused.
+    out = @tools.save_mindset(web_research("name" => "bad", "toolsets" => %w[records tavily], "llm" => "cloud"))
+    assert_includes out, "Error: llm: its tools may do internal_read"
     assert_includes @tools.save_mindset(web_research("name" => "chat")), "Error: name: chat is built in"
     assert_nil @mindsets.read("bad")
   end

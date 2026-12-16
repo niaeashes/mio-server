@@ -17,17 +17,20 @@ module Mio
   # "{{args.<name>}}". No other templating, so a request has no shape the
   # file did not give it.
   #
-  # Traits: its output is always untrusted (nothing shows who wrote what an
-  # API returns). egress is external unless the file says internal: that
-  # the origin is a place the user's data may go (their own mailbox,
-  # say), a loosening the user grants by approving the file. Whether it
-  # touches the user's data and what it changes are the file's too.
+  # ops: what a call of any of its tools does (Flow), as the file says;
+  # external_query when it says nothing. Its output is always written
+  # outside (nothing shows who wrote what an API returns), so it says
+  # external_query, or external_fetch for an origin the user's data may
+  # go to (their own mailbox, say: a loosening the user grants by
+  # approving the file). What turning an operation is (declassify,
+  # endorse) is not a file's to say.
   class HTTPToolset
     class Error < StandardError; end
 
     METHODS = %w[GET POST PUT PATCH DELETE].freeze
-    EFFECTS = %w[read write world].freeze
-    EGRESS = %w[external internal].freeze
+    # What a file may say its tools do: any operation but a turned one.
+    FILE_OPS = %i[internal_read external_fetch external_query internal_write external_write meta_write].freeze
+    DEFAULT_OPS = %i[external_query].freeze
     NAME = /\A[a-z][a-z0-9-]{1,39}\z/
     TOOL_NAME = /\A[a-z][a-z0-9_]{1,63}\z/
     PLACEHOLDER = /\A\{\{args\.([a-z0-9_]+)\}\}\z/
@@ -43,7 +46,7 @@ module Mio
       def fields_of(kind) = fields.select { |_, spec| spec.is_a?(Hash) && spec["kind"] == kind }.keys
     end
 
-    attr_reader :name, :description, :origin, :slot, :private_input, :effect, :egress, :tools
+    attr_reader :name, :description, :origin, :slot, :ops, :tools
 
     def initialize(data, source: nil)
       where = source ? "#{source}: " : ""
@@ -53,7 +56,7 @@ module Mio
       @origin = data["origin"].to_s
       raise Error, "#{where}origin: https://host[:port] only" unless Credentials.origin(@origin) == @origin
       @slot = self.class.slot_of(data, name: @name, origin: @origin, where: where)
-      @private_input, @effect, @egress = self.class.traits_of(data, where)
+      @ops = self.class.ops_of(data, where)
       list = data["tools"]
       raise Error, "#{where}tools: a list" unless list.is_a?(Array) && !list.empty?
       @tools = list.map { tool(_1, where) }.to_h { [_1.name, _1] }
@@ -67,17 +70,18 @@ module Mio
       name
     end
 
-    # [private_input, effect, egress]
-    def self.traits_of(data, where)
-      traits = data["traits"]
-      raise Error, "#{where}traits: give private_input and effect" unless traits.is_a?(Hash)
-      private_input = traits["private_input"]
-      raise Error, "#{where}traits.private_input: true or false" unless [true, false].include?(private_input)
-      effect = traits["effect"].to_s
-      raise Error, "#{where}traits.effect: one of #{EFFECTS.join(", ")}" unless EFFECTS.include?(effect)
-      egress = (traits["egress"] || "external").to_s
-      raise Error, "#{where}traits.egress: one of #{EGRESS.join(", ")}" unless EGRESS.include?(egress)
-      [private_input, effect, egress]
+    # The file's ops, as symbols.
+    def self.ops_of(data, where)
+      return DEFAULT_OPS unless data.key?("ops")
+      list = data["ops"]
+      raise Error, "#{where}ops: a list of #{FILE_OPS.join(", ")}" unless list.is_a?(Array) && list.all?(String)
+      ops = list.map(&:to_sym).uniq
+      bad = ops - FILE_OPS
+      raise Error, "#{where}ops: #{bad.join(", ")} cannot be given (only #{FILE_OPS.join(", ")})" unless bad.empty?
+      unless ops.intersect?(%i[external_query external_fetch])
+        raise Error, "#{where}ops: give external_query (or external_fetch): what an API returns is written outside"
+      end
+      ops.freeze
     end
 
     # Its credential's slot (named after the toolset), or nil.
@@ -101,24 +105,7 @@ module Mio
 
     # As a Mindsets::Toolset.
     def toolset
-      Mindsets::Toolset.new(name: @name, tools: @tools.keys, egress: @egress.to_sym, private_input: @private_input,
-                            untrusted_output: true, effect: @effect.to_sym, credentials: @slot ? [@slot.name] : [],
-                            definitions: definitions, ops: self.class.ops_of(@private_input, @effect, @egress))
-    end
-
-    # What a call of a tool with these traits does (Flow): it reads the
-    # user's data when it touches it; it brings in what others wrote (an
-    # API's output is untrusted), sending what the model wrote outside
-    # unless its egress is internal (a mailbox: the user's data may go
-    # there, yet its mail was written by others); it changes something
-    # here (write) or acts outside (world).
-    def self.ops_of(private_input, effect, egress)
-      ops = []
-      ops << :internal_read if private_input
-      ops << (egress.to_s == "external" ? :external_query : :external_fetch)
-      ops << :internal_write if effect.to_s == "write"
-      ops << :external_write if effect.to_s == "world"
-      ops
+      Mindsets::Toolset.new(name: @name, tools: @tools.keys, credentials: @slot ? [@slot.name] : [], definitions: definitions, ops: @ops)
     end
 
     # Calls one tool. credentials: a Credentials::Store, for a toolset

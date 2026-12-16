@@ -105,10 +105,8 @@ class AgentTest < Minitest::Test
 
   def test_inside_has_no_web_tools
     names = ->(defs) { defs.map { _1.dig(:function, :name) } }
-    [false, true].each do |tainted|
-      refute_includes names.(@tools.definitions("chat", tainted:)), "web_search"
-      refute_includes names.(@tools.definitions("chat", tainted:)), "web_fetch"
-    end
+    refute_includes names.(@tools.definitions("chat")), "web_search"
+    refute_includes names.(@tools.definitions("chat")), "web_fetch"
     assert_includes names.(@tools.definitions("chat")), "create_task"
     assert_includes @tools.call("web_search", { "query" => "x" }), "unknown tool"
     refute_match(/web_search|web_fetch/, Mio::Agent::RULES)

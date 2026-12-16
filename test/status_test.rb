@@ -39,7 +39,7 @@ class StatusTest < Minitest::Test
     job(status: "failed", ago: 2 * 86_400) # more than 24 hours ago
     job(status: "running")
     job(status: "waiting") # a chat waiting for input: none of them
-    @db.enqueue(mindset: "check", input: "x", tainted: true) # still queued
+    @db.enqueue(mindset: "check", input: "x") # still queued
     task("Tomorrow's weather in Tokyo", status: "queued")
     task("Elementary school winter break", status: "done", document: "2026-12-13-0002.md", finished_at: (@now - 3600).iso8601(3))
     task("Sakura Elementary School event", status: "blocked", blocked_reason: "it contains the private term \"sakura elementary school\"", finished_at: (@now - 60).iso8601(3))
@@ -99,10 +99,8 @@ class StatusTest < Minitest::Test
   end
 
   def test_any_job_may_read_it
-    [[1, false], [0, false], [0, true]].each do |message_id, tainted|
-      assert_includes @tools.definitions("chat", tainted:).map { _1.dig(:function, :name) }, "status"
-      refute_includes @tools.call("status", {}, { message_id:, tainted: }), "Error"
-    end
+    assert_includes @tools.definitions("chat").map { _1.dig(:function, :name) }, "status"
+    [1, 0].each { |message_id| refute_includes @tools.call("status", {}, { message_id: }), "Error" }
     assert_includes @tools.call("status", {}), "# Jobs\n0 running, 0 queued, 0 failed in the last 24 hours"
   end
 end

@@ -19,9 +19,9 @@ module Mio
     #
     # Its prompt goes to its llm with every job, so it is checked against
     # the private terms like a task's content. Its llm is one of mio.yml's
-    # llms, which only the user writes; the endpoint sees the whole
-    # context, so one that touches the user's data must run on an endpoint
-    # marked data: private there (its own llm, else agent.llm).
+    # llms, which only the user writes; one whose tools may do what that
+    # endpoint may never be given (Flow: reading the user's data needs one
+    # marked data: private) is refused, as its job could never do it.
     class Store
       NAME = /\A[a-z][a-z0-9-]{1,39}\z/
       # The built-in ones, and the router's answer when none fits.
@@ -65,8 +65,8 @@ module Mio
         true
       end
 
-      # Every file, with what follows from it (side, traits) or why it
-      # cannot be used (error). Without the prompt.
+      # Every file, with what its tools may do (may) or why it cannot be
+      # used (error). Without the prompt.
       def list = names.filter_map { entry(_1)&.except("prompt") }
 
       # One file, with its prompt; nil when there is none.
@@ -151,9 +151,9 @@ module Mio
               "created_by" => meta["created_by"], "created_at" => meta["created_at"],
               "updated_by" => meta["updated_by"], "updated_at" => meta["updated_at"], "prompt" => prompt }
         m = build(name, meta, prompt)
-        e.merge("side" => m.side, "traits" => m.traits, "error" => nil)
+        e.merge("may" => m.may.map(&:to_s), "error" => nil)
       rescue ArgumentError => err
-        e.merge("side" => nil, "traits" => nil, "error" => err.message)
+        e.merge("may" => nil, "error" => err.message)
       end
 
       # The checks, in code: a Mindset, or ArgumentError saying why not.
@@ -183,8 +183,9 @@ module Mio
         m = Mindset.new(name:, prompt:, toolsets: names.map(&:to_s).uniq.map { definable.fetch(_1) }, llm: llm&.to_s,
                         max_tool_steps: steps, timeout_seconds: timeout, description:)
         runs_on = llm&.to_s || @default_llm
-        if m.private_input? && @llms[runs_on.to_s] != "private"
-          raise ArgumentError, "llm: it touches the user's data, so it needs an endpoint marked data: private in mio.yml " \
+        kind = @llms[runs_on.to_s] == "private" ? :internal : :external
+        if (op = m.may.find { Flow.denial([], [_1], llm: kind) })
+          raise ArgumentError, "llm: its tools may do #{op}, which needs an endpoint marked data: private in mio.yml " \
                                "(#{@llms.select { _2 == "private" }.keys.join(", ").then { _1.empty? ? "none is" : _1 }})"
         end
         m

@@ -45,8 +45,7 @@ class HTTPToolsetTest < Minitest::Test
                                                            required: ["query"] } } }
     assert_equal JSON.generate([expected]), JSON.generate(TAVILY.definitions)
     t = TAVILY.toolset
-    assert_equal ["tavily", %w[web_search], :external, false, true, :read, ["tavily"]],
-                 [t.name, t.tools, t.egress, t.private_input, t.untrusted_output, t.effect, t.credentials]
+    assert_equal ["tavily", %w[web_search], %i[external_query], ["tavily"]], [t.name, t.tools, t.ops, t.credentials]
     slot = TAVILY.slot
     assert_equal ["tavily", "tavily", "https://api.tavily.com", "Authorization", "Bearer"],
                  [slot.name, slot.toolset, slot.origin, slot.header, slot.scheme]
@@ -96,7 +95,7 @@ class HTTPToolsetTest < Minitest::Test
   end
 
   def definition(**over)
-    { "name" => "weather", "origin" => "https://api.weather.example", "traits" => { "private_input" => false, "effect" => "read" },
+    { "name" => "weather", "origin" => "https://api.weather.example", "ops" => %w[external_query],
       "tools" => [{ "name" => "forecast", "parameters" => { "type" => "object", "properties" => { "city" => { "type" => "string" } } },
                     "request" => { "method" => "get", "path" => "/v1/forecast", "query" => { "q" => "{{args.city}}", "units" => "metric" } },
                     "response" => { "fields" => { "summary" => "today.summary", "high" => "today.high" } } }] }.merge(over)
@@ -120,8 +119,8 @@ class HTTPToolsetTest < Minitest::Test
       { "origin" => "http://api.weather.example" } => "origin",
       { "origin" => "https://api.weather.example/v1" } => "origin",
       { "name" => "Weather" } => "name",
-      { "traits" => { "effect" => "read" } } => "private_input",
-      { "traits" => { "private_input" => false, "effect" => "delete" } } => "effect",
+      { "ops" => %w[internal_read] } => "ops",
+      { "ops" => %w[external_query delete] } => "ops",
       { "credential" => { "header" => "X\nY" } } => "credential",
     }
     bad.each { |over, why| assert_includes assert_raises(H::Error, over.inspect) { H.new(definition(**over)) }.message, why }
@@ -208,9 +207,8 @@ class HTTPToolsetTest < Minitest::Test
                  [req.method, req.path, req["X-Subscription-Token"]]
   end
 
-  def test_private_input_and_effect_are_the_files
-    d = H.new(definition("traits" => { "private_input" => true, "effect" => "world" }))
-    t = d.toolset
-    assert_equal [true, :world, :external, true], [t.private_input, t.effect, t.egress, t.untrusted_output]
+  def test_what_its_tools_do_is_the_files
+    d = H.new(definition("ops" => %w[internal_read external_query external_write]))
+    assert_equal %i[internal_read external_query external_write], d.toolset.ops
   end
 end

@@ -17,10 +17,8 @@ class MindsetsTest < Minitest::Test
   def test_the_built_in_mindsets
     assert_equal %w[reply ask_choice create_task get_task answer_task status read_mindsets fetch_events search_history read_messages join_previous_session load_skill],
                  names(M::CHAT.definitions)
-    assert_equal %w[status read_mindsets fetch_events search_history read_messages load_skill], names(M::CHAT.definitions(tainted: true))
-    assert_equal "inside", M::CHAT.side
     assert_equal %w[read_recipe], names(M::ROUTER.definitions) # it names one, or proposes a recipe
-    assert_equal "outside", M::ROUTER.side # nothing of the user's
+    assert_empty M::ROUTER.may # nothing of the user's
     assert_equal %w[chat router], M::BUILT_IN.map(&:name)
     assert_same M::ROUTER, M.built_in("router")
     assert_nil M.built_in("assistant") # the Store's, like any other
@@ -39,70 +37,24 @@ class MindsetsTest < Minitest::Test
     refute Mio::Tools.chat?({ mindset: m })
   end
 
-  # Taint leaves only what reads: a task's job that read pages keeps reading.
-  def test_taint_leaves_what_reads
-    m = M::Mindset.new(name: "m", toolsets: [M::FETCH])
-    assert_equal %w[web_fetch], m.tool_names(tainted: true)
-    refute M::Mindset.new(name: "m", toolsets: [M::TASKS]).allowed?("create_task", tainted: true)
+  # What a Mindset's calls do: a built-in tool's own, a toolset's as its
+  # file says. Whether one may run is decided as it is made (Flow), so
+  # any toolsets may sit together.
+  def test_what_its_calls_do
+    mail = M::Toolset.new(name: "mail", tools: %w[read_mail], ops: %i[internal_read external_fetch])
+    m = M::Mindset.new(name: "m", toolsets: [M::RECORDS, M::TASKS, mail, TAVILY.toolset])
+    assert_equal %i[internal_read], m.ops_for("status")
+    assert_equal %i[internal_read external_fetch], m.ops_for("read_mail", { "any" => 1 })
+    assert_equal %i[external_query], m.ops_for("web_search")
+    assert_nil m.ops_for("web_fetch") # not its tool
+    assert_equal %i[internal_read internal_write external_fetch external_query], m.may
+    assert_raises(ArgumentError) { M::Toolset.new(name: "t", tools: [], ops: %i[delete]) }
   end
 
-  def test_inside_and_outside_follow_from_the_traits
-    assert M::CHAT.private_input?
-    assert_equal "inside", M::CHAT.side
-    refute M::CHAT.toolsets.any? { _1.egress == :external || _1.untrusted_output }
-    refute WEB_SEARCH.private_input?
-    assert_equal "outside", WEB_SEARCH.side
-  end
-
-  def test_private_input_untrusted_output_and_external_egress_together_are_refused
-    e = assert_raises(ArgumentError) { M::Mindset.new(name: "bad", toolsets: [M::RECORDS, TAVILY.toolset]) }
-    assert_includes e.message, "bad"
-    # Untrusted input counts as untrusted output.
-    fetch = M::Toolset.new(name: "post", tools: %w[x], egress: :external, private_input: false, untrusted_output: false, effect: :world)
-    assert_raises(ArgumentError) { M::Mindset.new(name: "bad", toolsets: [M::RECORDS, fetch], untrusted_input: true) }
-    M::Mindset.new(name: "ok", toolsets: [M::RECORDS, fetch]) # no untrusted output: allowed
-  end
-
-  def test_toolset_traits_are_checked
-    assert_raises(ArgumentError) { M::Toolset.new(name: "t", tools: [], egress: :some, private_input: false, untrusted_output: false, effect: :read) }
-    assert_raises(ArgumentError) { M::Toolset.new(name: "t", tools: [], egress: :none, private_input: false, untrusted_output: false, effect: :delete) }
-  end
-
-  def test_taint_leaves_read_tools_and_with_private_input_no_egress
-    # A mailbox: the user's data, mail written by others (untrusted), at a
-    # place that holds it already (internal). Reading it taints the job,
-    # and the job may still read it.
-    mail = M::Toolset.new(name: "mail", tools: %w[read_mail], egress: :internal, private_input: true, untrusted_output: true, effect: :read)
-    m = M::Mindset.new(name: "m", toolsets: [M::RECORDS, M::TASKS, mail])
-    assert_equal %w[status read_mindsets search_history read_messages create_task get_task answer_task read_mail], m.tool_names
-    assert_equal %w[status read_mindsets search_history read_messages read_mail], m.tool_names(tainted: true)
-    refute m.allowed?("create_task", tainted: true)
-    # Beside a place outside (external), it is refused outright.
-    web = M::Toolset.new(name: "web", tools: %w[look_up], egress: :external, private_input: false, untrusted_output: false, effect: :read)
-    assert_raises(ArgumentError) { M::Mindset.new(name: "bad", toolsets: [mail, web]) }
-    # With user data and no untrusted output, an external one may sit beside; once tainted, it goes.
-    calendar = M::Toolset.new(name: "calendar", tools: %w[read_calendar], egress: :internal, private_input: true, untrusted_output: false, effect: :read)
-    m = M::Mindset.new(name: "m", toolsets: [calendar, web])
-    assert_equal %w[read_calendar], m.tool_names(tainted: true)
-    # Without user data, egress stays; anything with an effect does not.
-    poster = M::Toolset.new(name: "poster", tools: %w[post], egress: :external, private_input: false, untrusted_output: true, effect: :world)
-    out = M::Mindset.new(name: "out", toolsets: [TAVILY.toolset, M::FETCH, poster])
-    assert_equal %w[web_search web_fetch], out.tool_names(tainted: true)
-  end
-
-  def test_a_tool_with_untrusted_output_taints
-    assert WEB_SEARCH.taints?("web_fetch")
-    refute M::CHAT.taints?("status")
-    refute M::CHAT.taints?("nope")
-    assert M::Mindset.new(name: "m", toolsets: [M::RECORDS], untrusted_input: true).tainted?
-    refute M::CHAT.tainted?
-    assert M::CHAT.tainted?(true)
-  end
-
-  def test_a_tainted_job_cannot_change_anything
+  def test_a_tool_it_does_not_have_cannot_be_called
     db = Mio::DB.new(":memory:")
     tools = Mio::Tools.new(db: db)
-    assert_equal %w[status read_mindsets fetch_events search_history read_messages load_skill], names(tools.definitions("chat", tainted: true))
-    assert_equal "Error: create_task cannot be used now", tools.call("create_task", { "question" => "x" }, { tainted: true })
+    m = M::Mindset.new(name: "m", toolsets: [M::RECORDS])
+    assert_equal "Error: create_task cannot be used now", tools.call("create_task", { "question" => "x" }, { mindset: m })
   end
 end

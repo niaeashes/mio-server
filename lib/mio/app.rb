@@ -140,8 +140,8 @@ module Mio
         doc = @documents&.read(state, Rack::Utils.unescape_path(name))
         doc ? json(document: doc) : json({ error: "not found" }, 404)
       # Mindsets (all but the built-in chat and router): a signed-in
-      # user makes, changes and removes them. Each carries what follows
-      # from its toolsets (side, traits) or why it cannot be used (error);
+      # user makes, changes and removes them. Each carries what its tools
+      # may do (may, Flow) or why it cannot be used (error);
       # one read alone carries its prompt. The list also says what a Mindset
       # may name: its toolsets and llms. A change that does not pass the
       # checks is refused (422, with why) and nothing is written.
@@ -160,8 +160,8 @@ module Mio
           json({ error: "not found" }, 404)
         end
       # Toolsets (HTTP APIs as tools): like Mindsets, Mio proposes and a
-      # user approves, declines or retires. Each carries its tools,
-      # traits and credential, or why it cannot be used (error); one read
+      # user approves, declines or retires. Each carries its tools, what
+      # they do (ops) and credential, or why it cannot be used (error); one read
       # alone carries its definition.
       in ["GET", "/api/toolsets"] then json(toolsets: @toolsets ? @toolsets.list : [])
       in ["GET", %r{\A/api/toolsets/([a-z]+)/([^/]+)\z}]

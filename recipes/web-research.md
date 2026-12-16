@@ -24,9 +24,7 @@ credential:
   purpose: Web search (Tavily API key)
   header: Authorization
   scheme: Bearer
-traits:
-  private_input: false
-  effect: read
+ops: [external_query]
 ```
 
    exa (Exa's search API):
@@ -39,9 +37,7 @@ credential:
   purpose: Web search (Exa API key)
   header: x-api-key
   scheme: null
-traits:
-  private_input: false
-  effect: read
+ops: [external_query]
 tools:
   - name: exa_search
     description: Searches the Web and returns a list of titles, URLs and the start of each page's text.
@@ -78,9 +74,7 @@ credential:
   purpose: Web search (Brave Search API key)
   header: X-Subscription-Token
   scheme: null
-traits:
-  private_input: false
-  effect: read
+ops: [external_query]
 tools:
   - name: brave_search
     description: Searches the Web and returns a list of titles, URLs and short snippets.

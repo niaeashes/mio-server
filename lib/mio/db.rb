@@ -63,7 +63,6 @@ module Mio
         message_id  INTEGER NOT NULL,         -- no longer used (0); kept for older DBs
         mindset     TEXT NOT NULL,            -- the Mindset it runs with (Mindsets), decided by whoever made it; '' for a task's job until it starts (the Router chooses then)
         input       TEXT,                     -- what it takes in and is to do, when it is not a chat (Prompts); its session's first record
-        tainted     INTEGER NOT NULL DEFAULT 0, -- 1: its input is untrusted (a document from outside): it starts tainted
         priority    TEXT NOT NULL DEFAULT 'middle', -- high (the user's chat) / middle (tasks) / low (reserved: scheduled work); see Worker
         tell        TEXT NOT NULL DEFAULT 'tell', -- no longer used
         reply_to    INTEGER,                  -- no longer used
@@ -1050,18 +1049,18 @@ module Mio
       r
     end
 
-    JOB_SPEC = %i[input tainted session priority].freeze
+    JOB_SPEC = %i[input session priority].freeze
 
-    # Call inside sync. spec: input, tainted, session, priority (default
+    # Call inside sync. spec: input, session, priority (default
     # middle; see the jobs table). Returns the job's id.
     def insert_job(mindset, payload, spec = {})
       unknown = spec.keys - JOB_SPEC
       raise ArgumentError, "unknown job fields: #{unknown.join(", ")}" unless unknown.empty?
       priority = spec[:priority] || "middle"
       raise ArgumentError, "priority: #{priority} (#{PRIORITIES.join(" / ")})" unless PRIORITIES.include?(priority)
-      @db.execute(<<~SQL, [mindset, spec[:input], spec[:tainted] ? 1 : 0, priority, spec[:session], payload && JSON.generate(payload), now])
-        INSERT INTO jobs (message_id, mindset, input, tainted, priority, session, status, payload, created_at)
-        VALUES (0, ?, ?, ?, ?, ?, 'queued', ?, ?)
+      @db.execute(<<~SQL, [mindset, spec[:input], priority, spec[:session], payload && JSON.generate(payload), now])
+        INSERT INTO jobs (message_id, mindset, input, priority, session, status, payload, created_at)
+        VALUES (0, ?, ?, ?, ?, 'queued', ?, ?)
       SQL
       @db.last_insert_row_id
     end

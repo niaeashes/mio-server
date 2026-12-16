@@ -1,36 +1,18 @@
 require "yaml"
 require_relative "prompts"
+require_relative "flow"
 
 module Mio
-  # What a job may use, and how its tools are narrowed while it runs.
+  # What a job may use.
   #
-  # A Toolset is a group of tools with traits that the code knows for sure
-  # (the built-in ones are written here; nothing is taken from a tool's own
-  # description):
-  #   egress:           where what is given to it goes, as confidentiality:
-  #                     :none / :internal (a place the user's data may
-  #                     go, as their own mailbox holds their mail already)
-  #                     / :external (anywhere else)
-  #   private_input:    touches the user's data
-  #   untrusted_output: returns what came from outside (integrity: a
-  #                     mailbox is internal for egress, yet its mail was
-  #                     written by others)
-  #   effect:           :read / :write (changes something of ours) /
-  #                     :world (acts on the world outside)
-  #   credentials:      the names of the Credentials::Slot it uses
-  # create_task has no egress of its own: the task is the one way across,
-  # cleansed by the TaskDesk (Tasks), and the outside sees only the task.
+  # A Toolset is a group of tools, by name, that a Mindset file names. A
+  # built-in tool says what it does itself (Tool); a tool of the user's
+  # HTTP and MCP toolsets does what its toolset's file says (ops).
   #
   # A Mindset is a prompt and the toolsets a job runs with; a job is one run
-  # of one Mindset (jobs.mindset) and follows it: the Mindset is the
-  # boundary, not the job. Whether it may touch the user's data is not
-  # declared; it follows from the traits.
-  # - Static check (Mindset.new): private input, untrusted output and
-  #   external egress together are refused.
-  # - Taint (while a job runs): once untrusted material is in the context
-  #   (untrusted_input, a job started from untrusted input, or a tool with
-  #   untrusted_output was called), only :read tools stay, and in a mindset
-  #   with private input only those without external egress.
+  # of one Mindset (jobs.mindset). What a task's call may do is not the
+  # Mindset's to say: it is authorized as it is made, by what the task has
+  # done (Flow, Agent).
   #
   # No model is ever called but as a Mindset: a job's, or a built-in one
   # (the chat, the router). Whatever a model is asked to do, there is a
@@ -43,124 +25,86 @@ module Mio
   # file in the Store, all alike (assistant is only the one there from the
   # start).
   module Mindsets
-    EGRESS = %i[none internal external].freeze
-    EFFECTS = %i[read write world].freeze
-
-    # definitions: what the model sees of its tools, for a toolset whose
-    # tools are not built in (an HTTP toolset); built-in ones are in catalog.
-    # ops: what a call of any of its tools does (Flow), for a toolset whose
-    # tools are not built in; a built-in tool says its own (Tool).
-    Toolset = Data.define(:name, :tools, :egress, :private_input, :untrusted_output, :effect, :credentials, :definitions, :ops) do
-      def initialize(name:, tools:, egress:, private_input:, untrusted_output:, effect:, credentials: [], definitions: [], ops: [])
-        raise ArgumentError, "egress: #{egress}" unless EGRESS.include?(egress)
-        raise ArgumentError, "effect: #{effect}" unless EFFECTS.include?(effect)
-        super(name:, tools: tools.freeze, egress:, private_input:, untrusted_output:, effect:, credentials: credentials.freeze,
-              definitions: definitions.freeze, ops: Flow.check!(ops).freeze)
+    # definitions: what the model sees of its tools, and ops: what a call
+    # of any of them does (Flow); both for a toolset whose tools are not
+    # built in (built-in ones are Tools). credentials: the names of the
+    # Credentials::Slot it uses.
+    Toolset = Data.define(:name, :tools, :credentials, :definitions, :ops) do
+      def initialize(name:, tools:, credentials: [], definitions: [], ops: [])
+        super(name:, tools: tools.freeze, credentials: credentials.freeze, definitions: definitions.freeze, ops: Flow.check!(ops).freeze)
       end
-
-      # Usable after taint, in a mindset with (or without) private input.
-      def usable_tainted?(private_input) = effect == :read && (!private_input || egress != :external)
     end
 
     # prompt: what the Mindset is to do, in the frame the Agent builds around
     # it; nil: nothing of its own.
-    # untrusted_input: what the job starts from is untrusted (it is tainted
-    # from the start).
     # llm: a name in mio.yml's llms; max_tool_steps, timeout_seconds: limits
     # of one job. nil: agent.llm, agent.max_tool_steps, no time limit.
-    Mindset = Data.define(:name, :prompt, :toolsets, :untrusted_input, :llm, :max_tool_steps, :timeout_seconds, :description) do
-      def initialize(name:, toolsets:, prompt: nil, untrusted_input: false, llm: nil, max_tool_steps: nil, timeout_seconds: nil,
-                     description: nil)
-        set = toolsets.freeze
-        if set.any?(&:private_input) && (untrusted_input || set.any?(&:untrusted_output)) && set.any? { _1.egress == :external }
-          raise ArgumentError, "mindset #{name}: private input, untrusted output and external egress together"
-        end
-        super(name:, prompt:, toolsets: set, untrusted_input:, llm:, max_tool_steps:, timeout_seconds:, description:)
+    Mindset = Data.define(:name, :prompt, :toolsets, :llm, :max_tool_steps, :timeout_seconds, :description) do
+      def initialize(name:, toolsets:, prompt: nil, llm: nil, max_tool_steps: nil, timeout_seconds: nil, description: nil)
+        super(name:, prompt:, toolsets: toolsets.freeze, llm:, max_tool_steps:, timeout_seconds:, description:)
       end
-
-      def private_input? = toolsets.any?(&:private_input)
-
-      # The side follows from the traits: inside when it touches user data.
-      def side = private_input? ? "inside" : "outside"
-
-      # The union of its toolsets' traits.
-      def traits
-        { "egress" => EGRESS[toolsets.map { EGRESS.index(_1.egress) }.max || 0].to_s,
-          "private_input" => private_input?,
-          "untrusted_output" => untrusted_input || toolsets.any?(&:untrusted_output),
-          "effect" => EFFECTS[toolsets.map { EFFECTS.index(_1.effect) }.max || 0].to_s }
-      end
-
-      def tainted?(state_tainted = false) = untrusted_input || !!state_tainted
 
       # The toolset a tool belongs to here, or nil.
       def toolset(name) = toolsets.find { _1.tools.include?(name) }
 
-      # Tool names usable now, in the order the toolsets list them.
-      def tool_names(tainted: false)
-        sets = tainted?(tainted) ? toolsets.select { _1.usable_tainted?(private_input?) } : toolsets
-        sets.flat_map(&:tools)
-      end
+      # Its tools' names, in the order the toolsets list them.
+      def tool_names = toolsets.flat_map(&:tools)
 
       # The definitions to send: built-in ones in catalog order, then the
       # toolsets' own.
-      def definitions(tainted: false)
-        names = tool_names(tainted:)
+      def definitions
+        names = tool_names
         (Mindsets.catalog + toolsets.flat_map(&:definitions)).uniq { _1.dig(:function, :name) }
                                                              .select { names.include?(_1.dig(:function, :name)) }
       end
 
-      def allowed?(name, tainted: false) = tool_names(tainted:).include?(name)
+      def allowed?(name) = tool_names.include?(name)
 
-      # Whether calling this tool taints the job.
-      def taints?(name) = !!toolset(name)&.untrusted_output
+      # What a call of one of its tools with these arguments does (Flow);
+      # nil for a tool it does not have.
+      def ops_for(name, args = {})
+        return nil unless allowed?(name)
+        tool = Tool.find(name)
+        tool ? tool.ops_for(args.is_a?(Hash) ? args : {}) : toolset(name).ops
+      end
+
+      # Every operation its tools may do.
+      def may = tool_names.flat_map { Tool.find(_1)&.may || toolset(_1).ops }.uniq
     end
 
     # Every built-in tool definition, in the order they are sent.
     def self.catalog = Tool.all.map(&:definition)
 
     # The records: how things stand, and the conversation.
-    RECORDS = Toolset.new(name: "records", tools: %w[status read_mindsets search_history read_messages],
-                          egress: :none, private_input: true, untrusted_output: false, effect: :read)
+    RECORDS = Toolset.new(name: "records", tools: %w[status read_mindsets search_history read_messages])
     # What happened in the house since (Chats#post_event); only the chat
     # fetches them.
-    EVENTS = Toolset.new(name: "events", tools: %w[fetch_events],
-                         egress: :none, private_input: true, untrusted_output: false, effect: :read)
+    EVENTS = Toolset.new(name: "events", tools: %w[fetch_events])
     # Moves the job into the session before (Sessions).
-    SESSION = Toolset.new(name: "session", tools: %w[join_previous_session],
-                          egress: :none, private_input: true, untrusted_output: false, effect: :write)
+    SESSION = Toolset.new(name: "session", tools: %w[join_previous_session])
     # Registers a task, shows one and what came of it, and gives one the
     # users' answer to what it asked them.
-    TASKS = Toolset.new(name: "tasks", tools: %w[create_task get_task answer_task],
-                        egress: :none, private_input: true, untrusted_output: false, effect: :write)
+    TASKS = Toolset.new(name: "tasks", tools: %w[create_task get_task answer_task])
     # Asks the user for a credential: the chat tells them (an event), and
     # they enter the value in the app. No model ever sees it (Credentials).
-    VAULT = Toolset.new(name: "vault", tools: %w[request_credential],
-                        egress: :none, private_input: false, untrusted_output: false, effect: :write)
+    VAULT = Toolset.new(name: "vault", tools: %w[request_credential])
     # A task's job asks the users something, and waits for their answer
-    # (the chat puts it to them: Tools#ask_user). What comes back is the
-    # users' own words: private input.
-    ASK = Toolset.new(name: "ask", tools: %w[ask_user],
-                      egress: :none, private_input: true, untrusted_output: false, effect: :write)
+    # (the chat puts it to them: Tools#ask_user).
+    ASK = Toolset.new(name: "ask", tools: %w[ask_user])
     # Reads the recipes (Recipes): what Mio can be set up to do, and how.
-    RECIPES = Toolset.new(name: "recipes", tools: %w[read_recipe],
-                          egress: :none, private_input: false, untrusted_output: false, effect: :read)
+    RECIPES = Toolset.new(name: "recipes", tools: %w[read_recipe])
     # Saves toolsets and Mindsets, as a recipe says: how Mio comes to do
     # what it could not.
-    MINDSET = Toolset.new(name: "mindset", tools: %w[save_toolset save_mindset],
-                          egress: :none, private_input: false, untrusted_output: false, effect: :write)
+    MINDSET = Toolset.new(name: "mindset", tools: %w[save_toolset save_mindset])
     # Talks to the users in the middle of the chat's turn (the answer at
     # its end is the other way): a message (reply), or options to choose
-    # from, waited on (ask_choice). They are where it goes.
-    REPLY = Toolset.new(name: "reply", tools: %w[reply ask_choice],
-                        egress: :internal, private_input: false, untrusted_output: false, effect: :write)
+    # from, waited on (ask_choice).
+    REPLY = Toolset.new(name: "reply", tools: %w[reply ask_choice])
     # Skills: how to handle a situation, read when one fits (Skills).
-    SKILLS = Toolset.new(name: "skills", tools: %w[load_skill],
-                         egress: :none, private_input: false, untrusted_output: false, effect: :read)
+    SKILLS = Toolset.new(name: "skills", tools: %w[load_skill])
     # Reads a page in a throwaway container (Fetcher). Anything else the
     # outside uses (web search too) is an HTTP toolset the user approved.
-    FETCH = Toolset.new(name: "fetch", tools: %w[web_fetch],
-                        egress: :external, private_input: false, untrusted_output: true, effect: :read)
+    FETCH = Toolset.new(name: "fetch", tools: %w[web_fetch])
 
     # Every built-in toolset (an HTTP toolset may not take their names). A
     # Mindset file may name any of them: a tool that works only in some
