@@ -1,15 +1,27 @@
+require_relative "flow"
+
 module Mio
   # One built-in tool: what the model is shown of it (definition), what the
-  # app says while it runs (status), and what it does (handler). Every
+  # app says while it runs (status), what it does (handler), and the
+  # operations it does (Flow): may, every one it can do; ops, the ones a
+  # call does, as a list or worked out from the call's arguments. Every
   # built-in tool is made with Tool.define, next to the code it runs
   # (lib/mio/tools/, WebTools), so one place says all there is to know
   # about it. The tools of the user's HTTP and MCP toolsets are not these.
   #
   # handler: a block run on the Tools with (args, context); nil for a tool
   # another runs (web_fetch: WebTools).
-  Tool = Data.define(:name, :description, :parameters, :status, :handler) do
+  Tool = Data.define(:name, :description, :parameters, :status, :handler, :may, :ops) do
     # What the model is shown of it.
     def definition = { type: "function", function: { name:, description:, parameters: } }
+
+    # The operations a call with these arguments does.
+    def ops_for(args)
+      list = ops.respond_to?(:call) ? ops.call(args || {}) : ops
+      extra = list - may
+      raise ArgumentError, "tool #{name}: #{extra.join(", ")} is not among what it may do" unless extra.empty?
+      list
+    end
   end
 
   class Tool
@@ -19,10 +31,13 @@ module Mio
 
     class << self
       # Registers a built-in tool; they are sent in the order they are
-      # defined.
-      def define(name, status:, description:, parameters: NO_PARAMETERS, &handler)
+      # defined. ops: a list, or a callable taking the call's arguments
+      # (then may lists every operation it can give).
+      def define(name, status:, description:, parameters: NO_PARAMETERS, ops: [], may: nil, &handler)
         raise ArgumentError, "tool #{name} is defined twice" if find(name)
-        @all << new(name:, description:, parameters:, status:, handler:)
+        may ||= ops.respond_to?(:call) ? (raise ArgumentError, "tool #{name}: may is required with ops worked out per call") : ops
+        Flow.check!(may)
+        @all << new(name:, description:, parameters:, status:, handler:, may: may.freeze, ops: ops.respond_to?(:call) ? ops : ops.freeze)
       end
 
       # Every built-in tool, in the order they are sent.

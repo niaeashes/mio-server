@@ -13,7 +13,7 @@ module Mio
   class WebTools
     # The one built-in Web tool; an HTTP toolset brings its own. It is run
     # here (call), not by Tools: it has no handler.
-    Tool.define "web_fetch", status: "Reading a page",
+    Tool.define "web_fetch", status: "Reading a page", ops: %i[external_fetch],
       description: "Returns the body of a Web page as Markdown. Only the task's URLs or URLs that came up in tool results.",
       parameters: {
         type: "object",

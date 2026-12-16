@@ -12,7 +12,7 @@ module Mio
     AROUND_MAX = 20
     NO_LIMIT = 2**62 # "before" when there is no visible window (tests, direct calls)
 
-    Tool.define "status", status: "Checking the records",
+    Tool.define "status", status: "Checking the records", ops: %i[internal_read],
       description: "Shows the current state in one go (read only): how many jobs are running, queued and failed in the last 24 hours, " \
                    "tasks (in progress, and those finished in the last 24 hours), how many checked documents there are, " \
                    "how many mindsets there are, toolsets (with the credential each uses) and how many credentials are set. " \
@@ -26,13 +26,13 @@ module Mio
       read_mindsets
     end
 
-    Tool.define "fetch_events", status: "Checking what happened",
+    Tool.define "fetch_events", status: "Checking what happened", ops: %i[internal_read],
       description: "Fetches what has happened in the house since it was last fetched (a task finished, a credential was entered, and the like), " \
                    "as a JSON list; [] when nothing has. Events are also fetched for you when they happen." do |_args, context|
       fetch_events(context)
     end
 
-    Tool.define "search_history", status: "Searching earlier conversation",
+    Tool.define "search_history", status: "Searching earlier conversation", ops: %i[internal_read],
       description: "Searches exchanges with the user from before the visible conversation by words. Returns messages containing any of the space-separated words. " \
                    "What was said around a hit can be read with read_messages(around_id=the hit's ID).",
       parameters: {
@@ -43,7 +43,7 @@ module Mio
       search_history(args["query"].to_s, before: context[:before])
     end
 
-    Tool.define "read_messages", status: "Rereading the conversation",
+    Tool.define "read_messages", status: "Rereading the conversation", ops: %i[internal_read],
       description: "Reads what was said with the user, oldest first. Without around_id, it reads the messages just before the visible conversation. " \
                    "With around_id, it reads the messages up to that message and after it, wherever it is. " \
                    "To read further back, pass the oldest ID shown as around_id with after 0.",
@@ -58,7 +58,7 @@ module Mio
       read_messages(args["around_id"], args["before"], args["after"], visible: context[:before])
     end
 
-    Tool.define "join_previous_session", status: "Recalling earlier conversation",
+    Tool.define "join_previous_session", status: "Recalling earlier conversation", ops: %i[internal_write],
       description: "Joins the current session to the session just before it, which was split off after a gap in time. Once joined, the conversation of that session becomes visible. " \
                    "Use it only when the latest message starts with a note about the previous session and the current topic continues it (when \"that thing earlier\", \"it\" and the like refer to that session). " \
                    "Only the session just before can be joined, and only once. For anything earlier, read with read_messages / search_history." do |_args, context|

@@ -103,7 +103,22 @@ module Mio
     def toolset
       Mindsets::Toolset.new(name: @name, tools: @tools.keys, egress: @egress.to_sym, private_input: @private_input,
                             untrusted_output: true, effect: @effect.to_sym, credentials: @slot ? [@slot.name] : [],
-                            definitions: definitions)
+                            definitions: definitions, ops: self.class.ops_of(@private_input, @effect, @egress))
+    end
+
+    # What a call of a tool with these traits does (Flow): it reads the
+    # user's data when it touches it; it brings in what others wrote (an
+    # API's output is untrusted), sending what the model wrote outside
+    # unless its egress is internal (a mailbox: the user's data may go
+    # there, yet its mail was written by others); it changes something
+    # here (write) or acts outside (world).
+    def self.ops_of(private_input, effect, egress)
+      ops = []
+      ops << :internal_read if private_input
+      ops << (egress.to_s == "external" ? :external_query : :external_fetch)
+      ops << :internal_write if effect.to_s == "write"
+      ops << :external_write if effect.to_s == "world"
+      ops
     end
 
     # Calls one tool. credentials: a Credentials::Store, for a toolset

@@ -126,6 +126,7 @@ module Mio
         blocked_reason TEXT,
         document       TEXT,                  -- the result's file name (see Documents)
         mindset        TEXT,                  -- the Mindset it ran with, chosen when it starts (Router)
+        history        TEXT,                  -- JSON: the operations it has done, each once (Flow)
         error          TEXT,
         created_at     TEXT NOT NULL,
         finished_at    TEXT
@@ -209,9 +210,23 @@ module Mio
       @db.busy_timeout = 5000
       @db.execute("PRAGMA journal_mode=WAL") unless path == ":memory:"
       # A DB made by an older schema is not carried over: start a new one.
+      # Columns added since are the exception (ADDED).
       @db.execute_batch(SCHEMA)
+      add_columns
       @mutex = Mutex.new
     end
+
+    # Columns added to a table after it was first made: {table => {column
+    # => type}}. A DB made before gets them added, empty.
+    ADDED = { "tasks" => { "history" => "TEXT" } }.freeze
+
+    def add_columns
+      ADDED.each do |table, columns|
+        have = @db.execute("PRAGMA table_info(#{table})").map { _1["name"] }
+        columns.each { |name, type| @db.execute("ALTER TABLE #{table} ADD COLUMN #{name} #{type}") unless have.include?(name) }
+      end
+    end
+    private :add_columns
 
     def now = Time.now.iso8601(3)
 
@@ -741,6 +756,16 @@ module Mio
 
     def set_task_mindset(id, name) = sync { @db.execute("UPDATE tasks SET mindset = ? WHERE id = ?", [name, id]) }
 
+    # The operations the task has done (Flow), as symbols.
+    def task_history(id)
+      sync do
+        text = @db.get_first_value("SELECT history FROM tasks WHERE id = ?", [id])
+        text ? JSON.parse(text).map(&:to_sym) : []
+      end
+    end
+
+    def set_task_history(id, ops) = sync { @db.execute("UPDATE tasks SET history = ? WHERE id = ?", [JSON.generate(ops.map(&:to_s)), id]) }
+
     # How many tasks the job created since `since` (an ISO8601 time: when
     # the input it is answering came).
     def tasks_since(job_id, since)
@@ -1000,7 +1025,7 @@ module Mio
     def task_row(h)
       r = row(h)
       return nil unless r
-      %w[proposed content url_sources].each { r[_1] = r[_1] && JSON.parse(r[_1]) }
+      %w[proposed content url_sources history].each { r[_1] = r[_1] && JSON.parse(r[_1]) }
       r
     end
 
