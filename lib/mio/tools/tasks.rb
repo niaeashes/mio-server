@@ -78,9 +78,13 @@ module Mio
       out
     end
 
-    # Run with the arguments as prepare_task left them.
+    # Run with the arguments as prepare_task left them. They go through it
+    # again here, as what a task is given goes out: a call that skipped
+    # prepare is still checked (prepare_task gives the same for its own).
     def start_task(args, context = {})
       return "Error: tasks are not available" unless @task_desk
+      args = Tools.prepare_task(args)
+      return args if args.is_a?(String)
       # Per reply: since the input being answered came (a long-lived chat
       # answers many).
       if context[:session] && @db.tasks_since(context[:session], context[:input_at] || "") >= MAX_TASKS_PER_REPLY

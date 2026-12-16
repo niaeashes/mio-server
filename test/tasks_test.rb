@@ -170,6 +170,16 @@ class TasksTest < Minitest::Test
     assert_equal 1, @queued
   end
 
+  # start_task called without prepare (not through a runner) still checks
+  # and tidies what it is given.
+  def test_start_task_checks_what_skipped_prepare
+    assert_equal "Error: question is empty", tools.start_task({ "question" => " \n " }, {})
+    assert_equal "Error: question can be at most 200 characters", tools.start_task({ "question" => "x" * 201 }, {})
+    assert_empty @db.tasks
+    tools.start_task({ "question" => " Weather\n in  Tokyo " }, {})
+    assert_equal "Weather in Tokyo", Mio::Tasks.question(@db.task(1))
+  end
+
   # The result says how soon the task begins, from the workers that run
   # tasks and the tasks ahead of it, and the users are told to match.
   def test_a_task_says_how_soon_it_begins
