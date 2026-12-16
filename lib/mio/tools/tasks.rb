@@ -8,7 +8,7 @@ module Mio
     MAX_TASKS_PER_JOB = 3
     TASK_RESULT_CHARS = 3000
 
-    Tool.define "create_task", status: "Registering a task",
+    Tool.define "create_task", status: "Registering a task", ops: %i[internal_write],
       description: "Registers a task: work another Mindset carries out, such as looking something up on the Web or setting something up. " \
                    "A Mindset whose description fits it carries it out; when none does, the task fails saying Mio is not set up for it, " \
                    "and you hear so: until it finishes, whether it can be done is not known. " \
@@ -25,7 +25,7 @@ module Mio
       create_task(args, context)
     end
 
-    Tool.define "get_task", status: "Checking a task",
+    Tool.define "get_task", status: "Checking a task", ops: %i[internal_read],
       description: "Shows one task: what went outside, who asked for it and when, how it stands, the message it was asked in " \
                    "(read the conversation around it with read_messages), and, once it has finished, what came of it. " \
                    "Use it when an event says a task finished, before telling the user.",
@@ -37,7 +37,7 @@ module Mio
       get_task(args["id"])
     end
 
-    Tool.define "answer_task", status: "Giving a task its answer",
+    Tool.define "answer_task", status: "Giving a task its answer", ops: %i[internal_write],
       description: "Gives a task the users' answer to what it asked them (an event says what it asks), and it goes on from it. " \
                    "Give their answer as they said it, with nothing added. When they will not answer, or want it stopped, give cancel " \
                    "and why: the task ends there.",
@@ -53,7 +53,7 @@ module Mio
       answer_task(args, context)
     end
 
-    Tool.define "ask_user", status: "Asking the users",
+    Tool.define "ask_user", status: "Asking the users", ops: %i[internal_write internal_read],
       description: "Asks the users a question and waits for their answer: the chat puts it to them, and gives their answer back " \
                    "as this call's result. Ask everything you need at once, in words that make sense without your task: " \
                    "what you need to know, and what they need to know to answer (the options, what each costs, what you recommend).",

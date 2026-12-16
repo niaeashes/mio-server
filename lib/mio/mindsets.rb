@@ -48,12 +48,14 @@ module Mio
 
     # definitions: what the model sees of its tools, for a toolset whose
     # tools are not built in (an HTTP toolset); built-in ones are in catalog.
-    Toolset = Data.define(:name, :tools, :egress, :private_input, :untrusted_output, :effect, :credentials, :definitions) do
-      def initialize(name:, tools:, egress:, private_input:, untrusted_output:, effect:, credentials: [], definitions: [])
+    # ops: what a call of any of its tools does (Flow), for a toolset whose
+    # tools are not built in; a built-in tool says its own (Tool).
+    Toolset = Data.define(:name, :tools, :egress, :private_input, :untrusted_output, :effect, :credentials, :definitions, :ops) do
+      def initialize(name:, tools:, egress:, private_input:, untrusted_output:, effect:, credentials: [], definitions: [], ops: [])
         raise ArgumentError, "egress: #{egress}" unless EGRESS.include?(egress)
         raise ArgumentError, "effect: #{effect}" unless EFFECTS.include?(effect)
         super(name:, tools: tools.freeze, egress:, private_input:, untrusted_output:, effect:, credentials: credentials.freeze,
-              definitions: definitions.freeze)
+              definitions: definitions.freeze, ops: Flow.check!(ops).freeze)
       end
 
       # Usable after taint, in a mindset with (or without) private input.

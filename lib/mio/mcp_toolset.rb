@@ -69,7 +69,7 @@ module Mio
     def toolset
       Mindsets::Toolset.new(name: @name, tools: @tools.keys, egress: @egress.to_sym, private_input: @private_input,
                             untrusted_output: true, effect: @effect.to_sym, credentials: @slot ? [@slot.name] : [],
-                            definitions: definitions)
+                            definitions: definitions, ops: HTTPToolset.ops_of(@private_input, @effect, @egress))
     end
 
     # Talks to the server: one session (initialize, then the request) for

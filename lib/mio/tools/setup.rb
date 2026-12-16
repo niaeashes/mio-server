@@ -4,7 +4,7 @@ module Mio
     # the recipes, saving toolsets and Mindsets, and asking the user for a
     # credential.
 
-    Tool.define "request_credential", status: "Asking for a key",
+    Tool.define "request_credential", status: "Asking for a key", ops: %i[meta_write],
       description: "Asks the user for a credential (an API key or the like) that a toolset needs. The chat tells the user what it is for and " \
                    "how to get it, and the app shows a card to enter it in; the value goes from the app straight to the server, only ever " \
                    "to the place it is for, and you never see it. Use it when a toolset whose credential is not set is needed (status shows them).",
@@ -30,7 +30,7 @@ module Mio
       read_recipe(args["name"].to_s.strip)
     end
 
-    Tool.define "save_toolset", status: "Saving a toolset",
+    Tool.define "save_toolset", status: "Saving a toolset", ops: %i[meta_write],
       description: "Saves a toolset: an HTTP API described as tools, so that a Mindset can name it. " \
                    "Give the definition a recipe gives, as it is. Saving the same name again updates it.",
       parameters: {
@@ -41,7 +41,7 @@ module Mio
       save_toolset(args["definition"].to_s)
     end
 
-    Tool.define "save_mindset", status: "Saving a Mindset",
+    Tool.define "save_mindset", status: "Saving a Mindset", ops: %i[meta_write],
       description: "Saves a Mindset: what a task's job runs as (its prompt, its toolsets). A task goes to the Mindset whose description fits it. " \
                    "Saving the same name again updates it.",
       parameters: {

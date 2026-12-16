@@ -397,7 +397,10 @@ module Mio
       name = fn["name"]
       status(Tool.find(name)&.status || "Using a tool")
       tainted = tainted?(job, session)
-      result = if @web.handles?(name, @mindset)
+      denied = @mindset.allowed?(name, tainted:) ? authorize(job, name, fn["arguments"]) : nil
+      result = if denied
+                 denied
+               elsif @web.handles?(name, @mindset)
                  web_tool(job, name, fn["arguments"], tainted)
                else
                  input = latest_input(session)
@@ -412,6 +415,37 @@ module Mio
       return @logger&.info("tool #{name}: waiting for the users' answer") if result.equal?(Tools::AWAIT)
       @logger&.info("tool #{name} #{fn["arguments"].inspect} -> #{result.length} chars")
       add(job, session, role: "tool", content: result, tool_call_id: call["id"], name: name)
+    end
+
+    # A task's call runs only when Flow authorizes what it does, given what
+    # the task has done and the LLM it runs on; else why is its result.
+    # What it does is added to the task's history before it runs (what went
+    # out went out, whatever came of it). A job of no task (the chat) is not
+    # tracked yet.
+    def authorize(job, name, args)
+      task_id = DB.task_id(job["payload"]) or return nil
+      ops = ops_of(name, args) or return nil
+      history = @db.task_history(task_id)
+      why = Flow.denial(history, ops, llm: llm_kind)
+      return "Error: not authorized: #{why}." if why
+      @db.set_task_history(task_id, Flow.after(history, ops))
+      nil
+    end
+
+    # What a call does: a built-in tool's own, else its toolset's; nil
+    # for a tool the Mindset does not have (it is refused anyway).
+    def ops_of(name, args)
+      tool = Tool.find(name)
+      return tool.ops_for(args.is_a?(Hash) ? args : {}) if tool
+      @mindset.toolset(name)&.ops
+    end
+
+    # internal: the endpoint the job runs on is marked data: private in
+    # mio.yml; else (one not there too) external.
+    def llm_kind
+      @config.llm(@mindset.llm || @config.agent_llm).private? ? :internal : :external
+    rescue ArgumentError
+      :external
     end
 
     # A tool that reaches the Web; what it may open from now on is kept on

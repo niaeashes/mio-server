@@ -7,7 +7,7 @@ module Mio
     MAX_OPTIONS = 6
     OPTION_NAME = /\A[a-z0-9][a-z0-9_-]{0,39}\z/
 
-    Tool.define "reply", status: "Replying",
+    Tool.define "reply", status: "Replying", ops: %i[internal_write],
       description: "Sends a message to the users now, and your turn goes on. Use it only for a few words before something you go on to do " \
                    "in this turn (\"I'll register it now\"), then call the tool that does it. A question to them, or anything that closes " \
                    "what you have to say, goes in your answer at the end, not here. Your answer is sent too; do not repeat in it what you sent.",
@@ -19,7 +19,7 @@ module Mio
       reply(args["text"].to_s, context)
     end
 
-    Tool.define "ask_choice", status: "Asking to choose",
+    Tool.define "ask_choice", status: "Asking to choose", ops: %i[internal_write],
       description: "Asks the users to choose one of a few options, and waits for it: the app shows the question with a button for each option, " \
                    "and the option they choose is this call's result. Nothing goes on until they choose (or write a message instead). " \
                    "Put in each option what they need to know to choose (what it is, what it costs them). Do not ask the same in words too.",
