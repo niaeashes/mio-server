@@ -111,7 +111,7 @@ module Mio
         no_store(json(invite, 201))
       # The chat is the record: every user message, every answer, tool
       # call and result (Records). The app draws it: a tool call as a card
-      # (create_task: a task registered), an event (fetch_events) as what
+      # (start_task: a task started), an event (fetch_events) as what
       # happened (credential_requested: a card to enter it in, as for any
       # credential GET /api/credentials says was asked for). An answer with
       # no content (also one that chose to say nothing) is not shown; a user

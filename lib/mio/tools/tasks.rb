@@ -1,6 +1,6 @@
 module Mio
   class Tools
-    # Tasks: starting one (create_task), showing one and what came of it
+    # Tasks: starting one (start_task), showing one and what came of it
     # (get_task), and a task's question to the users and their answer
     # (ask_user, answer_task).
 
@@ -8,7 +8,7 @@ module Mio
     MAX_TASKS_PER_JOB = 3
     TASK_RESULT_CHARS = 3000
 
-    Tool.define "create_task", status: "Registering a task", ops: %i[internal_write],
+    Tool.define "start_task", status: "Registering a task", ops: %i[internal_write],
       description: "Starts a task: work another Mindset carries out as soon as it can, such as looking something up on the Web or setting something up. " \
                    "A Mindset whose description fits it carries it out; when none does, the task fails saying Mio is not set up for it, " \
                    "and you hear so: until it finishes, whether it can be done is not known. " \
@@ -22,7 +22,7 @@ module Mio
           urls: { type: "array", items: { type: "string" }, description: "URLs the user pasted in the message being answered or in the visible conversation that need reading (optional)" },
         },
       } do |args, context|
-      create_task(args, context)
+      start_task(args, context)
     end
 
     Tool.define "get_task", status: "Checking a task", ops: %i[internal_read],
@@ -65,7 +65,7 @@ module Mio
       ask_user(args, context)
     end
 
-    def create_task(args, context = {})
+    def start_task(args, context = {})
       return "Error: tasks are not available" unless @task_desk
       # Per reply: since the input being answered came (a long-lived chat
       # answers many).
@@ -161,7 +161,7 @@ module Mio
       unless call
         return "Error: task ##{id} is not waiting for an answer (get_task shows how it stands); the answer went nowhere.\n" +
                Tools.for_users("what they answered has not been passed on. If what they asked still needs doing, start it anew " \
-                               "(create_task); do not say it was passed on.")
+                               "(start_task); do not say it was passed on.")
       end
       cancel = [true, "true"].include?(args["cancel"])
       content = if cancel

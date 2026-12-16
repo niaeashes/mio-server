@@ -16,7 +16,7 @@ class MindsetsTest < Minitest::Test
   # Built in: chat (replies to the user) and the router (chooses every
   # other job's Mindset). Every other Mindset is the Store's.
   def test_the_built_in_mindsets
-    assert_equal %w[reply ask_choice create_task get_task answer_task status read_mindsets fetch_events search_history read_messages join_previous_session load_skill],
+    assert_equal %w[reply ask_choice start_task get_task answer_task status read_mindsets fetch_events search_history read_messages join_previous_session load_skill],
                  names(M::CHAT.definitions)
     assert_equal %w[read_recipe], names(M::ROUTER.definitions) # it names one, or proposes a recipe
     assert_empty M::ROUTER.may # nothing of the user's
@@ -43,7 +43,7 @@ class MindsetsTest < Minitest::Test
   # any toolsets may sit together.
   def test_what_its_calls_do
     mail = M::Toolset.new(name: "mail", tools: %w[read_mail], ops: %i[internal_read external_fetch])
-    m = M::Mindset.new(name: "m", tools: %w[status create_task], toolsets: [mail, TAVILY.toolset])
+    m = M::Mindset.new(name: "m", tools: %w[status start_task], toolsets: [mail, TAVILY.toolset])
     assert_equal %i[internal_read], m.ops_for("status")
     assert_equal %i[internal_read external_fetch], m.ops_for("read_mail", { "any" => 1 })
     assert_equal %i[external_query], m.ops_for("web_search")
@@ -56,6 +56,6 @@ class MindsetsTest < Minitest::Test
     db = Mio::DB.new(":memory:")
     tools = Mio::Tools.new(db: db)
     m = M::Mindset.new(name: "m", tools: %w[status])
-    assert_equal "Error: create_task cannot be used now", tools.call("create_task", { "question" => "x" }, { mindset: m })
+    assert_equal "Error: start_task cannot be used now", tools.call("start_task", { "question" => "x" }, { mindset: m })
   end
 end

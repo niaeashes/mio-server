@@ -51,7 +51,7 @@ module Mio
     end
   end
 
-  # Where create_task lands. Every task is internal for now: what the model
+  # Where start_task lands. Every task is internal for now: what the model
   # wrote is what the task works on, and it is queued as a job (middle
   # priority; a Worker runs it) whose input is the task. Its Mindset is
   # chosen when its job starts (Worker, Router).

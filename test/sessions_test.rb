@@ -182,13 +182,13 @@ class SessionsTest < Minitest::Test
     task_desk.define_singleton_method(:outlook) { nil }
     @tools = Mio::Tools.new(db: @db, sessions: @sessions, task_desk: task_desk)
     say(@chats, "Look up three things")
-    run_next(tool_call("status", {}), *Array.new(3) { tool_call("create_task", { "question" => "q" }) },
-             tool_call("create_task", { "question" => "q4" }), answer("Three."))
+    run_next(tool_call("status", {}), *Array.new(3) { tool_call("start_task", { "question" => "q" }) },
+             tool_call("start_task", { "question" => "q4" }), answer("Three."))
     assert_equal 3, @db.tasks.size
     assert_includes @db.records.select { _1["role"] == "tool" }.last["content"], "at most 3"
     sleep 0.002 # the next input comes later
     @chats.post_event("task_finished", { "task" => 1 })
-    run_next(tool_call("status", {}), tool_call("create_task", { "question" => "follow-up" }), answer("And one more."))
+    run_next(tool_call("status", {}), tool_call("start_task", { "question" => "follow-up" }), answer("And one more."))
     assert_equal 4, @db.tasks.size
   end
 

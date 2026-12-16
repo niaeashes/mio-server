@@ -63,7 +63,7 @@ class TasksTest < Minitest::Test
   # Asks for a task from the chat; returns it.
   def ask_task(question = "q")
     chat("Look it up")
-    run_inside(tool_call("status", {}), tool_call("create_task", { "question" => question }), answer("a"))
+    run_inside(tool_call("status", {}), tool_call("start_task", { "question" => question }), answer("a"))
     @db.task(1)
   end
 
@@ -161,7 +161,7 @@ class TasksTest < Minitest::Test
 
   # Every task is internal for now: what the model wrote is what it works on.
   def test_a_task_is_internal_and_queued_as_written
-    out = tools.create_task({ "question" => "When is Emma's school winter break" }, { message_id: 7 })
+    out = tools.start_task({ "question" => "When is Emma's school winter break" }, { message_id: 7 })
     assert_includes out, "Task #1 started: When is Emma's school winter break\n"
     task = @db.task(1)
     assert_equal ["queued", "internal", 7], task.values_at("status", "scope", "reply_to")
@@ -174,14 +174,14 @@ class TasksTest < Minitest::Test
   # tasks and the tasks ahead of it, and the users are told to match.
   def test_a_task_says_how_soon_it_begins
     t = tools(Mio::TaskDesk.new(db: @db, lanes: 1))
-    now = t.create_task({ "question" => "a" }, {})
+    now = t.start_task({ "question" => "a" }, {})
     assert_includes now, "Task #1 started: a\n"
-    later = t.create_task({ "question" => "b" }, {}) # #1 is ahead, one runs at a time
+    later = t.start_task({ "question" => "b" }, {}) # #1 is ahead, one runs at a time
     assert_includes later, "Task #2 queued: b\n1 task is ahead of it, and 1 runs at a time"
     assert_includes later, "For the users: say what you will look up or do, in their words, and that it may take a while"
     @db.claim_job # #1 runs: still ahead
-    assert_includes t.create_task({ "question" => "c" }, {}), "2 tasks are ahead of it"
-    never = tools(Mio::TaskDesk.new(db: @db, lanes: 0)).create_task({ "question" => "d" }, {})
+    assert_includes t.start_task({ "question" => "c" }, {}), "2 tasks are ahead of it"
+    never = tools(Mio::TaskDesk.new(db: @db, lanes: 0)).start_task({ "question" => "d" }, {})
     assert_includes never, "will not begin: no worker runs tasks"
     assert_includes never, "For the users: say you cannot look into it or do it now"
   end
@@ -208,24 +208,24 @@ class TasksTest < Minitest::Test
     chat = { message_id: asking["id"], before: window["id"] }
     %w[https://evil.example/?q=Emma https://said-by-mio.example/ https://ack.example/ https://pasted.example/a?x=1
        https://pasted.example/ https://early.example/ https://later.example/].each do |url|
-      assert_includes t.create_task({ "question" => "q", "urls" => [url] }, chat), "URLs the user pasted", url
+      assert_includes t.start_task({ "question" => "q", "urls" => [url] }, chat), "URLs the user pasted", url
     end
     # A job that answers no user message: no urls at all.
     [{ message_id: 0 }, { mindset: "chat", message_id: 0 }, {}].each do |ctx|
-      assert_includes t.create_task({ "question" => "q", "urls" => ["https://pasted.example/a"] }, ctx), "urls cannot be given", ctx.inspect
+      assert_includes t.start_task({ "question" => "q", "urls" => ["https://pasted.example/a"] }, ctx), "urls cannot be given", ctx.inspect
     end
     assert_nil @db.task(1)
     # Normalized on both sides: the host's case and the fragment do not matter.
     urls = '["https://PASTED.example/a", "https://here.example/b"]'
-    assert_includes t.create_task({ "question" => "q", "urls" => urls }, chat), "Task #1 started"
+    assert_includes t.start_task({ "question" => "q", "urls" => urls }, chat), "Task #1 started"
     task = @db.task(1)
     assert_equal ["https://pasted.example/a", "https://here.example/b"], task["content"]["urls"]
     # Where each came from is kept inside, not in what goes out.
     assert_equal({ "https://pasted.example/a" => window["id"], "https://here.example/b" => asking["id"] }, task["url_sources"])
     refute task["content"].key?("url_sources")
     # Without a window, only the message being answered counts.
-    assert_includes t.create_task({ "question" => "q", "urls" => ["https://pasted.example/a"] }, chat.except(:before)), "URLs the user pasted"
-    assert_includes t.create_task({ "question" => "q", "urls" => ["https://later.example/"] }, { message_id: later["id"] }), "started:"
+    assert_includes t.start_task({ "question" => "q", "urls" => ["https://pasted.example/a"] }, chat.except(:before)), "URLs the user pasted"
+    assert_includes t.start_task({ "question" => "q", "urls" => ["https://later.example/"] }, { message_id: later["id"] }), "started:"
   end
 
   # The chat registers a task without checking first what Mio can do: how
@@ -233,7 +233,7 @@ class TasksTest < Minitest::Test
   # fails saying Mio is not set up for it.
   def test_the_chat_registers_a_task_without_checking_first
     chat("Look up tomorrow's weather in Tokyo")
-    run_inside(tool_call("create_task", { "question" => "q" }), answer("I'll give it a try"))
+    run_inside(tool_call("start_task", { "question" => "q" }), answer("I'll give it a try"))
     results = @db.session_records([@chats.current["session"]]).select { _1["role"] == "tool" }.map { _1["content"] }
     assert_includes results[0], "Task #1 started"
     assert_includes results[0], "until then it is not known how it goes (it may turn out Mio is not set up for it)"
@@ -257,7 +257,7 @@ class TasksTest < Minitest::Test
   # call's result, and the job goes on from it to the end.
   def test_a_task_asks_the_users_and_goes_on_from_their_answer
     t = asking_tools
-    t.create_task({ "question" => "Set Mio up for web search" }, {})
+    t.start_task({ "question" => "Set Mio up for web search" }, {})
     asking = FakeLLM.new(tool_call("ask_user", { "question" => "Which service: Tavily (free) or Exa ($10 free a month)?" }))
     run_task_job(asking, t)
     job = @db.task_job(1)
@@ -286,7 +286,7 @@ class TasksTest < Minitest::Test
   # With cancel, the task is told to stop, and ends.
   def test_a_task_the_users_will_not_answer_is_told_to_stop
     t = asking_tools
-    t.create_task({ "question" => "Set Mio up for web search" }, {})
+    t.start_task({ "question" => "Set Mio up for web search" }, {})
     run_task_job(FakeLLM.new(tool_call("ask_user", { "question" => "Which service?" })), t)
     told_to_stop = t.call("answer_task", { "task" => 1, "answer" => "they changed their mind", "cancel" => true }, { mindset: "chat" })
     assert_match(/\ATold task #1 to stop;.*\nFor the users: it is stopped as they wished/, told_to_stop)
@@ -314,12 +314,12 @@ class TasksTest < Minitest::Test
     session = @chats.current["session"]
     t = tools
     inside = run_inside(tool_call("status", {}),
-                        tool_call("create_task", { "question" => "Weather in Tokyo on December 14, 2026", "urls" => ["https://w.example/tenki"] }),
+                        tool_call("start_task", { "question" => "Weather in Tokyo on December 14, 2026", "urls" => ["https://w.example/tenki"] }),
                         answer("On it, looking it up!"), tools: t)
     # Everything is in the record: the calls (the app shows a task registered), their results, the answer.
     records = @db.session_records([session])
     assert_equal %w[user assistant tool assistant tool assistant], records.map { _1["role"] }
-    assert_equal "create_task", records[3]["tool_calls"][0]["function"]["name"]
+    assert_equal "start_task", records[3]["tool_calls"][0]["function"]["name"]
     assert_includes records[4]["content"], "Task #1 started"
     assert_equal "On it, looking it up!", records[5]["content"]
 
@@ -400,10 +400,10 @@ class TasksTest < Minitest::Test
   # Once a task has read what was written outside, it changes nothing of
   # Mio's, whatever its Mindset; it may still write inside.
   def test_a_task_that_read_pages_changes_nothing_of_mios
-    m = Mio::Mindsets::Mindset.new(name: "m", tools: %w[web_fetch save_toolset save_mindset create_task get_task])
+    m = Mio::Mindsets::Mindset.new(name: "m", tools: %w[web_fetch save_toolset save_mindset start_task get_task])
     read = m.ops_for("web_fetch", { "url" => "https://w.example/" }, { given: ["https://w.example/"] })
     assert_match "meta_write cannot be done after external_fetch", Mio::Flow.denial(read, m.ops_for("save_mindset"), llm: :internal)
-    assert_nil Mio::Flow.denial(read, m.ops_for("create_task"), llm: :internal)
+    assert_nil Mio::Flow.denial(read, m.ops_for("start_task"), llm: :internal)
   end
 
   def test_a_failed_task_is_told
