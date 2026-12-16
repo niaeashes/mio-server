@@ -54,9 +54,10 @@ module Mio
 
     def since = (@clock.call - ENDED_SECONDS).iso8601(3)
 
+    # What runs now (Jobs), and the tasks that failed lately.
     def jobs
-      c = @db.job_counts(since: since)
-      "# Jobs\n#{c["running"]} running, #{c["queued"]} queued, #{c["failed"]} failed in the last 24 hours"
+      c = @db.jobs.counts
+      "# Jobs\n#{c["running"]} running, #{c["queued"]} queued, #{@db.failed_tasks_count(since: since)} failed in the last 24 hours"
     end
 
     def tasks

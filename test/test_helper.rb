@@ -88,8 +88,7 @@ module TestHelpers
                          logger: logger, web: web, on_status: on_status, on_record: on_record, sessions: sessions, clock: clock)
         end
       end
-    Mio::Worker.new(db: db, agent_factory: agent_factory, hub: Mio::Hub.new, logger: logger, mindsets: mindsets,
-                    sessions: sessions, **kw)
+    Mio::Worker.new(db: db, agent_factory: agent_factory, hub: Mio::Hub.new, logger: logger, mindsets: mindsets, **kw)
   end
 
   # Stands in for the tavily toolset's client (HTTPToolset::Client).

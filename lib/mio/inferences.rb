@@ -9,10 +9,11 @@ module Mio
   #
   # The inference clients return each call's numbers in the response as
   # "stats" (see .stats). Meter wraps a client and writes them down, with
-  # the job and the stage that the code around the call set with
-  # Inferences.with (per thread: each worker has its own).
-  # The workers also put the job's session there, for the log (Logs), and
-  # its task; Agent the tool call being run (both for the audit, Audit).
+  # the session and the stage that the code around the call set with
+  # Inferences.with (per thread: each worker has its own). The session is
+  # what the call is for (a task's, or the chat's); the log takes it too
+  # (Logs). The workers also put the job's task there; Agent the tool call
+  # being run (both for the audit, Audit).
   #
   # Every call to a model is made as a Mindset (Mindsets): a job's, or a
   # built-in one (chat, router). There is no other way to call a model:
@@ -23,7 +24,7 @@ module Mio
 
     def self.context = Thread.current[:mio_inference] || {}
 
-    # Runs the block with job_id / stage set (merged into the current ones).
+    # Runs the block with session / stage set (merged into the current ones).
     def self.with(**values)
       before = Thread.current[:mio_inference]
       Thread.current[:mio_inference] = context.merge(values)
@@ -77,7 +78,7 @@ module Mio
       def record(res, started, elapsed)
         s = res.is_a?(Hash) && res["stats"].is_a?(Hash) ? res["stats"] : {}
         ctx = Inferences.context
-        @db.add_inference(job_id: ctx[:job_id], stage: ctx[:stage], llm: @name, started_at: started.iso8601(3),
+        @db.add_inference(session: ctx[:session], stage: ctx[:stage], llm: @name, started_at: started.iso8601(3),
                           duration_ms: s["duration_ms"] || elapsed, input_tokens: s["input_tokens"],
                           output_tokens: s["output_tokens"], generation_ms: s["generation_ms"],
                           tokens_per_second: s["tokens_per_second"], model: s["model"],

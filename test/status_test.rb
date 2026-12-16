@@ -15,16 +15,7 @@ class StatusTest < Minitest::Test
 
   def raw = @db.instance_variable_get(:@db)
 
-  # A job ended `ago` seconds ago.
-  def job(status: "done", ago: 600, error: nil)
-    id = @db.enqueue(mindset: "web-search", input: "a task")
-    finished = Time.now - ago
-    raw.execute("UPDATE jobs SET status = ?, error = ?, started_at = ?, finished_at = ? WHERE id = ?",
-                [status, error, (finished - 52).iso8601(3), status == "running" ? nil : finished.iso8601(3), id])
-    id
-  end
-
-  # A task as it stands, without a job (the jobs above are counted apart).
+  # A task as it stands, without a job (the jobs are counted apart).
   def task(question, status:, **values)
     raw.execute("INSERT INTO tasks (content, status, document, error, finished_at, created_at) VALUES (?, ?, ?, ?, ?, ?)",
                 [JSON.generate({ "question" => question, "urls" => [] }), status, values[:document], values[:error], values[:finished_at],
@@ -33,16 +24,15 @@ class StatusTest < Minitest::Test
   end
 
   def test_everything_in_one_call
-    job(status: "done")
-    job(status: "failed", error: "RuntimeError: secret detail")
-    job(status: "failed", ago: 2 * 86_400) # more than 24 hours ago
-    job(status: "running")
-    job(status: "waiting") # a chat waiting for input: none of them
-    @db.enqueue(mindset: "check", input: "x") # still queued
+    # What runs now: one running, one queued (a chat waiting for input has no job).
+    @db.jobs.wake(100)
+    @db.jobs.claim
+    @db.jobs.wake(101)
     task("Tomorrow's weather in Tokyo", status: "queued")
     task("Elementary school winter break", status: "done", document: "2026-12-13-0002.md", finished_at: (@now - 3600).iso8601(3))
     task("Sakura Elementary School event", status: "failed", error: "no Mindset can do it", finished_at: (@now - 60).iso8601(3))
     task("Last year's thing", status: "done", finished_at: (@now - 2 * 86_400).iso8601(3)) # more than 24 hours ago
+    task("Failed long ago", status: "failed", error: "RuntimeError: secret detail", finished_at: (@now - 2 * 86_400).iso8601(3))
     name = @documents.write(task_id: 2, question: "Elementary school winter break", markdown: "# Length of winter break\n## Conclusion\nThe body text", sources: [])
 
     out = @tools.call("status", {})

@@ -3,14 +3,17 @@ require "json"
 require "fileutils"
 require "time"
 require_relative "urls"
+require_relative "jobs"
 
 module Mio
   # SQLite store for everything the server keeps (see SCHEMA).
   # One connection shared behind a mutex: traffic is tiny, correctness matters more.
+  #
+  # What runs now is not kept here: the jobs are in memory (Jobs, the
+  # one of this DB: jobs), made from the tasks and the records.
   class DB
     # A job's priority, the highest first (see Worker).
-    PRIORITIES = %w[high middle low].freeze
-    PRIORITY_RANK = "CASE priority #{PRIORITIES.each_with_index.map { "WHEN '#{_1}' THEN #{_2}" }.join(" ")} ELSE #{PRIORITIES.size} END"
+    PRIORITIES = Jobs::PRIORITIES
 
     SCHEMA = <<~SQL
       -- The record: what each LLM session is made of, one entry at a time, as
@@ -29,7 +32,6 @@ module Mio
         speaker      TEXT,                      -- a user message: "user:<id>"
         speaker_name TEXT,
         user_id      INTEGER,
-        job_id       INTEGER,                   -- the job that wrote it (NULL: a user message)
         created_at   TEXT NOT NULL,
         UNIQUE (session_id, seq)
       );
@@ -56,32 +58,11 @@ module Mio
         delivered_at TEXT
       );
       CREATE INDEX IF NOT EXISTS events_pending ON events(session_id, id);
-      -- One run of one Mindset: an input (what it is to do) and the Mindset
-      -- it runs with, decided when it is made (a task's Mindset when it starts).
-      CREATE TABLE IF NOT EXISTS jobs (
-        id          INTEGER PRIMARY KEY AUTOINCREMENT,
-        message_id  INTEGER NOT NULL,         -- no longer used (0); kept for older DBs
-        mindset     TEXT NOT NULL,            -- the Mindset it runs with (Mindsets), decided by whoever made it; '' for a task's job until it starts (the Router chooses then)
-        input       TEXT,                     -- what it takes in and is to do, when it is not a chat (Prompts); its session's first record
-        priority    TEXT NOT NULL DEFAULT 'middle', -- high (the user's chat) / middle (tasks) / low (reserved: scheduled work); see Worker
-        tell        TEXT NOT NULL DEFAULT 'tell', -- no longer used
-        reply_to    INTEGER,                  -- no longer used
-        status      TEXT NOT NULL,            -- queued / running / done / failed; a chat also waiting (for its next input), and failed is not its end (Chats)
-        state       TEXT,                     -- JSON: what the job may open on the Web (WebTools); cleared when the job ends
-        payload     TEXT,                     -- JSON {task_id} of the task it is for
-        session     INTEGER,                  -- the session it runs in (a number; see Sessions); a chat's is set when it is made
-        continues   INTEGER,                  -- the chat: the session before, joined with join_previous_session; the model sees that one first
-        window_start INTEGER,                 -- the chat: the first record sent to the model (Agent#window)
-        error       TEXT,
-        created_at  TEXT NOT NULL,
-        started_at  TEXT,
-        finished_at TEXT
-      );
-      CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status, id);
-      -- One call to a model (see Inferences).
+      -- One call to a model (see Inferences), with the session it was made
+      -- for (a task's, the Router's choice for it included; NULL: none).
       CREATE TABLE IF NOT EXISTS inferences (
         id                INTEGER PRIMARY KEY AUTOINCREMENT,
-        job_id            INTEGER,
+        session           INTEGER,
         stage             TEXT,
         llm               TEXT NOT NULL,      -- the endpoint's name in llms
         started_at        TEXT NOT NULL,
@@ -94,34 +75,36 @@ module Mio
         cached_tokens     INTEGER,            -- input tokens read from the provider's cache
         cost_usd          REAL                -- what the call cost; NULL: not known (no prices)
       );
-      CREATE INDEX IF NOT EXISTS inferences_job ON inferences(job_id);
       CREATE INDEX IF NOT EXISTS inferences_started ON inferences(started_at);
-      -- What the server logged (Logs::Recorder), with the job and session
-      -- it was logged in (NULL: outside any job). Deleted after logs.keep_days.
+      -- What the server logged (Logs::Recorder), with the session it was
+      -- logged in (NULL: outside any). Deleted after logs.keep_days.
       CREATE TABLE IF NOT EXISTS logs (
         id      INTEGER PRIMARY KEY AUTOINCREMENT,
         at      TEXT NOT NULL,
         level   TEXT NOT NULL,                -- debug / info / warn / error / fatal
-        job_id  INTEGER,
         session INTEGER,
         text    TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS logs_session ON logs(session, id);
       CREATE INDEX IF NOT EXISTS logs_at ON logs(at);
       -- Work the user asked for (see Tasks). content is what the task
-      -- works on.
+      -- works on. A session that is no task's is the chat's (CHAT_SESSIONS).
       CREATE TABLE IF NOT EXISTS tasks (
         id             INTEGER PRIMARY KEY AUTOINCREMENT,
         content        TEXT NOT NULL,         -- JSON {question, urls}
-        origin_job_id  INTEGER,               -- the chat job it was asked in
+        session        INTEGER,               -- the session it runs in, given when it is made (see Sessions)
+        origin_session INTEGER,               -- the session it was asked in (the chat's)
+        origin_call    TEXT,                  -- the tool call (start_task) that asked for it
         reply_to       INTEGER,               -- the user message (records.id) it was asked after
         url_sources    TEXT,                  -- JSON {url => records.id of the user message it was pasted in}; stays inside
         status         TEXT NOT NULL,         -- queued / running / done / failed
         document       TEXT,                  -- the result's file name (see Documents)
-        mindset        TEXT,                  -- the Mindset it ran with, chosen when it starts (Router)
+        mindset        TEXT,                  -- the Mindset it runs with, chosen when it starts (Router)
         history        TEXT,                  -- JSON: the operations it has done, each once (Flow)
+        state          TEXT,                  -- JSON: what it may open on the Web (WebTools); cleared when it ends
         error          TEXT,
         created_at     TEXT NOT NULL,
+        started_at     TEXT,                  -- when it first started (a Mindset's timeout_seconds counts from it)
         finished_at    TEXT
       );
       -- The users who sign in with passkeys (see Auth). name is
@@ -200,10 +183,11 @@ module Mio
       CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit BEGIN
         SELECT RAISE(ABORT, 'audit is append-only');
       END;
-      CREATE TABLE IF NOT EXISTS meta (
-        key   TEXT PRIMARY KEY,
-        value TEXT
-      );
+    SQL
+    # Indexes on columns an older DB gets in migrate, so made after it.
+    INDEXES = <<~SQL
+      CREATE INDEX IF NOT EXISTS inferences_session ON inferences(session);
+      CREATE INDEX IF NOT EXISTS tasks_session ON tasks(session);
     SQL
 
     def initialize(path)
@@ -212,9 +196,10 @@ module Mio
       @db.results_as_hash = true
       @db.busy_timeout = 5000
       @db.execute("PRAGMA journal_mode=WAL") unless path == ":memory:"
-      # A DB made by an older schema is not carried over: start a new one.
       @db.execute_batch(SCHEMA)
       @mutex = Mutex.new
+      migrate
+      @db.execute_batch(INDEXES)
     end
 
     def now = Time.now.iso8601(3)
@@ -224,22 +209,46 @@ module Mio
 
     # Runs the block, calls of this DB in it included, as one transaction:
     # all of it is written, or none (a change and its audit row, Audit).
-    def atomically(&) = sync { tx(&) }
+    def atomically(&)
+      later = []
+      result = sync do
+        outer = @after_commit.nil?
+        @after_commit ||= later
+        begin
+          tx(&)
+        ensure
+          @after_commit = nil if outer
+        end
+      end
+      later.each(&:call)
+      result
+    end
+
+    # Runs the block once what is being written is committed, outside the
+    # lock (it may take others: Jobs): at once, or within atomically after
+    # it ends, and not at all when it fails.
+    def after_commit(&block)
+      list = @mutex.owned? && @after_commit
+      list ? list << block : block.call
+    end
+
+    # What runs now (Jobs): in memory, one per DB.
+    def jobs = @jobs ||= Jobs.new(self)
 
     # --- records (see Records) ----------------------------------------------
 
     # Appends one record at the end of its session. tool_calls: [{id,
     # function: {name, arguments}}].
     def add_record(session_id:, role:, content: nil, tool_calls: nil, tool_call_id: nil, name: nil, speaker: nil,
-                   speaker_name: nil, user_id: nil, job_id: nil)
+                   speaker_name: nil, user_id: nil)
       calls = tool_calls && !tool_calls.empty? ? JSON.generate(tool_calls) : nil
       sync do
         tx do
           seq = @db.get_first_value("SELECT COALESCE(MAX(seq), 0) + 1 FROM records WHERE session_id = ?", [session_id])
-          @db.execute(<<~SQL, [session_id, seq, role, content, calls, tool_call_id, name, speaker, speaker_name, user_id, job_id, now])
+          @db.execute(<<~SQL, [session_id, seq, role, content, calls, tool_call_id, name, speaker, speaker_name, user_id, now])
             INSERT INTO records (session_id, seq, role, content, tool_calls, tool_call_id, name, speaker, speaker_name, user_id,
-                                 job_id, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                 created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           SQL
         end
         record_row(@db.execute("SELECT * FROM records WHERE id = ?", [@db.last_insert_row_id]).first)
@@ -257,7 +266,7 @@ module Mio
         conds << "session_id = ?"
         params << session
       end
-      conds << "session_id IN (#{CHAT_SESSIONS})" if chat_only
+      conds << CHAT if chat_only
       if after
         conds << "id > ?"
         params << after
@@ -387,171 +396,15 @@ module Mio
 
     def events = sync { @db.execute("SELECT * FROM events ORDER BY id").map { event_row(_1) } }
 
-    # --- meta ---------------------------------------------------------------
-
-    def meta(key) = sync { @db.get_first_value("SELECT value FROM meta WHERE key = ?", [key]) }
-
-    def set_meta(key, value)
-      sync { @db.execute("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [key, value.to_s]) }
-    end
-
-    # --- jobs ---------------------------------------------------------------
-
-    # mindset: the name of the Mindset it goes to, decided by whoever makes
-    # the job; never guessed here. spec: its input and the rest (insert_job).
-    # Returns the job's id.
-    def enqueue(mindset:, payload: nil, **spec)
-      sync { insert_job(mindset, payload, spec) }
-    end
-
-    # A queued job, marked running atomically. priorities: only jobs of
-    # these, the highest first (Worker); nil: any. Oldest first within one
-    # priority.
-    def claim_job(priorities: nil)
-      by = priorities ? "AND priority IN (#{quoted(PRIORITIES & priorities)}) ORDER BY #{PRIORITY_RANK}, id" : "ORDER BY id"
-      sync do
-        job = @db.execute("SELECT * FROM jobs WHERE status = 'queued' #{by} LIMIT 1").first
-        next nil unless job
-        @db.execute("UPDATE jobs SET status = 'running', started_at = COALESCE(started_at, ?), error = NULL WHERE id = ?",
-                    [now, job["id"]])
-        job_row(@db.execute("SELECT * FROM jobs WHERE id = ?", [job["id"]]).first)
-      end
-    end
-
-    # A task's job's Mindset, once the Router has chosen it.
-    def set_job_mindset(id, name) = sync { @db.execute("UPDATE jobs SET mindset = ? WHERE id = ?", [name, id]) }
-
-    def save_job_state(id, state)
-      sync { @db.execute("UPDATE jobs SET state = ? WHERE id = ?", [JSON.generate(state), id]) }
-    end
-
-    # The checkpoint is only for resuming: an ended job does not keep it.
-    def finish_job(id, status:, error: nil)
-      sync { @db.execute("UPDATE jobs SET status = ?, error = ?, finished_at = ?, state = NULL WHERE id = ?", [status, error, now, id]) }
-    end
-
-    # A chat that has answered everything waits for its next input
-    # (running -> waiting); false when it was not running.
-    def rest_job(id)
-      sync do
-        @db.execute("UPDATE jobs SET status = 'waiting', finished_at = ? WHERE id = ? AND status = 'running'", [now, id])
-        @db.changes == 1
-      end
-    end
-
-    # A chat done with its run: queued again when there is input it has not
-    # answered (its session ends with a user message or a tool result, or
-    # an event waits), else waiting; decided and set in one statement, so
-    # nobody sees it waiting with input left. awaiting: the call it waits
-    # on for the users' answer (Records.awaited_call): see rest_awaiting.
-    # Returns the new status, or nil when it was not running.
-    def rest_chat(id, session_id, awaiting: nil)
-      return rest_awaiting(id, session_id, awaiting) if awaiting
-      sync do
-        @db.execute(<<~SQL, [session_id, session_id, now, id])
-          UPDATE jobs SET finished_at = ?3, status = CASE
-            WHEN (SELECT role FROM records WHERE session_id = ?1 ORDER BY id DESC LIMIT 1) IN ('user', 'tool')
-              OR EXISTS (SELECT 1 FROM events WHERE session_id IS NULL) THEN 'queued'
-            ELSE 'waiting' END
-          WHERE id = ?4 AND status = 'running'
-        SQL
-        @db.changes == 1 ? @db.get_first_value("SELECT status FROM jobs WHERE id = ?", [id]) : nil
-      end
-    end
-
-    # A job (the chat, or a task's) that waits for the users' answer to
-    # `call` (Records.awaited_call): only that answer is input to it (the
-    # call's result, or a user message after it), whatever else waits.
-    # Waiting until it comes; queued when it came while the job ran.
-    # Decided and set in one statement, as rest_chat. Returns the new
-    # status, or nil when it was not running.
-    def rest_awaiting(id, session_id, call)
-      sync do
-        @db.execute(<<~SQL, [session_id, call["record_id"], call["id"], now, id])
-          UPDATE jobs SET finished_at = ?4, status = CASE
-            WHEN EXISTS (SELECT 1 FROM records WHERE session_id = ?1 AND id > ?2 AND role = 'user')
-              OR EXISTS (SELECT 1 FROM records WHERE session_id = ?1 AND role = 'tool' AND tool_call_id = ?3) THEN 'queued'
-            ELSE 'waiting' END
-          WHERE id = ?5 AND status = 'running'
-        SQL
-        @db.changes == 1 ? @db.get_first_value("SELECT status FROM jobs WHERE id = ?", [id]) : nil
-      end
-    end
-
-    # A chat with new input goes back to the queue (waiting / failed ->
-    # queued); false when it was not waiting for it (running or ended).
-    def wake_job(id)
-      sync do
-        @db.execute("UPDATE jobs SET status = 'queued' WHERE id = ? AND status IN ('waiting', 'failed')", [id])
-        @db.changes == 1
-      end
-    end
-
-    # The newest chat job that has not ended (queued / running / waiting /
-    # failed), or nil.
-    def latest_chat_job
-      sync do
-        r = @db.execute("SELECT * FROM jobs WHERE #{CHAT_JOB} AND status != 'done' ORDER BY id DESC LIMIT 1").first
-        r && job_row(r)
-      end
-    end
-
-    # Ends the chat jobs that have not ended, but `except` (a new chat
-    # took over; a running one ends when it next rests).
-    def end_chat_jobs(except:)
-      sync do
-        @db.execute("UPDATE jobs SET status = 'done', finished_at = ? WHERE #{CHAT_JOB} AND status IN ('queued', 'waiting', 'failed') AND id != ?",
-                    [now, except])
-      end
-    end
-
-    def job(id) = sync { (r = @db.execute("SELECT * FROM jobs WHERE id = ?", [id]).first) && job_row(r) }
-
-    # Tasks' jobs that have not ended (queued / running / waiting), oldest first.
-    def open_task_jobs
-      sync do
-        @db.execute("SELECT * FROM jobs WHERE json_extract(payload, '$.task_id') IS NOT NULL " \
-                    "AND status IN ('queued', 'running', 'waiting') ORDER BY id").map { job_row(_1) }
-      end
-    end
-
-    # The latest jobs, newest first, each with what its inferences add up to.
-    def recent_jobs(limit: 10)
-      sync do
-        @db.execute(<<~SQL, [limit]).map { row(_1).except("state") }
-          SELECT j.*, COALESCE(x.n, 0) AS inferences, x.input_tokens, x.output_tokens, x.generation_ms
-          FROM jobs j LEFT JOIN (
-            SELECT job_id, COUNT(*) AS n, SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens,
-                   SUM(generation_ms) AS generation_ms
-            FROM inferences GROUP BY job_id
-          ) x ON x.job_id = j.id
-          ORDER BY j.id DESC LIMIT ?
-        SQL
-      end
-    end
-
-    # How many jobs are running, queued, and failed since `since` (an
-    # ISO8601 time); counts only. A chat waiting for input is none of them.
-    def job_counts(since:)
-      sync do
-        r = @db.execute(<<~SQL, [since]).first
-          SELECT SUM(status = 'running') AS running, SUM(status = 'queued') AS queued,
-                 SUM(status = 'failed' AND COALESCE(finished_at, created_at) >= ?) AS failed
-          FROM jobs
-        SQL
-        %w[running queued failed].to_h { [_1, r[_1].to_i] }
-      end
-    end
-
     # --- inferences ---------------------------------------------------------
 
-    def add_inference(llm:, started_at:, job_id: nil, stage: nil, duration_ms: nil, input_tokens: nil, output_tokens: nil,
+    def add_inference(llm:, started_at:, session: nil, stage: nil, duration_ms: nil, input_tokens: nil, output_tokens: nil,
                       generation_ms: nil, tokens_per_second: nil, model: nil, cached_tokens: nil, cost_usd: nil)
-      values = [job_id, stage, llm, started_at, duration_ms, input_tokens, output_tokens, generation_ms, tokens_per_second,
+      values = [session, stage, llm, started_at, duration_ms, input_tokens, output_tokens, generation_ms, tokens_per_second,
                 model, cached_tokens, cost_usd]
       sync do
         @db.execute(<<~SQL, values)
-          INSERT INTO inferences (job_id, stage, llm, started_at, duration_ms, input_tokens, output_tokens, generation_ms,
+          INSERT INTO inferences (session, stage, llm, started_at, duration_ms, input_tokens, output_tokens, generation_ms,
                                   tokens_per_second, model, cached_tokens, cost_usd)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         SQL
@@ -575,41 +428,19 @@ module Mio
       end
     end
 
-    def inferences(job_id: nil)
+    # Every inference, or a session's, in id order.
+    def inferences(session: nil)
       sync do
-        rows = job_id ? @db.execute("SELECT * FROM inferences WHERE job_id = ? ORDER BY id", [job_id]) : @db.execute("SELECT * FROM inferences ORDER BY id")
+        rows = session ? @db.execute("SELECT * FROM inferences WHERE session = ? ORDER BY id", [session]) : @db.execute("SELECT * FROM inferences ORDER BY id")
         rows.map { row(_1) }
       end
     end
 
-    # Jobs interrupted by a crash go back to the queue, keeping their checkpoint.
-    def requeue_running
-      sync { @db.execute("UPDATE jobs SET status = 'queued' WHERE status = 'running'") }
-    end
-
-    # A job given up for a more urgent one goes back to the queue, keeping
-    # its checkpoint; false when it was not running any more (it ended).
-    def requeue_job(id)
-      sync do
-        @db.execute("UPDATE jobs SET status = 'queued' WHERE id = ? AND status = 'running'", [id])
-        @db.changes == 1
-      end
-    end
-
-    # Jobs waiting to run.
-    def queued_count = sync { @db.get_first_value("SELECT COUNT(*) FROM jobs WHERE status = 'queued'") }
-
-    # Tasks' jobs waiting or running.
-    def task_job_count
-      sync { @db.get_first_value("SELECT COUNT(*) FROM jobs WHERE status IN ('queued', 'running') AND payload IS NOT NULL") }
-    end
-
     # --- logs ---------------------------------------------------------------
 
-    def add_log(level:, text:, job_id: nil, session: nil)
+    def add_log(level:, text:, session: nil)
       sync do
-        @db.execute("INSERT INTO logs (at, level, job_id, session, text) VALUES (?, ?, ?, ?, ?)",
-                    [now, level, job_id, session, text])
+        @db.execute("INSERT INTO logs (at, level, session, text) VALUES (?, ?, ?, ?)", [now, level, session, text])
         row(@db.execute("SELECT * FROM logs WHERE id = ?", [@db.last_insert_row_id]).first)
       end
     end
@@ -639,108 +470,108 @@ module Mio
     def prune_logs(before:) = sync { @db.execute("DELETE FROM logs WHERE at < ?", [before]) }
 
     # --- sessions (see Sessions) ------------------------------------------
-    # A session is only a number: records, log lines and jobs carry it.
-    # What there is to know of one is its jobs'.
+    # A session is only a number that records, log lines and inferences
+    # carry. A task's is the task's (tasks.session); any other is the
+    # chat's. What there is to know of one is in its records.
 
-    # A new session's number.
-    def new_session
-      sync do
-        @db.execute("INSERT INTO meta (key, value) VALUES ('last_session', '1') ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1")
-        @db.get_first_value("SELECT value FROM meta WHERE key = 'last_session'").to_i
-      end
+    # A new session's number: past every one used anywhere (and every one
+    # given out before, even if nothing was written in it yet).
+    def new_session = sync { next_session }
+
+    # The newest chat session that has records, or nil.
+    def latest_chat_session
+      sync { @db.get_first_value("SELECT MAX(session_id) FROM records WHERE session_id NOT IN (#{TASK_SESSIONS})") }
     end
 
-    def set_job_session(job_id, session_id)
-      sync { @db.execute("UPDATE jobs SET session = ? WHERE id = ?", [session_id, job_id]) }
+    # Whether the session is the chat's (no task's), and has records.
+    def chat_session?(id)
+      sync { !@db.execute("SELECT 1 FROM records WHERE session_id = ? AND session_id NOT IN (#{TASK_SESSIONS}) LIMIT 1", [id]).empty? }
     end
 
-    # When the session started: when its first job was made.
-    def session_started_at(id) = sync { @db.get_first_value("SELECT MIN(created_at) FROM jobs WHERE session = ?", [id]) }
+    # When the session started: its first record (nil: none yet).
+    def session_started_at(id) = sync { started_at(id) }
 
     # The chat session just before this one: {id, started_at}, or nil.
-    def previous_chat_session(id)
+    def previous_chat_session(id) = sync { previous_chat(id) }
+
+    # The chat session this one continues, or nil: the one before it, once
+    # it was joined to it (join_previous_session): a result of that call
+    # saying so is in its records (Sessions::JOINED).
+    def session_continues(id)
+      sync { joined?(id) ? previous_chat(id)&.fetch("id") : nil }
+    end
+
+    # Whether a chat session continues this one: the chat session after it
+    # was joined to it.
+    def continued?(id)
       sync do
-        prev = @db.get_first_value("SELECT MAX(session) FROM jobs WHERE #{CHAT_JOB} AND session < ?", [id])
-        prev && { "id" => prev, "started_at" => @db.get_first_value("SELECT MIN(created_at) FROM jobs WHERE session = ?", [prev]) }
+        nxt = @db.get_first_value("SELECT MIN(session_id) FROM records WHERE session_id > ? AND session_id NOT IN (#{TASK_SESSIONS})", [id])
+        nxt ? joined?(nxt) : false
       end
     end
 
-    # Whether the chat runs in this session (a job with the chat Mindset).
-    def chat_session?(id)
-      sync { !@db.execute("SELECT 1 FROM jobs WHERE session = ? AND #{CHAT_JOB} LIMIT 1", [id]).empty? }
-    end
-
-    # The chat session this one continues (join_previous_session), or nil.
-    def session_continues(id) = sync { @db.get_first_value("SELECT MAX(continues) FROM jobs WHERE session = ? AND #{CHAT_JOB}", [id]) }
-
-    # Whether a chat session continues this one.
-    def continued?(id) = sync { !@db.execute("SELECT 1 FROM jobs WHERE continues = ? LIMIT 1", [id]).empty? }
-
-    # The chat in session `id` continues `prev` from now on (join_previous_session).
-    def continue_session(id, prev)
-      sync { @db.execute("UPDATE jobs SET continues = ?, window_start = NULL WHERE session = ? AND #{CHAT_JOB}", [prev, id]) }
-    end
-
-    # The first record the chat in this session sends to the model (Agent#window), or nil.
-    def window_start(id) = sync { @db.get_first_value("SELECT MAX(window_start) FROM jobs WHERE session = ? AND #{CHAT_JOB}", [id]) }
-
-    def set_window_start(id, record_id)
-      sync { @db.execute("UPDATE jobs SET window_start = ? WHERE session = ? AND #{CHAT_JOB}", [record_id, id]) }
-    end
-
-    # Each session that has jobs, newest first: its first job (first_job:
-    # the job row), when it started and when its last job ended.
-    def sessions_with_jobs(ids)
+    # Each session among `ids` that is a task's or has records, newest
+    # first: when it started and last changed (its records; a task's also
+    # when it was made and ended), and its task (nil: the chat's).
+    def session_summaries(ids)
       ids = ids.compact.uniq
       return [] if ids.empty?
       sync do
-        @db.execute(<<~SQL, ids).map do |r|
-          SELECT session AS id, MIN(id) AS first_job_id, MIN(created_at) AS started_at,
-                 MAX(COALESCE(finished_at, started_at, created_at)) AS ended_at
-          FROM jobs WHERE session IN (#{(["?"] * ids.size).join(",")}) GROUP BY session ORDER BY session DESC
-        SQL
-          first = @db.execute("SELECT * FROM jobs WHERE id = ?", [r["first_job_id"]]).first
-          row(r).except("first_job_id").merge("first_job" => job_row(first).except("state"))
+        ids.sort.reverse.filter_map do |id|
+          r = @db.execute("SELECT MIN(created_at) AS first, MAX(created_at) AS last FROM records WHERE session_id = ?", [id]).first
+          task = task_row(@db.execute("SELECT * FROM tasks WHERE session = ?", [id]).first)
+          next unless task || r["first"]
+          { "id" => id, "task" => task,
+            "started_at" => task ? task["created_at"] : r["first"],
+            "ended_at" => [r["last"], task&.dig("finished_at")].compact.max || task&.dig("created_at") }
         end
       end
     end
 
-    # The session of the job that created the task (nil: none).
-    def task_origin_session(task_id)
-      sync do
-        @db.get_first_value("SELECT j.session FROM tasks t JOIN jobs j ON j.id = t.origin_job_id WHERE t.id = ?", [task_id])
-      end
-    end
+    # The session the task was asked in (nil: none).
+    def task_origin_session(task_id) = sync { @db.get_first_value("SELECT origin_session FROM tasks WHERE id = ?", [task_id]) }
 
     # --- tasks --------------------------------------------------------------
     # A task moves on through Tasks; see there.
 
-    # A task, queued with its job in the same transaction: input says what
-    # it is to do; its Mindset is chosen when it starts (mindset ''). history:
-    # what it has done already (Flow). url_sources: {url => message id},
-    # where each URL of the task was pasted. Returns the task.
-    def add_task(content:, input:, history: [], mindset: "", origin_job_id: nil, reply_to: nil, url_sources: nil)
+    # A task, with its own session, queued (a job: Jobs). Its input is
+    # given when it starts (Worker); its Mindset is chosen then. history:
+    # what it has done already (Flow). origin_session / origin_call: where
+    # it was asked for. url_sources: {url => message id}, where each URL of
+    # the task was pasted. Returns the task.
+    def add_task(content:, history: [], origin_session: nil, origin_call: nil, reply_to: nil, url_sources: nil)
       sources = url_sources && !url_sources.empty? ? JSON.generate(url_sources) : nil
-      values = [JSON.generate(content), origin_job_id, reply_to, sources, JSON.generate(history.map(&:to_s)), now]
-      sync do
+      task = sync do
         id = nil
         tx do
+          values = [JSON.generate(content), next_session, origin_session, origin_call, reply_to, sources,
+                    JSON.generate(history.map(&:to_s)), now]
           @db.execute(<<~SQL, values)
-            INSERT INTO tasks (content, origin_job_id, reply_to, url_sources, history, status, created_at)
-            VALUES (?, ?, ?, ?, ?, 'queued', ?)
+            INSERT INTO tasks (content, session, origin_session, origin_call, reply_to, url_sources, history, status, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?)
           SQL
           id = @db.last_insert_row_id
-          insert_job(mindset, { "task_id" => id }, input: input)
         end
         task_row(@db.execute("SELECT * FROM tasks WHERE id = ?", [id]).first)
       end
+      after_commit { jobs.wake(task["session"]) }
+      task
     end
 
     def task(id) = sync { task_row(@db.execute("SELECT * FROM tasks WHERE id = ?", [id]).first) }
 
-    def start_task(id) = sync { @db.execute("UPDATE tasks SET status = 'running' WHERE id = ?", [id]) }
+    # The task whose session this is, or nil (the chat's).
+    def task_of_session(session) = sync { task_row(@db.execute("SELECT * FROM tasks WHERE session = ?", [session]).first) }
+
+    # Running from now on; started_at stays the first start.
+    def start_task(id)
+      sync { @db.execute("UPDATE tasks SET status = 'running', started_at = COALESCE(started_at, ?) WHERE id = ?", [now, id]) }
+    end
 
     def set_task_mindset(id, name) = sync { @db.execute("UPDATE tasks SET mindset = ? WHERE id = ?", [name, id]) }
+
+    # What the task may open on the Web from now on (WebTools).
+    def set_task_state(id, state) = sync { @db.execute("UPDATE tasks SET state = ? WHERE id = ?", [JSON.generate(state), id]) }
 
     # The operations the task has done (Flow), as symbols.
     def task_history(id)
@@ -752,24 +583,17 @@ module Mio
 
     def set_task_history(id, ops) = sync { @db.execute("UPDATE tasks SET history = ? WHERE id = ?", [JSON.generate(ops.map(&:to_s)), id]) }
 
-    # How many tasks the job created since `since` (an ISO8601 time: when
-    # the input it is answering came).
-    def tasks_since(job_id, since)
-      sync { @db.get_first_value("SELECT COUNT(*) FROM tasks WHERE origin_job_id = ? AND created_at >= ?", [job_id, since]) }
+    # How many tasks were asked for in the session since `since` (an
+    # ISO8601 time: when the input it is answering came).
+    def tasks_since(session, since)
+      sync { @db.get_first_value("SELECT COUNT(*) FROM tasks WHERE origin_session = ? AND created_at >= ?", [session, since]) }
     end
 
-    # Ends the task (done / failed); with job_id, its job too (it ends with
-    # the task).
-    def end_task(task_id, status:, error: nil, job_id: nil)
+    # Ends the task (done / failed). What it may open on the Web is only
+    # for going on: it is not kept.
+    def end_task(task_id, status:, error: nil)
       sync do
-        tx do
-          t = now
-          @db.execute("UPDATE tasks SET status = ?, error = ?, finished_at = ? WHERE id = ?", [status, error, t, task_id])
-          if job_id
-            @db.execute("UPDATE jobs SET status = ?, error = ?, finished_at = ?, state = NULL WHERE id = ?",
-                        [status == "done" ? "done" : "failed", error, t, job_id])
-          end
-        end
+        @db.execute("UPDATE tasks SET status = ?, error = ?, finished_at = ?, state = NULL WHERE id = ?", [status, error, now, task_id])
       end
     end
 
@@ -781,6 +605,9 @@ module Mio
       sync { @db.execute("SELECT * FROM tasks WHERE status IN (#{quoted(ACTIVE_TASK)}) ORDER BY id LIMIT ?", [limit]).map { task_row(_1) } }
     end
 
+    # Every task not ended yet (to queue again, or to give a result to), oldest first.
+    def open_tasks = sync { @db.execute("SELECT * FROM tasks WHERE status IN (#{quoted(ACTIVE_TASK)}) ORDER BY id").map { task_row(_1) } }
+
     # Tasks that ended since `since`, newest first.
     def ended_tasks(since:, limit: 5)
       sync do
@@ -791,19 +618,29 @@ module Mio
       end
     end
 
+    # How many tasks failed since `since`.
+    def failed_tasks_count(since:)
+      sync { @db.get_first_value("SELECT COUNT(*) FROM tasks WHERE status = 'failed' AND COALESCE(finished_at, created_at) >= ?", [since]) }
+    end
+
     # Every task, newest first (for the app's task list).
     def tasks(limit: 100)
       sync { @db.execute("SELECT * FROM tasks ORDER BY id DESC LIMIT ?", [limit]).map { task_row(_1) } }
     end
 
-    # A job's task.
-    def self.task_id(payload) = payload.is_a?(Hash) ? payload["task_id"] : nil
-
-    # The latest job of a task (the one that ran it), or nil.
-    def task_job(task_id)
+    # The latest tasks, newest first, each with what the inferences of its
+    # session add up to.
+    def recent_tasks(limit: 10)
       sync do
-        r = @db.execute("SELECT * FROM jobs WHERE json_extract(payload, '$.task_id') = ? ORDER BY id DESC LIMIT 1", [task_id]).first
-        r && job_row(r)
+        @db.execute(<<~SQL, [limit]).map { task_row(_1).except("state") }
+          SELECT t.*, COALESCE(x.n, 0) AS inferences, x.input_tokens, x.output_tokens, x.generation_ms
+          FROM tasks t LEFT JOIN (
+            SELECT session, COUNT(*) AS n, SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens,
+                   SUM(generation_ms) AS generation_ms
+            FROM inferences GROUP BY session
+          ) x ON x.session = t.session
+          ORDER BY t.id DESC LIMIT ?
+        SQL
       end
     end
 
@@ -1016,17 +853,17 @@ module Mio
 
     private
 
-    # The chat's jobs: those with the chat Mindset (Mindsets::CHAT), and the
-    # sessions they run in.
-    CHAT_JOB = "mindset = 'chat'"
-    CHAT_SESSIONS = "SELECT session FROM jobs WHERE #{CHAT_JOB} AND session IS NOT NULL"
+    # The tasks' sessions. Any other session is the chat's.
+    TASK_SESSIONS = "SELECT session FROM tasks WHERE session IS NOT NULL"
+    # A record of the chat.
+    CHAT = "session_id NOT IN (#{TASK_SESSIONS})"
     # What was said: in the chat, a user message (user) or what Mio said
     # (assistant), with content. Any other record is not part of the
-    # conversation (a tool call with nothing said, a result, another job's).
-    SAID = "(session_id IN (#{CHAT_SESSIONS}) AND role IN ('user', 'assistant') AND COALESCE(content, '') != '')"
+    # conversation (a tool call with nothing said, a result, a task's).
+    SAID = "(#{CHAT} AND role IN ('user', 'assistant') AND COALESCE(content, '') != '')"
     # User messages only: the chat's user records.
-    USER = "AND session_id IN (#{CHAT_SESSIONS}) AND role = 'user'"
-    private_constant :CHAT_JOB, :CHAT_SESSIONS, :SAID, :USER
+    USER = "AND #{CHAT} AND role = 'user'"
+    private_constant :TASK_SESSIONS, :CHAT, :SAID, :USER
 
     def quoted(list) = list.map { "'#{_1}'" }.join(", ")
 
@@ -1039,10 +876,85 @@ module Mio
       result
     end
 
+    # Call inside sync (or before the DB is shared). A session number past
+    # every one in use and every one given out.
+    def next_session
+      used = @db.get_first_value(<<~SQL).to_i
+        SELECT MAX(n) FROM (
+          SELECT MAX(session_id) AS n FROM records UNION ALL SELECT MAX(session) FROM tasks
+          UNION ALL SELECT MAX(session) FROM logs UNION ALL SELECT MAX(session) FROM inferences
+        )
+      SQL
+      @last_session = [@last_session.to_i, used].max + 1
+    end
+
+    # Call inside sync.
+    def started_at(id) = @db.get_first_value("SELECT MIN(created_at) FROM records WHERE session_id = ?", [id])
+
+    def previous_chat(id)
+      prev = @db.get_first_value("SELECT MAX(session_id) FROM records WHERE session_id < ? AND #{CHAT}", [id])
+      prev && { "id" => prev, "started_at" => started_at(prev) }
+    end
+
+    # Whether the chat session was joined to the one before (Sessions::JOINED).
+    def joined?(id)
+      !@db.execute("SELECT 1 FROM records WHERE session_id = ? AND role = 'tool' AND name = 'join_previous_session' " \
+                   "AND content LIKE ? LIMIT 1", [id, "#{Sessions::JOINED}%"]).empty?
+    end
+
+    # A DB made before: the columns it lacks are added. One that kept jobs
+    # (the jobs table) has what its tasks and inferences need carried over
+    # from them once; the jobs table is left as it was and no longer read.
+    # Its tasks that had not ended are queued again at startup
+    # (Jobs#restore), and its chat goes on from its records (Chats#nudge).
+    def migrate
+      added = add_column("tasks", "session", "INTEGER")
+      add_column("tasks", "origin_session", "INTEGER")
+      add_column("tasks", "origin_call", "TEXT")
+      add_column("tasks", "state", "TEXT")
+      add_column("tasks", "started_at", "TEXT")
+      add_column("inferences", "session", "INTEGER")
+      # Session numbers were given out from meta once.
+      @last_session = @db.get_first_value("SELECT value FROM meta WHERE key = 'last_session'").to_i if table?("meta")
+      return unless added
+      if table?("jobs")
+        of_task = "FROM jobs j WHERE json_extract(j.payload, '$.task_id') = tasks.id"
+        @db.transaction do
+          @db.execute(<<~SQL)
+            UPDATE tasks SET
+              session = (SELECT j.session #{of_task} AND j.session IS NOT NULL ORDER BY j.id DESC LIMIT 1),
+              started_at = (SELECT MIN(j.started_at) #{of_task}),
+              state = CASE WHEN status IN ('queued', 'running') THEN (SELECT j.state #{of_task} ORDER BY j.id DESC LIMIT 1) END
+          SQL
+          if column?("tasks", "origin_job_id")
+            @db.execute("UPDATE tasks SET origin_session = (SELECT j.session FROM jobs j WHERE j.id = tasks.origin_job_id)")
+          end
+          if column?("inferences", "job_id")
+            @db.execute("UPDATE inferences SET session = (SELECT j.session FROM jobs j WHERE j.id = inferences.job_id) WHERE session IS NULL")
+          end
+        end
+      end
+      # A task whose job never started had no session: it gets one now.
+      @db.execute("SELECT id FROM tasks WHERE session IS NULL ORDER BY id").each do |r|
+        @db.execute("UPDATE tasks SET session = ? WHERE id = ?", [next_session, r["id"]])
+      end
+    end
+
+    def table?(name) = !@db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", [name]).empty?
+
+    def column?(table, column) = @db.execute("PRAGMA table_info(#{table})").any? { _1["name"] == column }
+
+    # Adds the column unless the table has it; whether it was added.
+    def add_column(table, column, type)
+      return false if column?(table, column)
+      @db.execute("ALTER TABLE #{table} ADD COLUMN #{column} #{type}")
+      true
+    end
+
     def task_row(h)
       r = row(h)
       return nil unless r
-      %w[content url_sources history].each { r[_1] = r[_1] && JSON.parse(r[_1]) }
+      %w[content url_sources history state].each { r[_1] = r[_1] && JSON.parse(r[_1]) }
       r
     end
 
@@ -1058,29 +970,6 @@ module Mio
     def event_row(h)
       r = row(h)
       r && r.merge("body" => JSON.parse(r["body"]))
-    end
-
-    def job_row(h)
-      r = row(h)
-      r["state"] = r["state"] && JSON.parse(r["state"])
-      r["payload"] = r["payload"] && JSON.parse(r["payload"])
-      r
-    end
-
-    JOB_SPEC = %i[input session priority].freeze
-
-    # Call inside sync. spec: input, session, priority (default
-    # middle; see the jobs table). Returns the job's id.
-    def insert_job(mindset, payload, spec = {})
-      unknown = spec.keys - JOB_SPEC
-      raise ArgumentError, "unknown job fields: #{unknown.join(", ")}" unless unknown.empty?
-      priority = spec[:priority] || "middle"
-      raise ArgumentError, "priority: #{priority} (#{PRIORITIES.join(" / ")})" unless PRIORITIES.include?(priority)
-      @db.execute(<<~SQL, [mindset, spec[:input], priority, spec[:session], payload && JSON.generate(payload), now])
-        INSERT INTO jobs (message_id, mindset, input, priority, session, status, payload, created_at)
-        VALUES (0, ?, ?, ?, ?, 'queued', ?, ?)
-      SQL
-      @db.last_insert_row_id
     end
   end
 end

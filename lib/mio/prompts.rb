@@ -2,7 +2,7 @@ require "time"
 
 module Mio
   # What a job is given besides the user's messages: the input of a job
-  # that is not the chat (jobs.input; its session's first record), and the
+  # that is not the chat (a task's: its session's first record), and the
   # events the chat hears of (Chats#post_event).
   module Prompts
     # The chat's answer when it has nothing to tell (an event not worth

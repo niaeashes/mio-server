@@ -2,40 +2,35 @@ require "time"
 
 module Mio
   # LLM sessions: one session is one continuous history sent to a model,
-  # made of records (Records). Every job runs in one (jobs.session); what
-  # is logged during the job belongs to it (Logs).
+  # made of records (Records). What is logged and inferred for it carries
+  # its number (Logs, Inferences).
   #
-  # A session is only a number (DB#new_session) that records, log lines and
-  # jobs carry; what there is to know of one is its jobs'.
-  # - any job but the chat: one job is one session. It starts from its
-  #   input (its first record) and ends with the job. A task's job belongs
-  #   under the session the task was asked in (parent).
-  # - the chat: one chat job lives on in it (Chats), and its life is gap_minutes
-  #   from the last thing said: the user's chat is one endless
-  #   conversation with no natural breaks, so it is cut by time.
+  # A session is only a number (DB#new_session); what there is to know of
+  # one is in its records, and in its task when it is a task's.
+  # - a task's: the task is given one when it is made (tasks.session). It
+  #   starts from its input (its first record) and goes on until the task
+  #   ends. It belongs under the session the task was asked in (parent).
+  # - the chat's: every session that is no task's. The user's chat lives on
+  #   in one (Chats), and its life is gap_minutes from the last thing said:
+  #   the user's chat is one endless conversation with no natural breaks,
+  #   so it is cut by time.
   #
   # A chat session that turns out to continue the one before can be joined
-  # to it (join_previous_session): from then on its chat continues that one
-  # (jobs.continues), and the model sees that one's records first. Only the
-  # one just before, and only once; nothing is moved.
+  # to it (join_previous_session): from then on it continues that one, and
+  # the model sees that one's records first. Only the one just before, and
+  # only once; nothing is moved. That it was joined is in its records: the
+  # call's result says so (JOINED).
   class Sessions
     DEFAULT_GAP_MINUTES = 60
     TITLE_CHARS = 120
+    # How join_previous_session's result begins when it joined.
+    JOINED = "Joined the previous session"
 
     attr_reader :gap_minutes
 
     def initialize(db:, gap_minutes: DEFAULT_GAP_MINUTES)
       @db = db
       @gap_minutes = gap_minutes
-    end
-
-    # The session the job runs in: the one it has (a chat's is made with
-    # it), or a new one of its own, saved on the job.
-    def for_job(job)
-      return job["session"] if job["session"]
-      id = @db.new_session
-      @db.set_job_session(job["id"], id)
-      id
     end
 
     # The sessions whose records the model sees, oldest first: the ones this
@@ -58,40 +53,31 @@ module Mio
       @db.previous_chat_session(session_id)
     end
 
-    # Joins the session to the one before; returns that one, or nil. The
-    # model's window then starts again from the start of the chain (Agent
-    # cuts it back to the budget if it is too long).
-    def join_previous(session_id)
-      prev = joinable_previous(session_id) or return nil
-      @db.continue_session(session_id, prev["id"])
-      prev
-    end
+    # The session to join this one to, or nil. It is joined once the
+    # call's result (beginning with JOINED) is recorded. The model's window
+    # then starts again from the start of the chain (Agent cuts it back to
+    # the budget if it is too long).
+    def join_previous(session_id) = joinable_previous(session_id)
 
-    # The session a task's job belongs under: the one the task was asked in.
-    def parent(job)
-      task_id = job && DB.task_id(job["payload"])
-      task_id && @db.task_origin_session(task_id)
-    end
+    # The session a task's session belongs under: the one the task was
+    # asked in.
+    def parent(task) = task&.dig("origin_session")
 
-    # For the log: each session that has jobs, newest first, with what ran
-    # in it (kind: chat, or job), what started it (title: the chat's first
-    # user message; a task's job: what the task is about), the session it
-    # belongs under, and when it started and its last job ended.
+    # For the log: each session among `ids` that is known, newest first,
+    # with what ran in it (kind: chat, or job: a task's), what started it
+    # (title: the chat's first user message; a task's: what the task is
+    # about), the session it belongs under, and when it started and when
+    # its last record was written (a task's: or when it ended).
     def summaries(ids)
-      @db.sessions_with_jobs(ids).map do |s|
-        job = s["first_job"]
-        chat = job["mindset"] == Mindsets::CHAT.name
-        { "id" => s["id"], "kind" => chat ? "chat" : "job", "started_at" => s["started_at"], "ended_at" => s["ended_at"],
-          "parent_id" => parent(job), "title" => title(s["id"], job, chat)&.slice(0, TITLE_CHARS) }
+      @db.session_summaries(ids).map do |s|
+        task = s["task"]
+        { "id" => s["id"], "kind" => task ? "job" : "chat", "started_at" => s["started_at"], "ended_at" => s["ended_at"],
+          "parent_id" => parent(task), "title" => title(s["id"], task)&.slice(0, TITLE_CHARS) }
       end
     end
 
     private
 
-    def title(id, job, chat)
-      return @db.first_said(id, user: true)&.dig("content") if chat
-      task = (task_id = DB.task_id(job["payload"])) && @db.task(task_id)
-      task && Tasks.question(task)
-    end
+    def title(id, task) = task ? Tasks.question(task) : @db.first_said(id, user: true)&.dig("content")
   end
 end

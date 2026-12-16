@@ -59,9 +59,9 @@ class MiscTest < Minitest::Test
     refute rec.key?("origin")
     refute rec.key?("speaker")
     assert worker.woken
-    assert_equal 1, db.queued_count
+    assert_equal 1, db.jobs.counts["queued"]
     get = ->(p) { JSON.parse(app.call(Rack::MockRequest.env_for(p))[2].join) }
-    assert_equal({ "session" => rec["session_id"], "job" => 1, "state" => "queued", "through" => rec["id"] }, get.("/api/status")["chat"])
+    assert_equal({ "session" => rec["session_id"], "state" => "queued", "through" => rec["id"] }, get.("/api/status")["chat"])
     id = rec["id"]
     assert_equal id, db.url_source("https://ex.com/x", message_id: id)
     assert_equal id, db.url_source("https://EX.com/x#frag", message_id: id)
@@ -84,11 +84,12 @@ class MiscTest < Minitest::Test
       [status, JSON.parse(res.join)]
     end
     post.("/api/messages", { content: "Set it up?" })
-    job = db.claim_job
+    job = db.jobs.claim
     options = [{ "name" => "tavily", "label" => "Tavily" }, { "name" => "exa", "label" => "Exa" }]
     call = { "id" => "c1", "function" => { "name" => "ask_choice", "arguments" => { "question" => "Which?", "options" => options } } }
-    db.add_record(session_id: job["session"], job_id: job["id"], role: "assistant", content: "", tool_calls: [call])
-    db.rest_chat(job["id"], job["session"], awaiting: Mio::Records.awaited_call(db.session_records([job["session"]])))
+    db.add_record(session_id: job["session"], role: "assistant", content: "", tool_calls: [call])
+    db.jobs.rest(job["session"]) { Mio::Records.input_left?(db.session_records([job["session"]])) }
+    assert_nil db.jobs.get(job["session"]) # it waits for the choice
     worker.woken = false
 
     assert_equal 422, post.("/api/choices", { tool_call_id: "c1", choice: "brave" })[0]
@@ -97,7 +98,7 @@ class MiscTest < Minitest::Test
     assert_equal 201, status
     assert_equal ["tool", "c1", "ask_choice", "Emma chose exa."], [*res["record"].values_at("role", "tool_call_id", "name"), res["record"]["content"].lines.first.chomp]
     assert worker.woken
-    assert_equal "queued", db.job(job["id"])["status"]
+    assert_equal "queued", db.jobs.status(job["session"])
     assert_equal 409, post.("/api/choices", { tool_call_id: "c1", choice: "tavily" })[0] # answered already
   end
 
@@ -107,7 +108,7 @@ class MiscTest < Minitest::Test
     app = signed_in_app(db: db, hub: Mio::Hub.new, worker: nil, persona: persona)
     chats = chats_for(db)
     first = exchange(db, chats, "Hi", "Hello")
-    verdict = db.new_session
+    verdict = db.add_task(content: { "question" => "q" })["session"] # a task's session: not the chat's
     db.add_record(session_id: verdict, role: "user", content: "a document")
     last = say(chats, "Bye")
     get = ->(p) { JSON.parse(app.call(Rack::MockRequest.env_for(p))[2].join)["records"] }
@@ -121,8 +122,8 @@ class MiscTest < Minitest::Test
 
   def test_tasks_and_status_api
     db = Mio::DB.new(":memory:")
-    a = db.add_task(content: { "question" => "First" }, input: "x", url_sources: { "https://ex.com/" => 1 })
-    b = db.add_task(content: { "question" => "Weather", "urls" => ["https://ex.com/"] }, input: "x")
+    a = db.add_task(content: { "question" => "First" }, url_sources: { "https://ex.com/" => 1 })
+    b = db.add_task(content: { "question" => "Weather", "urls" => ["https://ex.com/"] })
     app = signed_in_app(db: db, hub: Mio::Hub.new, worker: nil, persona: persona)
     get = ->(p) { JSON.parse(app.call(Rack::MockRequest.env_for(p))[2].join) }
 
@@ -134,9 +135,11 @@ class MiscTest < Minitest::Test
     assert_nil tasks[0]["document_title"]
 
     status = get.("/api/status")
-    assert_equal %w[jobs usage chat], status.keys
+    assert_equal %w[tasks usage chat], status.keys
     assert_nil status["chat"] # no chat alive
-    assert_equal [[2, "queued"], [1, "queued"]], status["jobs"].map { _1.values_at("id", "status") } # the tasks' jobs
+    assert_equal [[b["id"], "queued", b["session"], 0], [a["id"], "queued", a["session"], 0]],
+                 status["tasks"].map { _1.values_at("id", "status", "session", "inferences") }
+    assert_equal Mio::App::RECENT_TASK_KEYS, status["tasks"].first.keys
   end
 
   def test_duration

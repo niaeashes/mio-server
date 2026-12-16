@@ -34,7 +34,7 @@ module Mio
     def definition = { type: "function", function: { name:, description:, parameters: } }
 
     # The arguments a call is recorded and run with (a Hash), or an error
-    # (a String). context: the call's (mindset, job_id, session). A prepare
+    # (a String). context: the call's (mindset, task_id, session). A prepare
     # that fails, or gives neither, is that call's error: the other calls
     # of the same answer are still recorded and run.
     def prepare_call(args, context = {})

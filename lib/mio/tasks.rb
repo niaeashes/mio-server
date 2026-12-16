@@ -44,9 +44,9 @@ module Mio
   end
 
   # Where start_task lands. What the chat wrote is what the task works on,
-  # and it is queued as a job (middle priority; a Worker runs it) whose
-  # input is the task. Its Mindset is chosen when its job starts (Worker,
-  # Router).
+  # and it is queued in a session of its own (a job: Jobs; middle
+  # priority, a Worker runs it) whose input is the task. Its Mindset is
+  # chosen when it first starts (Worker, Router).
   #
   # What it is given was written by the chat, which holds the user's data:
   # the task starts having read it (internal_read), unless Declassify lets
@@ -69,15 +69,15 @@ module Mio
     # A task's job was queued again (it got its answer: Tools#answer_task).
     def wake = @on_queued.call
 
-    # content: {question, urls}. url_sources: {url => message id}. Returns
-    # the saved task.
-    def create(content, origin_job_id: nil, reply_to: nil, url_sources: nil)
+    # content: {question, urls}. origin_session / origin_call: the session
+    # and the call (start_task) it was asked in. url_sources: {url =>
+    # message id}. Returns the saved task.
+    def create(content, origin_session: nil, origin_call: nil, reply_to: nil, url_sources: nil)
       out = Tasks.outgoing(content)
       found, why = Declassify.judge([out["question"], *Array(out["urls"])], privacy: @privacy)
       task = @db.atomically do
-        t = @db.add_task(content: content, input: Prompts.task_input(content),
-                         history: [why ? :internal_read : Flow.declassify(:internal_read)],
-                         origin_job_id: origin_job_id, reply_to: reply_to, url_sources: url_sources)
+        t = @db.add_task(content: content, history: [why ? :internal_read : Flow.declassify(:internal_read)],
+                         origin_session: origin_session, origin_call: origin_call, reply_to: reply_to, url_sources: url_sources)
         # What was found, never the text nor what of it was found.
         Audit.record(@db, "declassify", { "declassified" => why.nil?, "found" => found }, task: t["id"])
         t
@@ -95,7 +95,7 @@ module Mio
     def outlook
       return nil unless @lanes
       return [:never] if @lanes.zero?
-      ahead = @db.task_job_count - 1
+      ahead = @db.jobs.task_count - 1
       ahead < @lanes ? [:now] : [:later, ahead, @lanes]
     end
   end

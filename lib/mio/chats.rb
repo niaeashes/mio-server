@@ -47,22 +47,32 @@ module Mio
       records.any? { _1["role"] == "user" && _1["id"] > found["record_id"] } ? nil : found
     end
 
-    KEYS = %w[id session_id seq role content tool_calls tool_call_id name speaker_name user_id job_id created_at].freeze
+    # Whether the session (its records, in id order) has input it has not
+    # answered: it ends with a user message or a tool result. Not while it
+    # waits for the users' answer (awaited_call): only that answer is
+    # input then, and once it is there the call waits no more.
+    def self.input_left?(records)
+      return false if awaited_call(records)
+      %w[user tool].include?(records.last&.dig("role"))
+    end
+
+    KEYS = %w[id session_id seq role content tool_calls tool_call_id name speaker_name user_id created_at].freeze
 
     # A record as the API gives it.
     def self.json(r) = r.slice(*KEYS)
   end
 
-  # The user's chat: one Chat Job that lives on, in one chat session.
-  # User messages and events are given to the chat running now; when its
-  # life is over (Sessions#gap_minutes since the last thing said, counted
-  # from the last user message or what Mio said; events do not count), a
-  # new chat (session and job) is made, and the one before ends.
+  # The user's chat: one chat session that lives on (a session that is no
+  # task's: Sessions). User messages and events are given to the chat
+  # session alive now; when its life is over (Sessions#gap_minutes since
+  # the last thing said, counted from the last user message or what Mio
+  # said; events do not count), a new chat session is begun, and the one
+  # before is left as it is.
   #
-  # A chat job runs while it has input it has not answered, then waits
-  # (Worker): running <-> waiting, and queued when new input comes. failed
-  # is not its end: the next input wakes it, and the message it did not
-  # answer is in what it sends next.
+  # The chat runs (a job: Jobs, run by a Worker) while its session has
+  # input it has not answered, then waits: no job, until new input queues
+  # one. failed is not its end: the next input wakes it, and the message
+  # it did not answer is in what it sends next.
   #
   # Inputs differ in weight. A user message stops what the chat is
   # inferring (Agent: the answer it was getting is thrown away, not
@@ -84,31 +94,37 @@ module Mio
       @on_input = on_input
       @clock = clock
       @mutex = Mutex.new
+      # A chat session begun that has no records yet: {session, at}.
+      @begun = nil
     end
 
-    # The chat job alive now, or nil (none, or its life is over).
+    # The chat session alive now, or nil (none, or its life is over).
     def current
-      job = @db.latest_chat_job
-      job && !expired?(job) ? job : nil
+      session = latest or return nil
+      expired?(session) ? nil : session
     end
 
-    # Whether the chat's life is over: it is not running, and nothing was
-    # said in it for gap_minutes (since it started, if nothing was).
-    def expired?(job)
-      return false if job["status"] == "running"
-      last = @db.last_said(job["session"])
-      at = last ? last["created_at"] : job["created_at"]
-      @clock.call - Time.iso8601(at) >= @sessions.gap_minutes * 60
+    # The newest chat session, alive or not, or nil.
+    def latest = [@begun&.dig(:session), @db.latest_chat_session].compact.max
+
+    # Whether the chat session's life is over: it is not running, and
+    # nothing was said in it for gap_minutes (since it began, if nothing
+    # was).
+    def expired?(session)
+      return false if @db.jobs.status(session) == "running"
+      at = @db.last_said(session)&.dig("created_at") || @db.session_started_at(session)
+      at = at ? Time.iso8601(at) : (@begun&.dig(:session) == session ? @begun[:at] : nil)
+      at.nil? || @clock.call - at >= @sessions.gap_minutes * 60
     end
 
     # A user message, given to the chat (a new one if none is alive).
     # Returns its record.
     def post_message(content, speaker: nil, speaker_name: nil, user_id: nil)
       rec = @mutex.synchronize do
-        job = open
-        r = @db.add_record(session_id: job["session"], role: "user", content: content, speaker: speaker,
+        session = open
+        r = @db.add_record(session_id: session, role: "user", content: content, speaker: speaker,
                            speaker_name: speaker_name, user_id: user_id)
-        @db.wake_job(job["id"])
+        @db.jobs.wake(session)
         r
       end
       Inferences.with(session: rec["session_id"]) { @logger&.info("message #{rec["id"]} from #{speaker_name || speaker}: #{content}") }
@@ -124,7 +140,7 @@ module Mio
     # JSON object.
     def post_event(kind, body)
       event = @db.add_event(kind, body)
-      @mutex.synchronize { @db.wake_job(open["id"]) }
+      @mutex.synchronize { @db.jobs.wake(open) }
       @logger&.info("event #{event["id"]} (#{kind}) posted")
       @on_input.call
       event
@@ -136,18 +152,18 @@ module Mio
     # is not waiting for this call, or there is no such option.
     def choose(tool_call_id, choice, speaker_name: nil)
       rec = @mutex.synchronize do
-        job = current or raise Error, "the chat is not waiting for a choice"
-        call = Records.awaited_call(@db.session_records([job["session"]]))
+        session = current or raise Error, "the chat is not waiting for a choice"
+        call = Records.awaited_call(@db.session_records([session]))
         unless call && call["id"] == tool_call_id.to_s && call.dig("function", "name") == "ask_choice"
           raise Error, "the chat is not waiting for this choice"
         end
         names = Array(call.dig("function", "arguments", "options")).filter_map { _1["name"] if _1.is_a?(Hash) }
         raise NoOption, "there is no option #{choice.to_s.inspect}" unless names.include?(choice.to_s)
-        r = @db.add_record(session_id: job["session"], job_id: job["id"], role: "tool", tool_call_id: call["id"], name: "ask_choice",
+        r = @db.add_record(session_id: session, role: "tool", tool_call_id: call["id"], name: "ask_choice",
                            content: "#{speaker_name || "The user"} chose #{choice}.\n" +
                                     Tools.for_users("they chose it themselves with the button: do not tell them back what they chose, " \
                                                     "nor the question. Go on with it."))
-        @db.wake_job(job["id"])
+        @db.jobs.wake(session)
         r
       end
       @logger&.info("choice #{tool_call_id}: #{choice} by #{speaker_name}")
@@ -156,37 +172,38 @@ module Mio
       rec
     end
 
-    # Whether the chat job has input it has not answered: its session ends
-    # with a user message or a tool result, or (if it is the chat alive
-    # now) there are events not delivered yet. Not while it waits for the
-    # users' choice: nothing goes on until they choose or write.
-    def pending?(job)
-      return false if Records.awaited_call(@db.session_records([job["session"]]))
-      last = @db.last_record(job["session"])
-      return true if last && %w[user tool].include?(last["role"])
-      current&.dig("id") == job["id"] && @db.pending_events?
+    # Whether the chat session has input it has not answered
+    # (Records.input_left?), or (if it is the chat alive now) there are
+    # events not delivered yet. Not while it waits for the users' choice:
+    # nothing goes on until they choose or write.
+    def pending?(session)
+      records = @db.session_records([session])
+      return false if Records.awaited_call(records)
+      return true if Records.input_left?(records)
+      current == session && @db.pending_events?
     end
 
-    # How the chat stands, for the status the app is sent: its session and
-    # job, the job's state (queued / running / waiting / failed), and the
+    # How the chat stands, for the status the app is sent: its session,
+    # its state (queued / running / failed, or waiting: no job), and the
     # last record of its session (through). nil when no chat is alive.
     def state
-      job = current or return nil
-      { "session" => job["session"], "job" => job["id"], "state" => job["status"],
-        "through" => @db.last_record(job["session"])&.dig("id") }
+      session = current or return nil
+      { "session" => session, "state" => @db.jobs.status(session) || "waiting",
+        "through" => @db.last_record(session)&.dig("id") }
     end
 
-    # Gets input nobody is going to answer answered: the chat alive is
+    # Gets input nobody is going to answer answered: the chat alive (or,
+    # at startup, the newest, alive or not: a crash may have cut it off) is
     # queued when it has input left, and events with no chat to take them
     # get one. At startup (a crash may have come between writing input and
     # waking the chat) and after a chat ended (Worker#rest).
-    def nudge
+    def nudge(startup: false)
       woken = @mutex.synchronize do
-        job = current
-        if job && pending?(job)
-          @db.wake_job(job["id"])
-        elsif !job && @db.pending_events?
-          @db.wake_job(open["id"]) || true
+        session = startup ? latest : current
+        if session && pending?(session)
+          @db.jobs.wake(session)
+        elsif !current && @db.pending_events?
+          @db.jobs.wake(open) || true
         end
       end
       @on_input.call if woken
@@ -197,16 +214,17 @@ module Mio
 
     private
 
-    # Call inside @mutex. The chat alive now, or a new one; the ones before
-    # end.
+    # Call inside @mutex. The chat session alive now, or a new one; the
+    # jobs of the ones before are dropped (a running one ends when it
+    # rests: Worker#rest).
     def open
-      job = current
-      return job if job
+      session = current
+      return session if session
       session = @db.new_session
-      id = @db.enqueue(mindset: Mindsets::CHAT.name, session: session, priority: "high")
-      @db.end_chat_jobs(except: id)
-      @logger&.info("chat job #{id} started in session #{session}")
-      @db.job(id)
+      @begun = { session: session, at: @clock.call }
+      @db.jobs.drop_chats(except: session)
+      @logger&.info("chat session #{session} begun")
+      session
     end
   end
 end

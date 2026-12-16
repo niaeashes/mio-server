@@ -169,17 +169,17 @@ class ClientTest < Minitest::Test
   # The chat answers, as the worker would: a tool call, its result, the answer; then it waits.
   def answer_as_the_worker(text, fail: false)
     lambda do
-      job = @db.claim_job or return
+      job = @db.jobs.claim or return
+      s = job["session"]
       if fail
-        @db.finish_job(job["id"], status: "failed", error: "x")
+        @db.jobs.fail(s, "x")
         next
       end
-      s = job["session"]
       @db.add_record(session_id: s, role: "assistant", content: "",
                      tool_calls: [{ "id" => "c", "function" => { "name" => "status", "arguments" => {} } }])
       @db.add_record(session_id: s, role: "tool", content: "ok", tool_call_id: "c", name: "status")
       @db.add_record(session_id: s, role: "assistant", content: text)
-      @db.rest_job(job["id"])
+      @db.jobs.rest(s) { false }
     end
   end
 

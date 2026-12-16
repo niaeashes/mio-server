@@ -12,14 +12,14 @@ class LogsTest < Minitest::Test
     @log = Mio::Logs::Recorder.new(Logger.new(@out), db: @db, keep_days: 14, clock: -> { @now })
   end
 
-  def test_lines_go_to_the_logger_and_the_db_with_their_job_and_session
+  def test_lines_go_to_the_logger_and_the_db_with_their_session
     @log.info("start")
-    Mio::Inferences.with(job_id: 5, session: 3) { @log.warn("in a job") }
+    Mio::Inferences.with(session: 3) { @log.warn("in a job") }
     @log.error { "from a block" }
     assert_includes @out.string, "in a job"
     rows = @db.logs
-    assert_equal [["error", nil, nil, "from a block"], ["warn", 5, 3, "in a job"], ["info", nil, nil, "start"]],
-                 rows.map { _1.values_at("level", "job_id", "session", "text") }
+    assert_equal [["error", nil, "from a block"], ["warn", 3, "in a job"], ["info", nil, "start"]],
+                 rows.map { _1.values_at("level", "session", "text") }
     assert(rows.all? { _1["at"] })
   end
 
@@ -52,35 +52,35 @@ class LogsTest < Minitest::Test
     chats = Mio::Chats.new(db: @db, sessions: sessions, logger: @log)
     tools = Mio::Tools.new(db: @db, task_desk: Mio::TaskDesk.new(db: @db, logger: @log))
     worker = lambda do |llm|
-      Mio::Worker.new(db: @db, hub: Mio::Hub.new, logger: @log, sessions: sessions, chats: chats,
+      Mio::Worker.new(db: @db, hub: Mio::Hub.new, logger: @log, chats: chats,
                       agent_factory: ->(*) { Mio::Agent.new(db: @db, llm: llm, tools: tools, persona: persona, config: default_config, logger: @log, sessions: sessions) })
     end
     say(chats, "Look up tomorrow's weather")
-    chat = @db.claim_job
-    chat_session = chat["session"] # made with it
+    chat = @db.jobs.claim
+    chat_session = chat["session"]
     assert @db.chat_session?(chat_session)
     worker.(FakeLLM.new(tool_call("status", {}), tool_call("start_task", { "question" => "Tomorrow's weather in Tokyo" }), answer("a"))).send(:run, chat)
 
-    task_job = @db.claim_job
+    task_job = @db.jobs.claim
     search = FakeSearch.new([{ title: "Weather", url: "https://ex.com/w", content: "Sunny" }])
     outside = FakeLLM.new(tool_call("web_search", { "query" => "Tokyo weather" }), answer("Sunny"))
     outside_worker(db: @db, logger: @log, chats: chats, sessions: sessions, llm: outside,
                    web: Mio::WebTools.new(http: { "tavily" => search }))
       .run(task_job)
-    outside_session = @db.job(task_job["id"])["session"]
-    assert_equal chat_session, sessions.parent(@db.job(task_job["id"]))
+    outside_session = task_job["session"]
+    assert_equal chat_session, sessions.parent(@db.task(task_job["task_id"]))
     refute @db.chat_session?(outside_session)
 
     assert(@db.logs(session: chat_session).any? { _1["text"].start_with?("tool start_task") })
     outside_lines = @db.logs(session: outside_session).map { _1["text"] }
     assert(outside_lines.any? { _1.start_with?("tool web_search") })
-    assert(outside_lines.any? { _1.start_with?("job #{task_job["id"]} start (task ") })
+    assert(outside_lines.any? { _1.start_with?("session #{outside_session} start (task ") })
     # The task's end is told to the chat, in its session: no session of its own.
-    told = @db.claim_job
-    assert_equal chat["id"], told["id"]
+    told = @db.jobs.claim
+    assert_equal chat_session, told["session"]
     worker.(FakeLLM.new(answer("Done!"))).send(:run, told)
     assert(@db.logs(session: chat_session).any? { _1["text"] == "answer: Done!" })
-    assert(@db.logs(session: chat_session).any? { _1["text"] == "job #{chat["id"]}: 1 event(s) delivered" })
+    assert(@db.logs(session: chat_session).any? { _1["text"] == "session #{chat_session}: 1 event(s) delivered" })
   end
 
   def test_the_conversation_is_logged_message_and_answer
@@ -89,37 +89,30 @@ class LogsTest < Minitest::Test
     agent = Mio::Agent.new(db: @db, llm: FakeLLM.new(answer("Morning!")), tools: Mio::Tools.new(db: @db),
                            persona: persona, config: default_config, logger: @log)
     worker = Mio::Worker.new(db: @db, agent_factory: ->(*) { agent }, hub: Mio::Hub.new, logger: @log, chats: chats)
-    chat = @db.claim_job
+    chat = @db.jobs.claim
     worker.send(:run, chat)
     texts = @db.logs(session: chat["session"]).map { _1["text"] }.reverse
     assert_includes texts, "message #{msg["id"]} from Emma: Morning"
     assert_includes texts, "answer: Morning!"
-    assert_includes texts, "job #{chat["id"]} waits"
-  end
-
-  def test_jobs_from_before_sessions_are_in_none_until_they_run
-    @db.instance_variable_get(:@db).execute("INSERT INTO jobs (message_id, mindset, status, created_at) VALUES (0, 'assistant', 'done', 'x')")
-    assert_nil @db.recent_jobs.first["session"]
+    assert_includes texts, "session #{chat["session"]} waits"
   end
 
   def test_logs_api_lists_filters_pages_and_says_what_each_session_is
     sessions = Mio::Sessions.new(db: @db)
     say(chats_for(@db, sessions: sessions), "Hello")
-    chat = @db.claim_job
-    chat_session = sessions.for_job(chat)
-    @db.add_task(content: { "question" => "Take an umbrella" }, input: "x", mindset: "web-reading")
-    scheduled = @db.claim_job
-    task_session = sessions.for_job(scheduled)
+    chat_session = @db.jobs.claim["session"]
+    task = @db.add_task(content: { "question" => "Take an umbrella" }, origin_session: chat_session)
+    task_session = task["session"]
     @log.info("boot")
-    Mio::Inferences.with(job_id: chat["id"], session: chat_session) { @log.info("chat 1"); @log.info("chat 2") }
-    Mio::Inferences.with(job_id: scheduled["id"], session: task_session) { @log.info("task") }
+    Mio::Inferences.with(session: chat_session) { @log.info("chat 1"); @log.info("chat 2") }
+    Mio::Inferences.with(session: task_session) { @log.info("task") }
     app = signed_in_app(db: @db, hub: Mio::Hub.new, worker: nil, persona: persona, sessions: sessions)
     get = ->(p) { JSON.parse(app.call(Rack::MockRequest.env_for(p))[2].join) }
 
     all = get.("/api/logs")
     assert_equal ["task", "chat 2", "chat 1", "boot"], all["logs"].map { _1["text"] }
-    assert_equal %w[id at level job_id session text], all["logs"].first.keys
-    assert_equal [[task_session, "job", "Take an umbrella", nil], [chat_session, "chat", "Hello", nil]],
+    assert_equal %w[id at level session text], all["logs"].first.keys
+    assert_equal [[task_session, "job", "Take an umbrella", chat_session], [chat_session, "chat", "Hello", nil]],
                  all["sessions"].map { _1.values_at("id", "kind", "title", "parent_id") }
     assert_equal %w[id kind started_at ended_at parent_id title], all["sessions"].first.keys
 
@@ -132,6 +125,6 @@ class LogsTest < Minitest::Test
     assert_equal ["task", "chat 2"], get.("/api/logs?after=#{first + 1}")["logs"].map { _1["text"] }
     assert_equal ["task"], get.("/api/logs?limit=1")["logs"].map { _1["text"] }
     assert_equal 4, get.("/api/logs?limit=x&session=y")["logs"].size # not numbers: ignored
-    assert_equal chat_session, get.("/api/status")["jobs"].find { _1["id"] == chat["id"] }["session"]
+    assert_equal task_session, get.("/api/status")["tasks"].find { _1["id"] == task["id"] }["session"]
   end
 end

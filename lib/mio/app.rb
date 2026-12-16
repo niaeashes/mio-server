@@ -27,7 +27,11 @@ module Mio
     # 5: a Mindset and an active toolset have a status (ready / pending, and
     # why: pending); a key asked for can be declined (POST
     # /api/credentials/<name>/decline), and its state may be declined.
-    API_VERSION = 5
+    # 6: there are no jobs to show any more (they are in memory only):
+    # GET /api/status gives tasks (the latest, each with what its session's
+    # inferences add up to) instead of jobs, and its chat no job; a record
+    # and a log line have no job_id.
+    API_VERSION = 6
     MIN_APP_API = 3
 
     MAX_MESSAGE_CHARS = 4000
@@ -35,13 +39,13 @@ module Mio
     MAX_RECORDS = 500
 
     TASKS = 100
-    JOBS = 30
+    RECENT_TASKS = 30
     TASK_KEYS = %w[id status error document mindset created_at finished_at].freeze
-    JOB_KEYS = %w[id mindset priority status error created_at started_at finished_at session inferences input_tokens output_tokens
-                  generation_ms].freeze
+    RECENT_TASK_KEYS = %w[id mindset status error created_at started_at finished_at session inferences input_tokens output_tokens
+                          generation_ms].freeze
     LOGS = 200
     MAX_LOGS = 1000
-    LOG_KEYS = %w[id at level job_id session text].freeze
+    LOG_KEYS = %w[id at level session text].freeze
     AUTH_FILES = {
       "/auth/login" => ["login.html", "text/html; charset=utf-8"],
       "/auth/login.js" => ["login.js", "text/javascript; charset=utf-8"],
@@ -238,10 +242,11 @@ module Mio
       json(tasks: @db.tasks(limit: TASKS).map { self.class.task_json(_1, titles) })
     end
 
-    # chat: how the chat stands (Chats#state); nil when none is alive.
+    # tasks: the latest, with what they cost. chat: how the chat stands
+    # (Chats#state); nil when none is alive.
     def status_json
       {
-        jobs: @db.recent_jobs(limit: JOBS).map { _1.slice(*JOB_KEYS) },
+        tasks: @db.recent_tasks(limit: RECENT_TASKS).map { _1.slice(*RECENT_TASK_KEYS) },
         usage: usage_json,
         chat: @chats.state
       }
