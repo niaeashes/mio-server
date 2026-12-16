@@ -395,7 +395,7 @@ module Mio
     def call_tool(job, session, call, first)
       fn = call["function"]
       name = fn["name"]
-      status(Tools::STATUS[name] || WebTools::STATUS[name] || "Using a tool")
+      status(Tool.find(name)&.status || "Using a tool")
       tainted = tainted?(job, session)
       result = if @web.handles?(name, @mindset)
                  web_tool(job, name, fn["arguments"], tainted)

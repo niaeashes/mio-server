@@ -134,7 +134,7 @@ class MindsetStoreTest < Minitest::Test
 
   # The chat only registers what to do; it does not choose how.
   def test_create_task_names_no_mindset
-    props = Mio::Tools::DEFINITIONS.find { _1.dig(:function, :name) == "create_task" }.dig(:function, :parameters, :properties)
+    props = Mio::Tool.find("create_task").parameters[:properties]
     refute props.key?(:mindset)
   end
 
