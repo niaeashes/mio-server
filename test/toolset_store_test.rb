@@ -81,7 +81,10 @@ class ToolsetStoreTest < Minitest::Test
     assert_equal 200, status
     t = JSON.parse(body.join)["toolset"]
     assert_equal ["Ken", %w[forecast], %w[external_query]], t.values_at("approved_by", "tools", "ops")
-    assert_includes tools.status, "- weather (active; tools: forecast)"
+    assert_includes tools.status, "- weather (active; not ready: it has not been tried yet; tools: forecast)"
+    # A setup tried it and found it works (set_toolset_status).
+    @toolsets.set_status("weather", nil)
+    assert_includes tools.status, "- weather (active; ready; tools: forecast)"
 
     assert_includes @mindsets.toolset_names, "weather"
     assert_equal %w[external_query], @mindsets.create("forecaster", fields, by: "Ken")["may"]
@@ -147,7 +150,7 @@ class ToolsetStoreTest < Minitest::Test
     assert_equal "requested", store.request("weather")["status"]
     # status names it on the toolset, which is how the chat learns the name.
     out = Mio::Tools.new(db: @db, toolsets: @toolsets, credentials: store).status
-    assert_includes out, "- weather (active; tools: forecast; credential: weather (asked for)): "
+    assert_includes out, "- weather (active; not ready: it has not been tried yet; tools: forecast; credential: weather (asked for)): "
     assert_includes out, "1 needed by active toolsets: 1 asked for"
   end
 

@@ -499,9 +499,19 @@ module Mio
 
     def input?(r) = r["role"] == "user" || (r["role"] == "tool" && r["name"] == "fetch_events" && r["content"] != "[]")
 
-    # Rounds of tool calls since the session's latest input.
+    # Rounds of tool calls since the session's latest input, or since a
+    # task's job got what the users did with what it waited for (ask_user,
+    # request_credential): it goes on from there as from new input.
     def tool_steps(session)
-      @db.session_records([session]).reverse.take_while { !input?(_1) }.count { _1["role"] == "assistant" && _1["tool_calls"] }
+      @db.session_records([session]).reverse.take_while { !input?(_1) && !users_answer?(_1) }
+         .count { _1["role"] == "assistant" && _1["tool_calls"] }
+    end
+
+    # ask_user has a result only from the users (Tools#answer_task); a
+    # request_credential's is theirs when the server gave it (Setup), not
+    # when the call answered at once.
+    def users_answer?(r)
+      r["role"] == "tool" && (r["name"] == "ask_user" || (r["name"] == "request_credential" && r["speaker"] == Setup::SPEAKER))
     end
 
     def normalize_call(call)

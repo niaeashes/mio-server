@@ -19,14 +19,13 @@ module Mio
     # listed with its error and never used.
     #
     # One that passes them has a status, which only code writes (not a
-    # field a user or a model gives): ready, or pending (pending: why).
-    # It is decided when it is saved (readiness: its toolsets all passed
-    # their check, Setup) and moved by the server when a key is entered,
-    # removed, or a toolset is saved again (Setup). Only a ready one is a
-    # candidate. What happens with time (a key expiring) and hand edits
-    # are met when it is read: one that lacks what it obviously needs (a
-    # key, a toolset's tools) is pending whatever its file says. A file
-    # with no status is taken as ready, with that same look.
+    # field a user or a model gives): ready, or pending (pending: why). It
+    # follows its toolsets: ready when every one it names is ready
+    # (readiness: Setup), decided when it is saved and moved when one of
+    # them changes (Setup#refresh). Only a ready one is a candidate. A hand
+    # edit is met when it is read: one whose toolsets are not all ready, or
+    # one with no tools, is pending whatever its file says. A file with no
+    # status is taken as ready, with that same look.
     #
     # Its prompt goes to its llm with every job, so it is checked against
     # the private terms like a task's content. Its llm is one of mio.yml's
@@ -47,7 +46,7 @@ module Mio
                      status pending].freeze
 
       attr_reader :dir
-      # call(Mindset) => nil when its toolsets passed their check, else why
+      # call(Mindset) => nil when every toolset it names is ready, else why
       # it cannot be used yet (Setup#readiness). nil: every one is ready.
       attr_accessor :readiness
 
@@ -56,11 +55,8 @@ module Mio
       # that names none runs on (agent.llm). rules: Privacy::Rules, for the
       # private terms (nil: not checked). toolsets: {name => Toolset}, the
       # user's it may name, or a callable giving them (approved later).
-      # credentials: what says how a key stands (state(name):
-      # Credentials::Store), for the look when it is read; nil: not looked at.
-      def initialize(dir, llms:, default_llm: nil, rules: nil, clock: -> { Time.now }, toolsets: {}, credentials: nil, readiness: nil)
+      def initialize(dir, llms:, default_llm: nil, rules: nil, clock: -> { Time.now }, toolsets: {}, readiness: nil)
         @dir = dir
-        @credentials = credentials
         @readiness = readiness
         @llms = llms
         @default_llm = default_llm
@@ -191,26 +187,20 @@ module Mio
       end
 
       # Why one that passes the checks is pending, or nil when it is ready:
-      # what its file says, then what it obviously lacks now.
+      # what its file says, then what its toolsets say now.
       def pending_why(name, m, meta = nil)
         meta ||= parse(name)&.first || {}
-        return meta["pending"].to_s.then { _1.empty? ? "not checked yet" : _1 } if meta["status"] == "pending"
+        return meta["pending"].to_s.then { _1.empty? ? "not ready yet" : _1 } if meta["status"] == "pending"
         lacking(m)
       end
 
-      # What a Mindset obviously lacks for its toolsets to work: a key that
-      # is not set, a toolset with no tools (an MCP server's, not listed
-      # yet). nil when nothing is.
+      # Why its toolsets cannot be used now (one not ready, or with no
+      # tools: an MCP server's, not listed yet), or nil.
       def lacking(m)
-        m.toolsets.each do |t|
-          t.credentials.each do |c|
-            state = @credentials&.state(c) or next
-            next if state == "set"
-            return Mindsets.key_missing(c, state)
-          end
-          return "toolset #{t.name} has no tools yet" if t.tools.empty?
-        end
-        nil
+        return nil if m.toolsets.empty?
+        why = @readiness&.call(m) and return why
+        empty = m.toolsets.find { _1.tools.empty? }
+        empty && "toolset #{empty.name} has no tools yet"
       end
 
       def blank(v) = v.to_s.strip.empty? ? nil : v.to_s.strip

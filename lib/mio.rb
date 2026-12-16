@@ -20,6 +20,7 @@ require_relative "mio/mindsets"
 require_relative "mio/mindset_store"
 require_relative "mio/recipes"
 require_relative "mio/router"
+require_relative "mio/endorse"
 require_relative "mio/setup"
 require_relative "mio/documents"
 require_relative "mio/tasks"
@@ -81,10 +82,10 @@ module Mio
     # Made, changed and removed by the user (in the app); the candidates
     # for every job but the chat. The defaults the first time.
     mindsets = Mindsets::Store.new(config.mindsets_dir, llms: config.llms.to_h { [_1.name, _1.data] }, default_llm: config.agent_llm,
-                                   rules: rules, credentials: credentials,
+                                   rules: rules,
                                    toolsets: -> { toolsets.active_all.to_h { [_1.name, _1.toolset] } })
-    # Checks toolsets and moves the Mindsets' status (ready / pending);
-    # gives a setup waiting for a key how it went.
+    # Moves the Mindsets' status after their toolsets'; gives a setup
+    # waiting for a key what became of it.
     setup = Setup.new(db: db, toolsets: toolsets, credentials: credentials, mindsets: mindsets, chats: chats, logger: logger)
     logger.info("mindsets: #{config.mindsets_dir}#{" (started with the defaults)" if mindsets.seed}")
     desk = TaskDesk.new(db: db, logger: logger, rules: rules, lanes: config.workers.count { _1.include?("middle") })

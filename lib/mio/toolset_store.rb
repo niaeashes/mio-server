@@ -14,12 +14,16 @@ module Mio
     # Its tools may not share a name with a built-in tool or another active
     # toolset's.
     #
-    # An active file also keeps how its last check went (Setup):
-    # checked_at, and check_error when it failed. Saving it again clears
-    # them: what was checked is not what is there now.
+    # An active file also keeps its status: ready once a setup tried it and
+    # found that it works (set_toolset_status), else pending (pending: why;
+    # a file without one has not been tried). Saving one that was there
+    # makes it pending again, saying so: what was tried is not what is
+    # there now, so it needs trying again.
     class Store
       STATES = %w[proposed active].freeze
-      META_KEYS = %w[proposed_by proposed_at approved_by approved_at checked_at check_error].freeze
+      META_KEYS = %w[proposed_by proposed_at approved_by approved_at status pending status_at].freeze
+      NOT_TRIED = "it has not been tried yet"
+      SAVED_AGAIN = "it was saved again, so it needs trying again"
       MAX_BYTES = 20_000
 
       # builtin_tools: tool names that are built in.
@@ -48,7 +52,7 @@ module Mio
         d = build(data)
         clash = active_all.reject { _1.name == d.name }.flat_map { _1.tools.keys } & d.tools.keys
         raise Error, "tools already given by another toolset: #{clash.join(", ")}" unless clash.empty?
-        write("active", d.name, data)
+        write("active", d.name, data.merge(saved_again(d.name)))
         d
       end
 
@@ -94,7 +98,7 @@ module Mio
         d = build(data)
         clash = active_all.reject { _1.name == name }.flat_map { _1.tools.keys } & d.tools.keys
         raise Error, "tools already given by another toolset: #{clash.join(", ")}" unless clash.empty?
-        write("active", name, data.merge("approved_by" => by, "approved_at" => @clock.call.iso8601))
+        write("active", name, data.merge("approved_by" => by, "approved_at" => @clock.call.iso8601).merge(saved_again(name)))
         File.delete(path("proposed", name))
         d
       end
@@ -114,19 +118,21 @@ module Mio
         d
       end
 
-      # How its check went, kept in its active file: error nil when it
-      # passed. False when there is no such file.
-      def record_check(name, error)
+      # Sets an active one's status: ready when why is nil, else pending
+      # with why. False when there is no such file.
+      def set_status(name, why)
         data = parse("active", name) or return false
-        write("active", name, data.except("check_error").merge({ "checked_at" => @clock.call.iso8601, "check_error" => error }.compact))
+        write("active", name, data.except("status", "pending", "status_at")
+                                  .merge({ "status" => why ? "pending" : "ready", "pending" => why, "status_at" => @clock.call.iso8601 }.compact))
         true
       end
 
-      # How its last check went: {"checked_at", "check_error"}, or nil when
-      # it was not checked since it was saved.
-      def check_of(name)
-        data = parse("active", name) or return nil
-        data["checked_at"] ? data.slice("checked_at", "check_error") : nil
+      # Why an active one cannot be used yet, or nil when it is ready. One
+      # that is not there, or fails the checks, says so.
+      def pending_why(name)
+        data = parse("active", name) or return "toolset #{name} is not there"
+        return "toolset #{name} cannot be used: #{entry("active", name)["error"]}" unless active(name)
+        data["status"] == "ready" ? nil : (data["pending"] || NOT_TRIED)
       end
 
       def remove(state, name)
@@ -137,6 +143,13 @@ module Mio
       end
 
       private
+
+      # The status of an active one written anew: pending, saying it was
+      # saved again, when one of the name was there; else none (not tried).
+      def saved_again(name)
+        return {} unless parse("active", name)
+        { "status" => "pending", "pending" => SAVED_AGAIN, "status_at" => @clock.call.iso8601 }
+      end
 
       # A definition as YAML: a mapping, without the metadata.
       def load(text)
@@ -170,7 +183,8 @@ module Mio
               "origin" => data["origin"] || Credentials.origin(data["url"]),
               "proposed_by" => data["proposed_by"], "proposed_at" => data["proposed_at"],
               "approved_by" => data["approved_by"], "approved_at" => data["approved_at"],
-              "checked_at" => data["checked_at"], "check_error" => data["check_error"],
+              "status" => data["status"] == "ready" ? "ready" : "pending",
+              "pending" => data["status"] == "ready" ? nil : (data["pending"] || NOT_TRIED), "status_at" => data["status_at"],
               "definition" => YAML.dump(data.except(*META_KEYS)) }
         raise Error, "the file is named #{name} but defines #{data["name"].inspect}" unless data["name"] == name
         d = build(data)

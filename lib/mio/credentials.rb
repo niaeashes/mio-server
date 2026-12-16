@@ -174,10 +174,7 @@ module Mio
         row["status"]
       end
 
-      # The status of the one of this name (status).
-      def state(name) = status(@db.credential(name))
-
-      def usable?(name) = state(name) == "set"
+      def usable?(name) = status(@db.credential(name)) == "set"
 
       # [header, value] for a request to url by toolset's tool; raises when
       # it may not be used there. Records the use. For HTTP only.

@@ -16,9 +16,10 @@ module Mio
       declassified_read endorsed_fetch endorsed_query
     ].freeze
 
-    # Done once, none of these may be done after it.
+    # Done once, none of these may be done after it. An endorsed query
+    # still sends a query outside: what was read may not go out with it.
     FORBIDS = {
-      internal_read: %i[external_query external_write],
+      internal_read: %i[external_query endorsed_query external_write],
       external_fetch: %i[external_write meta_write],
       external_query: %i[external_write meta_write],
     }.freeze
