@@ -54,10 +54,13 @@ module Mio
 
     def since = (@clock.call - ENDED_SECONDS).iso8601(3)
 
-    # What runs now (Jobs), and the tasks that failed lately.
+    # What runs now (Jobs), and the tasks that failed lately. A chat that
+    # failed is not counted: its failure is the users' to see in the app.
     def jobs
       c = @db.jobs.counts
-      "# Jobs\n#{c["running"]} running, #{c["queued"]} queued, #{@db.failed_tasks_count(since: since)} failed in the last 24 hours"
+      failed = @db.failed_tasks_count(since: since)
+      "# Jobs\n#{c["running"]} running, #{c["queued"]} queued; " \
+        "#{failed} #{failed == 1 ? "task" : "tasks"} failed in the last 24 hours"
     end
 
     def tasks

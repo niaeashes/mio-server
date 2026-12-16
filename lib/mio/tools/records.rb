@@ -13,7 +13,7 @@ module Mio
     NO_LIMIT = 2**62 # "before" when there is no visible window (tests, direct calls)
 
     Tool.define "status", status: "Checking the records", ops: %i[internal_read],
-      description: "Shows the current state in one go (read only): how many jobs are running, queued and failed in the last 24 hours, " \
+      description: "Shows the current state in one go (read only): how many jobs are running and queued, how many tasks failed in the last 24 hours, " \
                    "tasks (in progress, and those finished in the last 24 hours), how many checked documents there are, " \
                    "how many mindsets there are, toolsets (with the credential each uses) and how many credentials are set. " \
                    "Use it before saying whether a task has started, is under way or has finished." do |_args, _context|
