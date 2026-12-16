@@ -1,6 +1,7 @@
 require "logger"
 require_relative "mio/config"
 require_relative "mio/db"
+require_relative "mio/audit"
 require_relative "mio/urls"
 require_relative "mio/persona"
 require_relative "mio/openai_compatible"

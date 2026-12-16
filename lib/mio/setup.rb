@@ -91,7 +91,7 @@ module Mio
     # The user will not enter the key asked for (the card's button): a setup
     # waiting for it goes on. False when it was not asked for.
     def key_declined(name, by: nil)
-      return false unless @credentials.decline(name)
+      return false unless @credentials.decline(name, by: by)
       resume(name, "#{by || "The user"} chose not to enter the key #{name}.\n" +
                    Tools.in_answer("say it was not set up, as no key was entered, and what is left undone. " \
                                    "Do not ask for the key again."))

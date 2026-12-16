@@ -92,11 +92,14 @@ class CredentialsTest < Minitest::Test
     %w[http://api.tavily.com/search https://api.tavily.com.evil.example/ https://api.tavily.com:8443/ https://user@api.tavily.com/].each do |url|
       assert_raises(C::Error, url) { @store.header_for("tavily", url: url, toolset: "web", tool: "web_search") }
     end
-    assert_empty @db.credential_uses("tavily")
-    assert_equal ["Authorization", "Bearer #{KEY}"],
-                 @store.header_for("tavily", url: "https://API.tavily.com/search", toolset: "web", tool: "web_search")
-    use = @db.credential_uses("tavily").first
-    assert_equal %w[web web_search https://api.tavily.com], use.values_at("toolset", "tool", "origin")
+    assert_empty @db.audit(kind: "credential_used")
+    header = Mio::Inferences.with(session: 7, task: 3, tool_call: "call_1") do
+      @store.header_for("tavily", url: "https://API.tavily.com/search", toolset: "web", tool: "web_search")
+    end
+    assert_equal ["Authorization", "Bearer #{KEY}"], header
+    use = @db.audit(kind: "credential_used").first
+    assert_equal({ "name" => "tavily", "toolset" => "web", "tool" => "web_search", "origin" => "https://api.tavily.com" }, use["detail"])
+    assert_equal [7, 3, "call_1"], use.values_at("session", "task_id", "tool_call_id")
     refute_nil @store.list.first["last_used_at"]
   end
 
@@ -216,5 +219,36 @@ class CredentialsTest < Minitest::Test
     refute_includes JSON.generate(@db.events), KEY
     refute_includes io.string, KEY # the server never logs it
     refute_includes JSON.generate(@db.records), KEY
+    assert_equal [%w[credential_requested none], %w[credential_set requested], %w[credential_revoked set]],
+                 @db.audit.map { [_1["kind"], _1["detail"]["was"]] }
+    assert_equal [nil, "Emma", "Emma"], @db.audit.map { _1["detail"]["by"] }
+  end
+
+  # The audit holds what happened to a key and where it went, never its
+  # value (nor what the asker wrote of it), and keeps it for good.
+  def test_the_audit_never_holds_the_value
+    @store.request("tavily", purpose: "for Emma's search at 090-1234-5678")
+    @store.set("tavily", KEY, by: "Emma", expires_at: (@now + 3600).iso8601)
+    with_http { C::HTTP.new(@store, toolset: "web").request("POST", "https://api.tavily.com/search", json: {}, credential: "tavily", tool: "web_search") }
+    @store.request("tavily", again: true)
+    @store.decline("tavily", by: "Emma")
+    @store.request("tavily")
+    @store.set("tavily", KEY.reverse, by: "Emma")
+    sealed = @db.credential("tavily")["secret"]
+    @store.revoke("tavily", by: "Emma")
+    assert_equal %w[credential_requested credential_set credential_used credential_requested credential_declined
+                    credential_requested credential_set credential_revoked], @db.audit.map { _1["kind"] }
+    stored = @db.audit.map { JSON.generate(_1) }.join
+    [KEY, KEY.reverse, sealed, "090-1234-5678", "search at"].each { refute_includes stored, _1 }
+
+    # Appended only.
+    file = File.join(@dir, "a.sqlite3")
+    db = Mio::DB.new(file)
+    Mio::Audit.record(db, "credential_used", { "name" => "x" })
+    sql = SQLite3::Database.new(file)
+    assert_raises(SQLite3::ConstraintException) { sql.execute("UPDATE audit SET kind = 'x'") }
+    assert_raises(SQLite3::ConstraintException) { sql.execute("DELETE FROM audit") }
+    assert_equal 1, db.audit.size
+    assert_raises(ArgumentError) { Mio::Audit.record(db, "unknown") }
   end
 end

@@ -78,6 +78,12 @@ class FlowTest < Minitest::Test
     school = desk.create({ "question" => "Winter break at Sakura Elementary", "urls" => [] })
     phone = Mio::TaskDesk.new(db: @db).create({ "question" => "Who has the number 090-1234-5678", "urls" => [] })
     assert_equal [%i[declassified_read], %i[internal_read], %i[internal_read]], [plain, school, phone].map { @db.task_history(_1["id"]) }
+    # Audited with what was found, never what it was.
+    audit = @db.audit(kind: "declassify")
+    assert_equal [plain, school, phone].map { _1["id"] }, audit.map { _1["task_id"] }
+    assert_equal [[true, nil], [false, "private_term"], [false, "phone_number"]], audit.map { _1["detail"].values_at("declassified", "found") }
+    stored = JSON.generate(audit)
+    ["Sakura", "sakura", "090", "Tokyo", "Winter"].each { refute_includes stored, _1 }
   end
 
   # A task that holds the user's data does not run on an endpoint not
@@ -88,6 +94,10 @@ class FlowTest < Minitest::Test
     assert_empty llm.requests
     assert_equal "failed", @db.task(id)["status"]
     assert_includes @db.task(id)["error"], "this task holds what internal_read brings"
+    denied = @db.audit(kind: "llm_denied")
+    assert_equal [id], denied.map { _1["task_id"] }
+    assert_equal ["reader", "external", ["internal_read"]], denied.first["detail"].values_at("mindset", "llm", "history")
+    refute_nil denied.first["session"]
     llm, id = run_as(reader, answer("Done"), history: %i[declassified_read])
     assert_equal [1, "done"], [llm.requests.size, @db.task(id)["status"]]
   end
@@ -102,6 +112,13 @@ class FlowTest < Minitest::Test
     llm, id = run_as(reader, tool_call("web_fetch", { "url" => "https://other.example/" }), answer("Done"), history: %i[internal_read])
     assert_match "external_query cannot be done after internal_read", results(llm).first
     assert_equal %i[internal_read], @db.task_history(id)
+    # Audited with the call, not its arguments.
+    denied = @db.audit(kind: "tool_denied")
+    assert_equal [id], denied.map { _1["task_id"] }
+    assert_equal ["web_fetch", ["external_query"], ["internal_read"]], denied.first["detail"].values_at("tool", "ops", "history")
+    call_id = llm.requests[1][:messages].find { _1["tool_calls"] }["tool_calls"].first["id"]
+    assert_equal call_id, denied.first["tool_call_id"]
+    refute_includes JSON.generate(denied), "other.example"
   end
 
   def results(llm) = llm.requests.drop(1).map { _1[:messages].last["content"] }

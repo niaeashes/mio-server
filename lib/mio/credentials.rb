@@ -22,7 +22,8 @@ module Mio
   # - A different use or origin is a different slot: a set value is never
   #   re-pointed. The use is bound into the encryption, so editing it in
   #   the DB makes the value unreadable.
-  # - Every use is recorded.
+  # - Every use, and every change of its state, is recorded in the audit
+  #   (Audit), without the value.
   # - At rest: AES-256-GCM, with a key from the environment
   #   (MIO_CREDENTIALS_KEY, base64 of 32 bytes) or a key file (made, mode
   #   0600, when missing). This protects a copied DB or backup, not a taken
@@ -130,7 +131,11 @@ module Mio
         row = @db.credential(name)
         keep = again ? %w[requested] : %w[requested set]
         return row if row && keep.include?(row["status"]) && row_spec(row) == s.spec
-        @db.request_credential(name: name, spec: s.spec, purpose: purpose || s.purpose)
+        asked = @db.request_credential(name: name, spec: s.spec, purpose: purpose || s.purpose)
+        # Not the purpose: the asker wrote it.
+        Audit.record(@db, "credential_requested", { "name" => name, "toolset" => s.toolset, "origin" => s.origin,
+                                                    "again" => again, "was" => status(row) })
+        asked
       end
 
       # The user's value (the app). expires_at: ISO8601 or nil.
@@ -145,16 +150,29 @@ module Mio
         raise Error, "the value cannot hold line breaks or control characters" if value.match?(/[[:cntrl:]]/)
         expires_at = expires_at && Time.iso8601(expires_at.to_s).iso8601
         @db.set_credential(name, secret: @cipher.encrypt(value, aad(row)), set_by: by, expires_at: expires_at)
+        Audit.record(@db, "credential_set", { "name" => name, "toolset" => s.toolset, "origin" => s.origin, "by" => by,
+                                              "expires_at" => expires_at, "was" => status(row) })
         @db.credential(name)
       rescue ArgumentError
         raise Error, "expires_at must be an ISO8601 time"
       end
 
-      def revoke(name) = @db.revoke_credential(name)
+      # Erases the value. by: who did (a user's name). False when there was
+      # nothing to revoke.
+      def revoke(name, by: nil)
+        was = status(@db.credential(name))
+        return false unless @db.revoke_credential(name)
+        Audit.record(@db, "credential_revoked", { "name" => name, "by" => by, "was" => was })
+        true
+      end
 
       # The user will not enter the one asked for. False when it was not
       # waiting for a value.
-      def decline(name) = @db.decline_credential(name)
+      def decline(name, by: nil)
+        return false unless @db.decline_credential(name)
+        Audit.record(@db, "credential_declined", { "name" => name, "by" => by })
+        true
+      end
 
       # What may be shown: no value, ever.
       def list
@@ -186,7 +204,8 @@ module Mio
         raise Error, "#{name} is #{status(row)}" unless status(row) == "set"
         raise Error, "#{name} was asked for another use; ask again" unless row_spec(row) == s.spec
         value = @cipher.decrypt(row["secret"], aad(row)) or raise Error, "#{name} cannot be read (another key?)"
-        @db.add_credential_use(name: name, toolset: toolset, tool: tool, origin: s.origin, job_id: Inferences.context[:job_id])
+        @db.touch_credential(name)
+        Audit.record(@db, "credential_used", { "name" => name, "toolset" => toolset, "tool" => tool, "origin" => s.origin })
         [s.header, s.scheme ? "#{s.scheme} #{value}" : value]
       end
 

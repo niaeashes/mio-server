@@ -11,7 +11,8 @@ module Mio
   # "stats" (see .stats). Meter wraps a client and writes them down, with
   # the job and the stage that the code around the call set with
   # Inferences.with (per thread: each worker has its own).
-  # The workers also put the job's session there, for the log (Logs).
+  # The workers also put the job's session there, for the log (Logs), and
+  # its task; Agent the tool call being run (both for the audit, Audit).
   #
   # Every call to a model is made as a Mindset (Mindsets): a job's, or a
   # built-in one (chat, router). There is no other way to call a model:

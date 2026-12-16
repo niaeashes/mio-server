@@ -179,16 +179,27 @@ module Mio
         revoked_at   TEXT,
         last_used_at TEXT
       );
-      -- Every use of a credential: by which toolset's tool, to where, in which job.
-      CREATE TABLE IF NOT EXISTS credential_uses (
-        id       INTEGER PRIMARY KEY AUTOINCREMENT,
-        name     TEXT NOT NULL,
-        toolset  TEXT NOT NULL,
-        tool     TEXT NOT NULL,
-        origin   TEXT NOT NULL,
-        job_id   INTEGER,
-        at       TEXT NOT NULL
+      -- The internal audit (see Audit): what was decided or done that may
+      -- be checked later, one kind per row. Appended only: never changed,
+      -- never deleted, never expired. No secret and none of the users'
+      -- text goes in detail. The old credential_uses table, if a DB has
+      -- one, is left as it was and no longer read.
+      CREATE TABLE IF NOT EXISTS audit (
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        at           TEXT NOT NULL,
+        kind         TEXT NOT NULL,           -- see Audit::KINDS
+        session      INTEGER,                 -- the session it happened in (a number; see Sessions)
+        task_id      INTEGER,                 -- the task it was for
+        tool_call_id TEXT,                    -- the tool call it happened in (records.tool_calls' id)
+        detail       TEXT NOT NULL            -- JSON
       );
+      CREATE INDEX IF NOT EXISTS audit_kind ON audit(kind, id);
+      CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit BEGIN
+        SELECT RAISE(ABORT, 'audit is append-only');
+      END;
+      CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit BEGIN
+        SELECT RAISE(ABORT, 'audit is append-only');
+      END;
       CREATE TABLE IF NOT EXISTS meta (
         key   TEXT PRIMARY KEY,
         value TEXT
@@ -834,16 +845,30 @@ module Mio
       end
     end
 
-    def add_credential_use(name:, toolset:, tool:, origin:, job_id: nil)
+    def touch_credential(name) = sync { @db.execute("UPDATE credentials SET last_used_at = ? WHERE name = ?", [now, name]) }
+
+    # --- the audit (see Audit) ------------------------------------------
+
+    # Appends one row; there is nothing to change or delete one.
+    def add_audit(kind:, detail:, session: nil, task_id: nil, tool_call_id: nil)
       sync do
-        t = now
-        @db.execute("INSERT INTO credential_uses (name, toolset, tool, origin, job_id, at) VALUES (?, ?, ?, ?, ?, ?)",
-                    [name, toolset, tool, origin, job_id, t])
-        @db.execute("UPDATE credentials SET last_used_at = ? WHERE name = ?", [t, name])
+        @db.execute("INSERT INTO audit (at, kind, session, task_id, tool_call_id, detail) VALUES (?, ?, ?, ?, ?, ?)",
+                    [now, kind, session, task_id, tool_call_id, JSON.generate(detail)])
+        @db.last_insert_row_id
       end
     end
 
-    def credential_uses(name) = sync { @db.execute("SELECT * FROM credential_uses WHERE name = ? ORDER BY id", [name]).map { row(_1) } }
+    # Audit rows in id order: of one kind (or all), those after `after`.
+    def audit(kind: nil, after: 0, limit: 1000)
+      sync do
+        rows = if kind
+          @db.execute("SELECT * FROM audit WHERE kind = ? AND id > ? ORDER BY id LIMIT ?", [kind, after, limit])
+        else
+          @db.execute("SELECT * FROM audit WHERE id > ? ORDER BY id LIMIT ?", [after, limit])
+        end
+        rows.map { |h| row(h).merge("detail" => JSON.parse(h["detail"])) }
+      end
+    end
 
     # The names of who has spoken here, and of the users: they never leave
     # the house.
