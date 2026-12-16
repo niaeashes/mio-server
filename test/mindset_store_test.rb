@@ -107,7 +107,7 @@ class MindsetStoreTest < Minitest::Test
     assert @store.seed
     assert_equal %w[assistant], @store.all.map(&:name)
     assistant = @store.get("assistant")
-    assert_equal ["inside", %w[status search_history read_messages read_recipe save_toolset save_mindset request_credential]],
+    assert_equal ["inside", %w[status read_mindsets search_history read_messages read_recipe save_toolset save_mindset request_credential]],
                  [assistant.side, assistant.tool_names]
     @store.remove("assistant")
     refute @store.seed
@@ -118,13 +118,18 @@ class MindsetStoreTest < Minitest::Test
 
   def tools = Mio::Tools.new(db: @db, mindsets: @store)
 
-  def test_status_lists_the_mindsets
-    assert_includes tools.status, "(none; no task can be carried out until a user adds one in the app)"
+  # read_mindsets lists them, each with its description; status only counts them.
+  def test_read_mindsets_lists_them_and_status_counts_them
+    assert_equal "There are no Mindsets: no task can be carried out until one is added.", tools.call("read_mindsets", {})
+    assert_includes tools.status, "# Mindsets\nnone: no task can be carried out until one is added"
     create
-    assert_includes tools.status, "- price-compare (usable): Compares prices"
+    assert_includes tools.call("read_mindsets", {}), "- price-compare (usable): Compares prices"
+    assert_includes tools.status, "# Mindsets (read them with read_mindsets)\n1 usable"
+    refute_includes tools.status, "Compares prices"
     path = File.join(@dir, "mindsets", "price-compare.md")
     File.write(path, File.read(path).sub("- tavily", "- nope"))
-    assert_includes tools.status, "- price-compare (cannot be used: toolsets: nope cannot be used"
+    assert_includes tools.call("read_mindsets", {}), "- price-compare (cannot be used: toolsets: nope cannot be used"
+    assert_includes tools.status, "0 usable, 1 cannot be used"
   end
 
   # The chat only registers what to do; it does not choose how.
@@ -151,20 +156,49 @@ class MindsetStoreTest < Minitest::Test
   def test_the_router_picks_among_the_candidates_or_none
     price = @store.get(create["name"])
     reading = Mio::Mindsets::Mindset.new(name: "reading", description: "Reads pages", toolsets: [Mio::Mindsets::FETCH])
-    assert_nil Mio::Router.new(llm: FakeLLM.new).choose({ "question" => "q" }, []) # none: nothing asked
+    assert_equal Mio::Router::NONE, Mio::Router.new(llm: FakeLLM.new).choose({ "question" => "q" }, []) # none: nothing asked
     llm = FakeLLM.new(answer("<think>kettle prices</think>price-compare"))
-    assert_same price, Mio::Router.new(llm: llm).choose({ "question" => "Price of a 2L kettle" }, [price])
+    assert_same price, Mio::Router.new(llm: llm).choose({ "question" => "Price of a 2L kettle" }, [price]).mindset
     asked = llm.requests.first[:messages]
     assert_equal Mio::Mindsets::ROUTER.prompt, asked.first["content"]
-    assert_includes asked.first["content"], "choose none"
+    assert_includes asked.first["content"], 'answer "none"'
     assert_includes asked.last["content"], "Question: Price of a 2L kettle"
     assert_includes asked.last["content"], "- price-compare: Compares prices of one product across shops"
-    assert_nil llm.requests.first[:tools]
-    assert_same reading, Mio::Router.new(llm: FakeLLM.new(answer("reading"))).choose({ "question" => "q" }, [price, reading])
-    # None, not a candidate, or no answer at all: nil.
-    assert_nil Mio::Router.new(llm: FakeLLM.new(answer("none"))).choose({ "question" => "q" }, [price, reading])
-    assert_nil Mio::Router.new(llm: FakeLLM.new(answer("chat"))).choose({ "question" => "q" }, [price, reading])
-    assert_nil Mio::Router.new(llm: FakeLLM.new).choose({ "question" => "q" }, [price, reading])
+    assert_nil llm.requests.first[:tools] # no tools given: it only picks
+    assert_equal "router", llm.requests.first[:mindset] # made as the router
+    assert_same reading, Mio::Router.new(llm: FakeLLM.new(answer("reading"))).choose({ "question" => "q" }, [price, reading]).mindset
+    # None, not a candidate, or no answer at all: no Mindset.
+    assert_equal Mio::Router::NONE, Mio::Router.new(llm: FakeLLM.new(answer("none"))).choose({ "question" => "q" }, [price, reading])
+    assert_nil Mio::Router.new(llm: FakeLLM.new(answer("chat"))).choose({ "question" => "q" }, [price, reading]).mindset
+    assert_equal Mio::Router::NONE, Mio::Router.new(llm: FakeLLM.new).choose({ "question" => "q" }, [price, reading])
+  end
+
+  # When none fits, the router looks among the recipes with its tools, and
+  # proposes one; a recipe that is not there is no proposal.
+  def test_when_none_fits_the_router_proposes_a_recipe
+    price = @store.get(create["name"])
+    tools = Mio::Tools.new(db: @db)
+    llm = FakeLLM.new(tool_call("read_recipe", {}), answer("none, recipe web-research"))
+    route = Mio::Router.new(llm: llm, tools: tools).choose({ "question" => "Tomorrow's weather in Tokyo" }, [price])
+    assert_nil route.mindset
+    assert_equal "web-research", route.recipe.name
+    assert_equal ["read_recipe"], llm.requests.first[:tools].map { _1.dig(:function, :name) } # only the router's tools
+    listed = llm.requests.last[:messages].last
+    assert_equal "tool", listed["role"]
+    assert_includes listed["content"], "- web-research: Looking things up on the Web"
+    assert_equal %w[router router], llm.requests.map { _1[:mindset] }
+    # Asked even with no candidate at all, since a recipe may fit.
+    route = Mio::Router.new(llm: FakeLLM.new(answer("none, recipe web-research")), tools: tools).choose({ "question" => "q" }, [])
+    assert_equal "web-research", route.recipe.name
+    assert_equal Mio::Router::NONE, Mio::Router.new(llm: FakeLLM.new(answer("none, recipe made-up")), tools: tools).choose({ "question" => "q" }, [])
+    # A candidate that fits comes first: no recipe then.
+    assert_equal Mio::Router::Route.new(mindset: price, recipe: nil),
+                 Mio::Router.new(llm: FakeLLM.new(answer("price-compare")), tools: tools).choose({ "question" => "q" }, [price])
+    # Past its steps it is asked once more, without tools.
+    calls = Array.new(Mio::Router::MAX_TOOL_STEPS) { tool_call("read_recipe", {}) }
+    llm = FakeLLM.new(*calls, answer("none"))
+    assert_equal Mio::Router::NONE, Mio::Router.new(llm: llm, tools: tools).choose({ "question" => "q" }, [])
+    assert_nil llm.requests.last[:tools]
   end
 
   # Nothing can carry a job out: it is not run, and its task fails saying so.
@@ -177,6 +211,12 @@ class MindsetStoreTest < Minitest::Test
     id = queue_task("again")
     task_worker(router: Mio::Router.new(llm: FakeLLM.new(answer("none")))) { raise "not run" }.run(@db.claim_job)
     assert_equal ["failed", "Mio is not set up to carry out this task yet"], @db.task(id).values_at("status", "error")
+    # The recipe the router proposes goes with it: its name and heading.
+    id = queue_task("weather")
+    router = Mio::Router.new(llm: FakeLLM.new(answer("none, recipe web-research")), tools: Mio::Tools.new(db: @db))
+    task_worker(router:) { raise "not run" }.run(@db.claim_job)
+    assert_equal "Mio is not set up to carry out this task yet. It can be set up with the recipe web-research: " \
+                 "#{Mio::Recipes.get("web-research").heading}", @db.task(id)["error"]
   end
 
   def test_a_job_runs_with_the_mindset_the_router_picked_and_keeps_it
@@ -262,7 +302,7 @@ class MindsetStoreTest < Minitest::Test
   def test_the_user_makes_changes_and_removes_them_in_the_app
     a = app
     status, body = request(a, "/api/mindsets")
-    assert_equal [200, [], %w[records events session tasks vault mindset reply skills fetch tavily], %w[local cloud]],
+    assert_equal [200, [], %w[records events session tasks vault recipes mindset reply skills fetch tavily], %w[local cloud]],
                  [status, *body.values_at("mindsets", "toolsets", "llms")]
 
     status, body = request(a, "/api/mindsets", "POST", PRICE.merge("name" => "price-compare"))

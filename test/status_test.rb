@@ -47,11 +47,9 @@ class StatusTest < Minitest::Test
     name = @documents.write(task_id: 2, question: "Elementary school winter break", markdown: "# Length of winter break\n## Conclusion\nThe body text", sources: [])
 
     out = @tools.call("status", {})
-    jobs, tasks, docs, recipes, rest = out.split("\n\n")
+    jobs, tasks, docs, rest = out.split("\n\n")
     assert_nil rest
-    # Every recipe: what Mio can be set up to do.
-    assert_equal "# Recipes (what Mio can be set up to do; setting one up is a task)\n" \
-                 "- web-research: Looking things up on the Web (search, read the pages found, answer with where it was found; the user needs to get a Tavily API key)", recipes
+    refute_includes out, "Recipes" # the router proposes one when none fits
     assert_equal "# Jobs\n1 running, 1 queued, 1 failed in the last 24 hours", jobs
     refute_includes out, "secret detail"
 
@@ -85,14 +83,19 @@ class StatusTest < Minitest::Test
     refute_includes out, "Title"
   end
 
-  def test_cut_at_3000_characters
+  # Never cut, and the Mindsets only counted: read_mindsets lists them.
+  def test_never_cut_and_the_mindsets_only_counted
     10.times { |i| task("#{"A long question" * 30}#{i}", status: "queued") }
     5.times { |i| task("Finished #{"question" * 40}#{i}", status: "failed", error: "F" * 300, finished_at: @now.iso8601(3)) }
     mindsets = Object.new
-    def mindsets.list = Array.new(40) { |i| { "name" => "m#{i}", "state" => "active", "description" => "D" * 200 } }
+    def mindsets.list = Array.new(40) { |i| { "name" => "m#{i}", "description" => "D" * 200, "error" => ("broken" if i.zero?) } }
     out = Mio::Status.new(db: @db, documents: @documents, mindsets: mindsets).text
-    assert_equal 3000, out.length
-    assert out.end_with?("\n…(rest omitted)")
+    refute_includes out, "rest omitted"
+    assert out.end_with?("# Mindsets (read them with read_mindsets)\n39 usable, 1 cannot be used")
+    refute_includes out, "m1"
+    listed = Mio::Status.mindsets(mindsets)
+    assert_includes listed, "- m0 (cannot be used: broken): #{"D" * 200}"
+    assert_includes listed, "- m39 (usable): "
   end
 
   def test_any_job_may_read_it

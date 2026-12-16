@@ -95,8 +95,9 @@ module Mio
       Agent.new(db: db, llm: llm_for, tools: tools, persona: persona, config: config, logger: logger, on_status: on_status,
                 on_record: on_record, sessions: sessions, web: WebTools.new(http: http, fetcher: fetcher))
     end
-    # Chooses the Mindset of every job but the chat, on the router's endpoint.
-    router = Router.new(llm: llm_for, logger: logger)
+    # Chooses the Mindset of every job but the chat, on the router's
+    # endpoint; proposes a recipe when none fits.
+    router = Router.new(llm: llm_for, tools: tools, logger: logger)
     workers = config.workers.each_with_index.map do |takes, i|
       logger.info("worker-#{i + 1}: takes #{takes.join(", ")}")
       Worker.new(db: db, agent_factory: factory, hub: hub, logger: logger, sessions: sessions, chats: chats,

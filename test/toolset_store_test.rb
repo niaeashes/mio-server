@@ -94,7 +94,7 @@ class ToolsetStoreTest < Minitest::Test
 
     # The Router may pick it; the job then calls the API the file describes.
     weather = @toolsets.active("weather")
-    picked = Mio::Router.new(llm: FakeLLM.new(answer("forecaster"))).choose({ "question" => "Rain in Tokyo tomorrow?" }, @mindsets.all)
+    picked = Mio::Router.new(llm: FakeLLM.new(answer("forecaster"))).choose({ "question" => "Rain in Tokyo tomorrow?" }, @mindsets.all).mindset
     assert_equal forecaster, picked
     web = Mio::WebTools.new(http: { "weather" => H::Client.new(weather) })
     result = nil
