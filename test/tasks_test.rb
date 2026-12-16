@@ -330,8 +330,8 @@ class TasksTest < Minitest::Test
                         answer("Sunny tomorrow, up to 12 degrees!"), tools: t)
     event = @db.session_records([session]).find { _1["role"] == "tool" && _1["name"] == "fetch_events" }
     body = JSON.parse(event["content"]).first
-    assert_equal ["task_finished", 1, "done", "Weather in Tokyo on December 14, 2026", "Emma"],
-                 body.values_at("kind", "task", "status", "question", "requested_by")
+    assert_equal ["task_finished", 1, "done", "Weather in Tokyo on December 14, 2026"], body.values_at("kind", "task", "status", "question")
+    refute body.key?("requested_by") # who asked is in the message it was asked in
     refute_includes event["content"], "Sunny"
     assert_includes teller.requests.first[:messages].last["content"], "task_finished" # the event, sent last
     got_task = teller.requests[1][:messages].last["content"]

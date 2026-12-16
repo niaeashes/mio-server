@@ -121,8 +121,7 @@ class MiscTest < Minitest::Test
 
   def test_tasks_and_status_api
     db = Mio::DB.new(":memory:")
-    a = db.add_task(scope: "external", proposed: { "question" => "Still proposed" },
-                    requested_by: "Emma", url_sources: { "https://ex.com/" => 1 })
+    a = db.add_task(scope: "external", proposed: { "question" => "Still proposed" }, url_sources: { "https://ex.com/" => 1 })
     b = db.add_task(scope: "external", proposed: { "question" => "Original" })
     db.cleanse_task(b["id"], { "question" => "Weather", "urls" => ["https://ex.com/"] })
     app = signed_in_app(db: db, hub: Mio::Hub.new, worker: nil, persona: persona)
@@ -131,7 +130,7 @@ class MiscTest < Minitest::Test
     tasks = get.("/api/tasks")["tasks"]
     assert_equal [b["id"], a["id"]], tasks.map { _1["id"] }
     assert_equal ["Weather", "cleansed", ["https://ex.com/"], true], tasks[0].values_at("question", "status", "urls", "cleansed")
-    assert_equal ["Still proposed", false, "Emma"], tasks[1].values_at("question", "cleansed", "requested_by")
+    assert_equal ["Still proposed", false], tasks[1].values_at("question", "cleansed")
     refute tasks.any? { _1.key?("url_sources") || _1.key?("proposed") || _1.key?("due_at") || _1.key?("kind") || _1.key?("tell") || _1.key?("queries") }
     assert_nil tasks[0]["document_title"]
 

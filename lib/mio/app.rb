@@ -33,7 +33,7 @@ module Mio
 
     TASKS = 100
     JOBS = 30
-    TASK_KEYS = %w[id scope status requested_by blocked_reason error document mindset created_at finished_at].freeze
+    TASK_KEYS = %w[id scope status blocked_reason error document mindset created_at finished_at].freeze
     JOB_KEYS = %w[id mindset priority status error created_at started_at finished_at session inferences input_tokens output_tokens
                   generation_ms].freeze
     LOGS = 200

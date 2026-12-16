@@ -53,9 +53,8 @@ module Mio
     # context[:before]: id of the oldest record the model can already see.
     # search_history only finds what lies before it; read_messages without
     # around_id reads just before it.
-    # context[:speaker]: who sent the user message being answered
-    # (create_task notes it). context[:mindset] / [:job_id]: the
-    # job; a tool outside definitions(mindset) is refused.
+    # context[:mindset] / [:job_id]: the job; a tool outside
+    # definitions(mindset) is refused.
     # context[:message_id]: the user message (record id) being answered;
     # 0 when the job answers none (an event, a job's input), and then some
     # tools are refused (from_user?). context[:session]: the session

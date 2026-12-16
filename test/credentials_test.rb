@@ -74,7 +74,7 @@ class CredentialsTest < Minitest::Test
   def test_a_value_is_entered_only_for_a_slot_that_was_asked_for
     assert_nil @store.request("unknown")
     assert_raises(C::Error) { @store.set("tavily", KEY, by: "Emma") } # not asked for
-    assert_equal "requested", @store.request("tavily", requested_by: "Emma")["status"]
+    assert_equal "requested", @store.request("tavily")["status"]
     assert_raises(C::Error) { @store.set("tavily", "", by: "Emma") }
     assert_raises(C::Error) { @store.set("tavily", "#{KEY}\r\nX-Evil: 1", by: "Emma") }
     assert_raises(C::Error) { @store.set("tavily", KEY, by: "Emma", expires_at: "tomorrow") }
@@ -162,17 +162,16 @@ class CredentialsTest < Minitest::Test
   # Asked for in a task's job: the chat hears of it as an event, with the
   # task, and the app shows a card for it. The value never goes by a model.
   def test_a_job_asks_and_the_chat_hears_of_it
-    task = @db.add_task(scope: "internal", proposed: {}, content: { "question" => "Set up search" }, status: "cleansed",
-                        requested_by: "Emma")
+    task = @db.add_task(scope: "internal", proposed: {}, content: { "question" => "Set up search" }, status: "cleansed")
     @db.queue_task(task["id"], input: "Set up search")
     job = @db.claim_job
     out = tools.call("request_credential", ABOUT, { mindset: KEYS, job_id: job["id"], message_id: 0 })
     assert_includes out, "Asked the user for tavily"
     assert_includes out, "only to https://api.tavily.com"
     listed = @store.list.first
-    assert_equal ["requested", "Emma", ABOUT["about"]], listed.values_at("status", "requested_by", "purpose")
+    assert_equal ["requested", ABOUT["about"]], listed.values_at("status", "purpose")
     assert_equal [["credential_requested", { "credential" => "tavily", "about" => ABOUT["about"], "url" => "https://app.tavily.com",
-                                             "origin" => "https://api.tavily.com", "task" => task["id"], "requested_by" => "Emma" }]],
+                                             "origin" => "https://api.tavily.com", "task" => task["id"] }]],
                  @db.events.map { _1.values_at("kind", "body") }
     assert_includes tools.status, "# Credentials (ask for one with request_credential)\n1 needed by active toolsets: 1 asked for"
   end

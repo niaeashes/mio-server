@@ -117,7 +117,6 @@ module Mio
         scope          TEXT NOT NULL,
         proposed       TEXT NOT NULL,         -- JSON
         content        TEXT,                  -- JSON
-        requested_by   TEXT,
         origin_job_id  INTEGER,               -- the chat job it was asked in
         reply_to       INTEGER,               -- the user message (records.id) it was asked after
         url_sources    TEXT,                  -- JSON {url => records.id of the user message it was pasted in}; stays inside
@@ -178,7 +177,6 @@ module Mio
         purpose      TEXT,
         status       TEXT NOT NULL,           -- requested / set / revoked
         secret       TEXT,
-        requested_by TEXT,
         requested_at TEXT NOT NULL,
         set_by       TEXT,
         set_at       TEXT,
@@ -713,15 +711,13 @@ module Mio
     # A task moves on through Tasks; see there.
 
     # url_sources: {url => message id}, where each URL of the task was pasted.
-    def add_task(scope:, proposed:, requested_by: nil, origin_job_id: nil, reply_to: nil, url_sources: nil,
-                 content: nil, status: "proposed")
+    def add_task(scope:, proposed:, origin_job_id: nil, reply_to: nil, url_sources: nil, content: nil, status: "proposed")
       sources = url_sources && !url_sources.empty? ? JSON.generate(url_sources) : nil
-      values = [scope, JSON.generate(proposed), content && JSON.generate(content), requested_by, origin_job_id, reply_to,
-                sources, status, now]
+      values = [scope, JSON.generate(proposed), content && JSON.generate(content), origin_job_id, reply_to, sources, status, now]
       sync do
         @db.execute(<<~SQL, values)
-          INSERT INTO tasks (scope, proposed, content, requested_by, origin_job_id, reply_to, url_sources, status, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          INSERT INTO tasks (scope, proposed, content, origin_job_id, reply_to, url_sources, status, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         SQL
         task_row(@db.execute("SELECT * FROM tasks WHERE id = ?", [@db.last_insert_row_id]).first)
       end
@@ -827,12 +823,12 @@ module Mio
     def credentials = sync { @db.execute("SELECT * FROM credentials ORDER BY id").map { row(_1) } }
 
     # A slot waiting for a value; asking again starts it over (no value).
-    def request_credential(name:, spec:, purpose:, requested_by: nil)
+    def request_credential(name:, spec:, purpose:)
       sync do
-        @db.execute(<<~SQL, [name, JSON.generate(spec), purpose, requested_by, now])
-          INSERT INTO credentials (name, spec, purpose, status, requested_by, requested_at) VALUES (?, ?, ?, 'requested', ?, ?)
+        @db.execute(<<~SQL, [name, JSON.generate(spec), purpose, now])
+          INSERT INTO credentials (name, spec, purpose, status, requested_at) VALUES (?, ?, ?, 'requested', ?)
           ON CONFLICT(name) DO UPDATE SET spec = excluded.spec, purpose = excluded.purpose, status = 'requested',
-            requested_by = excluded.requested_by, requested_at = excluded.requested_at, secret = NULL, set_by = NULL,
+            requested_at = excluded.requested_at, secret = NULL, set_by = NULL,
             set_at = NULL, expires_at = NULL, revoked_at = NULL
         SQL
         row(@db.execute("SELECT * FROM credentials WHERE name = ?", [name]).first)

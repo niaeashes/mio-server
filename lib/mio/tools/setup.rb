@@ -72,11 +72,9 @@ module Mio
       return "Error: about is empty: say what it is for and how the user gets one" if about.empty?
       return "Error: url must be an https URL" unless Credentials.origin(url)
       return "#{name} is already set. To replace it, a user enters a new value in the app." if @credentials.usable?(name)
-      task = task_of(context)
-      by = task&.dig("requested_by") || context[:speaker].to_s.then { _1.empty? ? nil : _1 }
-      @credentials.request(name, requested_by: by, purpose: about)
+      @credentials.request(name, purpose: about)
       @chats&.post_event("credential_requested", { "credential" => name, "about" => about, "url" => url, "origin" => slot.origin,
-                                                   "task" => task&.dig("id"), "requested_by" => by }.compact)
+                                                   "task" => task_of(context)&.dig("id") }.compact)
       "Asked the user for #{name}: the chat tells them, and they enter it in the app. " \
         "Its value is sent only to #{slot.origin}, and you will never see it."
     end

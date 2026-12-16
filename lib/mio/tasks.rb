@@ -77,9 +77,9 @@ module Mio
 
     # content: {question, urls}. url_sources: {url => message id}. Returns
     # the saved task.
-    def create(content, origin_job_id: nil, requested_by: nil, reply_to: nil, url_sources: nil)
+    def create(content, origin_job_id: nil, reply_to: nil, url_sources: nil)
       task = @db.add_task(scope: "internal", proposed: content, content: content, status: "cleansed", origin_job_id: origin_job_id,
-                          requested_by: requested_by, reply_to: reply_to, url_sources: url_sources)
+                          reply_to: reply_to, url_sources: url_sources)
       why = @rules.check(content)
       @db.set_task_history(task["id"], [why ? :internal_read : Flow.declassify(:internal_read)])
       @db.queue_task(task["id"], input: Prompts.task_input(content))
