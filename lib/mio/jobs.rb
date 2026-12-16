@@ -29,11 +29,11 @@ module Mio
     end
 
     # A session with new input is queued (a new job; a failed chat's is
-    # tried again). Its kind is the session's: a task's when a task has it,
-    # else the chat's. Returns true when it was queued now, false when it
-    # was queued or running already (a running one sees the input when it
-    # rests: rest), or is an ended task's.
-    def wake(session)
+    # tried again). chat: whether the caller knows it as the chat's (Chats);
+    # else it is a task's. Returns true when it was queued now, false when
+    # it was queued or running already (a running one sees the input when
+    # it rests: rest), or is not what it was woken as.
+    def wake(session, chat: false)
       return false unless session
       @mutex.synchronize do
         job = @jobs[session]
@@ -42,7 +42,7 @@ module Mio
           job.merge!("status" => "queued", "error" => nil)
           next true
         end
-        job = build(session) or next false
+        job = build(session, chat) or next false
         @jobs[session] = job
         true
       end
@@ -141,15 +141,16 @@ module Mio
 
     private
 
-    # Call inside @mutex. A new queued job for the session: a task's (nil
-    # when its task has ended), or the chat's.
-    def build(session)
+    # Call inside @mutex. A new queued job for the session, or nil. The
+    # chat's only when woken as the chat and no task has the session; a
+    # task's only when its task is found and has not ended. A session that
+    # is neither gets no job: never the chat's Mindset by default.
+    def build(session, chat)
       task = @db.task_of_session(session)
-      return nil if task && !DB::ACTIVE_TASK.include?(task["status"])
+      return nil if chat ? task : !(task && DB::ACTIVE_TASK.include?(task["status"]))
       @seq += 1
-      kind = task ? "task" : "chat"
-      { "session" => session, "kind" => kind, "task_id" => task&.dig("id"),
-        "mindset" => task ? "" : Mindsets::CHAT.name, "priority" => task ? "middle" : "high",
+      { "session" => session, "kind" => chat ? "chat" : "task", "task_id" => task&.dig("id"),
+        "mindset" => chat ? Mindsets::CHAT.name : "", "priority" => chat ? "high" : "middle",
         "status" => "queued", "seq" => @seq, "error" => nil }
     end
   end

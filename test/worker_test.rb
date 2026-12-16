@@ -123,6 +123,25 @@ class WorkerTest < Minitest::Test
     assert_nil @db.jobs.get(other)
   end
 
+  # A session gets the chat's job only when woken as the chat, and only if
+  # no task has it; a task's only when its task is there. Anything else
+  # gets no job, never the chat's Mindset.
+  def test_a_session_runs_only_as_what_it_is_woken_as
+    task = queue_task
+    @db.jobs.finish(task["session"])
+    refute @db.jobs.wake(task["session"], chat: true)
+    assert_nil @db.jobs.get(task["session"])
+
+    gone = queue_task("gone")
+    @db.jobs.finish(gone["session"])
+    @db.instance_variable_get(:@db).execute("DELETE FROM tasks WHERE id = ?", [gone["id"]])
+    refute @db.jobs.wake(gone["session"])
+    assert_nil @db.jobs.get(gone["session"])
+
+    assert @db.jobs.wake(gone["session"] + 100, chat: true)
+    assert_equal ["chat", Mio::Mindsets::CHAT.name], @db.jobs.get(gone["session"] + 100).values_at("kind", "mindset")
+  end
+
   def test_workers_in_mio_yml
     assert_equal [%w[high middle low]], Mio::Config.new(config_values).workers
     two = Mio::Config.new(config_values("workers" => [{ "takes" => %w[middle high] }, { "takes" => %w[low middle] }]))

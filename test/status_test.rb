@@ -25,9 +25,9 @@ class StatusTest < Minitest::Test
 
   def test_everything_in_one_call
     # What runs now: one running, one queued (a chat waiting for input has no job).
-    @db.jobs.wake(100)
+    @db.jobs.wake(100, chat: true)
     @db.jobs.claim
-    @db.jobs.wake(101)
+    @db.jobs.wake(101, chat: true)
     task("Tomorrow's weather in Tokyo", status: "queued")
     task("Elementary school winter break", status: "done", document: "2026-12-13-0002.md", finished_at: (@now - 3600).iso8601(3))
     task("Sakura Elementary School event", status: "failed", error: "no Mindset can do it", finished_at: (@now - 60).iso8601(3))
