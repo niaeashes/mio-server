@@ -109,7 +109,7 @@ module Mio
           end
         end
       end
-      "Saved toolset #{d.name} (#{d.origin}; tools: #{d.tools.keys.join(", ").then { _1.empty? ? "none yet" : _1 }}; effect: #{d.effect}" \
+      "Saved toolset #{d.name} (#{d.origin}; tools: #{d.tools.keys.join(", ").then { _1.empty? ? "none yet" : _1 }}; does: #{d.ops.join(", ")}" \
         "#{"; needs the credential #{d.slot.name}, which the user enters in the app" if d.slot}). A Mindset can name it now.#{note}"
     rescue HTTPToolset::Error => e
       "Error: #{e.message}"
@@ -122,7 +122,7 @@ module Mio
       fields = { "description" => args["description"], "prompt" => args["prompt"], "toolsets" => list_arg(args["toolsets"]).map(&:strip),
                  "llm" => args["llm"] }
       e = @mindsets.update(name, fields) || @mindsets.create(name, fields)
-      "Saved Mindset #{e["name"]} (toolsets: #{Array(e["toolsets"]).join(", ").then { _1.empty? ? "none" : _1 }}; side: #{e["side"]}). " \
+      "Saved Mindset #{e["name"]} (toolsets: #{Array(e["toolsets"]).join(", ").then { _1.empty? ? "none" : _1 }}). " \
         "A task whose question fits its description goes to it from now on."
     rescue ArgumentError => e
       "Error: #{e.message}"

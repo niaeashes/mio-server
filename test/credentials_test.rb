@@ -181,7 +181,6 @@ class CredentialsTest < Minitest::Test
     assert_includes tools.call("request_credential", ABOUT.merge("name" => "mail"), { mindset: KEYS }), "no credential named mail. The names it takes: tavily"
     assert_includes tools.call("request_credential", ABOUT.merge("about" => " "), { mindset: KEYS }), "about is empty"
     assert_includes tools.call("request_credential", ABOUT.merge("url" => "http://tavily.com"), { mindset: KEYS }), "url must be an https URL"
-    assert_equal "Error: request_credential cannot be used now", tools.call("request_credential", ABOUT, { mindset: KEYS, tainted: true })
     assert_equal "Error: request_credential cannot be used now", tools.call("request_credential", ABOUT, {}) # not the chat's
     assert_empty @db.events
     @store.request("tavily")

@@ -156,13 +156,9 @@ module Mio
               "definition" => YAML.dump(data.except(*META_KEYS)) }
         raise Error, "the file is named #{name} but defines #{data["name"].inspect}" unless data["name"] == name
         d = build(data)
-        t = d.toolset
-        e.merge("tools" => d.tools.keys, "credential" => d.slot&.name,
-                "traits" => { "egress" => t.egress.to_s, "private_input" => t.private_input,
-                              "untrusted_output" => t.untrusted_output, "effect" => t.effect.to_s },
-                "error" => nil)
+        e.merge("tools" => d.tools.keys, "credential" => d.slot&.name, "ops" => d.ops.map(&:to_s), "error" => nil)
       rescue Error => err
-        e.merge("tools" => nil, "credential" => nil, "traits" => nil, "error" => err.message)
+        e.merge("tools" => nil, "credential" => nil, "ops" => nil, "error" => err.message)
       end
 
       # type: http (the default) or mcp.

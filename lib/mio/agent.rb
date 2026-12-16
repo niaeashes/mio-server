@@ -340,9 +340,8 @@ module Mio
     def step(job, session)
       status("Thinking")
       messages, first, last_id = conversation(job, session)
-      tainted = tainted?(job, session)
       final = tool_steps(session) >= max_tool_steps || out_of_time?(job)
-      tools = final ? [] : @mindset.definitions(tainted:)
+      tools = final ? [] : @mindset.definitions
       tools = nil if tools.empty?
       messages = [{ "role" => "system", "content" => system_prompt(@mindset, chat: chat?(job)) }, *messages]
       messages << { "role" => "user", "content" => FINISH } if final && !chat?(job)
@@ -396,18 +395,16 @@ module Mio
       fn = call["function"]
       name = fn["name"]
       status(Tool.find(name)&.status || "Using a tool")
-      tainted = tainted?(job, session)
-      denied = @mindset.allowed?(name, tainted:) ? authorize(job, name, fn["arguments"]) : nil
+      denied = authorize(job, name, fn["arguments"])
       result = if denied
                  denied
                elsif @web.handles?(name, @mindset)
-                 web_tool(job, name, fn["arguments"], tainted)
+                 web_tool(job, name, fn["arguments"])
                else
                  input = latest_input(session)
                  asker = latest_user(session)
                  context = { before: first, speaker: asker&.dig("speaker_name"), mindset: @mindset, job_id: job["id"], call_id: call["id"],
-                             message_id: asker ? asker["id"] : 0, session: session,
-                             tainted: tainted, input_at: input&.dig("created_at") }
+                             message_id: asker ? asker["id"] : 0, session: session, input_at: input&.dig("created_at") }
                  Inferences.with(job_id: job["id"]) { @tools.call(name, fn["arguments"], context) }
                end
       # Its result is the users' answer, when it comes (Chats#choose,
@@ -421,23 +418,16 @@ module Mio
     # the task has done and the LLM it runs on; else why is its result.
     # What it does is added to the task's history before it runs (what went
     # out went out, whatever came of it). A job of no task (the chat) is not
-    # tracked yet.
+    # tracked yet; a tool the Mindset does not have is refused where it
+    # would run.
     def authorize(job, name, args)
       task_id = DB.task_id(job["payload"]) or return nil
-      ops = ops_of(name, args) or return nil
+      ops = @mindset.ops_for(name, args) or return nil
       history = @db.task_history(task_id)
       why = Flow.denial(history, ops, llm: llm_kind)
       return "Error: not authorized: #{why}." if why
       @db.set_task_history(task_id, Flow.after(history, ops))
       nil
-    end
-
-    # What a call does: a built-in tool's own, else its toolset's; nil
-    # for a tool the Mindset does not have (it is refused anyway).
-    def ops_of(name, args)
-      tool = Tool.find(name)
-      return tool.ops_for(args.is_a?(Hash) ? args : {}) if tool
-      @mindset.toolset(name)&.ops
     end
 
     # internal: the endpoint the job runs on is marked data: private in
@@ -450,8 +440,8 @@ module Mio
 
     # A tool that reaches the Web; what it may open from now on is kept on
     # the job (jobs.state), so a job resumed still has it.
-    def web_tool(job, name, args, tainted)
-      return "Error: #{name} cannot be used now" unless @mindset.allowed?(name, tainted:)
+    def web_tool(job, name, args)
+      return "Error: #{name} cannot be used now" unless @mindset.allowed?(name)
       state = web_state(job)
       result = @web.call(name, args, mindset: @mindset, state: state)
       @db.save_job_state(job["id"], state)
@@ -494,13 +484,6 @@ module Mio
     # Rounds of tool calls since the session's latest input.
     def tool_steps(session)
       @db.session_records([session]).reverse.take_while { !input?(_1) }.count { _1["role"] == "assistant" && _1["tool_calls"] }
-    end
-
-    # Untrusted material is in the context: the job started from it, or a
-    # tool that brings it was called (Mindsets).
-    def tainted?(job, session)
-      return true if job["tainted"].to_i == 1 || @mindset.untrusted_input
-      @db.session_records([session]).any? { _1["role"] == "tool" && _1["name"] && @mindset.taints?(_1["name"]) }
     end
 
     def normalize_call(call)

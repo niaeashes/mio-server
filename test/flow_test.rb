@@ -41,10 +41,15 @@ class FlowTest < Minitest::Test
     assert_equal %i[external_fetch], Mio::Tool.find("web_fetch").ops_for({})
   end
 
-  def test_an_http_toolset_does_what_its_traits_say
+  def test_an_http_toolset_does_what_its_file_says
     assert_equal %i[external_query], TAVILY.toolset.ops
-    assert_equal %i[internal_read external_fetch], Mio::HTTPToolset.ops_of(true, "read", "internal") # a mailbox
-    assert_equal %i[external_query external_write], Mio::HTTPToolset.ops_of(false, "world", "external")
+    assert_equal %i[external_query], Mio::HTTPToolset.ops_of({}, "") # saying nothing
+    assert_equal %i[internal_read external_fetch], Mio::HTTPToolset.ops_of({ "ops" => %w[internal_read external_fetch] }, "") # a mailbox
+    { %w[internal_read] => "written outside", %w[endorsed_query] => "cannot be given", %w[read] => "cannot be given",
+      "external_query" => "a list" }.each do |ops, why|
+      e = assert_raises(Mio::HTTPToolset::Error) { Mio::HTTPToolset.ops_of({ "ops" => ops }, "") }
+      assert_includes e.message, why
+    end
   end
 
   # --- a task's job ---
@@ -76,6 +81,19 @@ class FlowTest < Minitest::Test
     llm, id = run_as(records, tool_call("status", {}), answer("Done"))
     assert_match "Error: not authorized: internal_read cannot be done here", results(llm).first
     assert_empty @db.task_history(id)
+  end
+
+  # The user's data and the Web in one Mindset: it searches first, then
+  # reads the records; once it has, it may not search again.
+  def test_a_task_that_read_the_users_data_does_not_query_outside
+    both = Mio::Mindsets::Mindset.new(name: "both", description: "Reads and searches", toolsets: [Mio::Mindsets::RECORDS, TAVILY.toolset])
+    llm, id = run_as(both, tool_call("web_search", { "query" => "a" }), tool_call("status", {}),
+                     tool_call("web_search", { "query" => "b" }), answer("Done"))
+    first, second, third = results(llm)
+    refute_match "not authorized", first
+    refute_match "not authorized", second
+    assert_equal "Error: not authorized: external_query cannot be done after internal_read, which this task has done.", third
+    assert_equal %i[external_query internal_read], @db.task_history(id)
   end
 
   def test_an_older_db_gets_the_history_column

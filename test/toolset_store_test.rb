@@ -10,9 +10,7 @@ class ToolsetStoreTest < Minitest::Test
     name: weather
     description: Daily weather forecasts by Open-Meteo
     origin: https://api.open-meteo.com
-    traits:
-      private_input: false
-      effect: read
+    ops: [external_query]
     tools:
       - name: forecast
         description: The daily forecast for a place, given its latitude and longitude.
@@ -83,12 +81,11 @@ class ToolsetStoreTest < Minitest::Test
     status, _, body = app.call(Rack::MockRequest.env_for("/api/toolsets/proposed/weather/approve", method: "POST"))
     assert_equal 200, status
     t = JSON.parse(body.join)["toolset"]
-    assert_equal ["Ken", %w[forecast], { "egress" => "external", "private_input" => false, "untrusted_output" => true, "effect" => "read" }],
-                 t.values_at("approved_by", "tools", "traits")
+    assert_equal ["Ken", %w[forecast], %w[external_query]], t.values_at("approved_by", "tools", "ops")
     assert_includes tools.status, "- weather (active; tools: forecast)"
 
     assert_includes @mindsets.definable_names, "weather"
-    assert_equal "outside", @mindsets.create("forecaster", fields, by: "Ken")["side"]
+    assert_equal %w[external_query], @mindsets.create("forecaster", fields, by: "Ken")["may"]
     forecaster = @mindsets.get("forecaster")
     assert_equal %w[forecast], forecaster.definitions.map { _1.dig(:function, :name) }
 
@@ -113,7 +110,7 @@ class ToolsetStoreTest < Minitest::Test
       WEATHER.sub("name: forecast", "name: web_fetch") => "web_fetch are built in",
       WEATHER.sub("origin: https://", "origin: http://") => "origin",
       "just text" => "not a YAML mapping",
-      WEATHER.sub("  effect: read", "  effect: maybe") => "effect",
+      WEATHER.sub("ops: [external_query]", "ops: [maybe]") => "ops",
     }
     bad.each do |text, why|
       assert_includes assert_raises(H::Error, why) { @toolsets.propose(text) }.message, why
@@ -143,7 +140,7 @@ class ToolsetStoreTest < Minitest::Test
   def test_a_toolset_that_needs_a_key_can_ask_for_it_once_approved
     store = Mio::Credentials::Store.new(db: @db, cipher: Mio::Credentials::Cipher.new("k" * 32),
                                         slots: -> { @toolsets.active_all.filter_map(&:slot) })
-    keyed = WEATHER.sub("traits:", "credential:\n  purpose: Weather API key\n  header: X-Api-Key\n  scheme:\ntraits:")
+    keyed = WEATHER.sub("ops:", "credential:\n  purpose: Weather API key\n  header: X-Api-Key\n  scheme:\nops:")
     @toolsets.propose(keyed)
     assert_nil store.slot("weather")
     @toolsets.approve("weather", by: "Ken")
@@ -157,28 +154,25 @@ class ToolsetStoreTest < Minitest::Test
   end
 
   # A mailbox-like API: the user's data, mail written by others, at a
-  # place that holds the data already. The user grants internal by
-  # approving the file; the default is external.
+  # place the data may go (external_fetch, not external_query). The user
+  # grants that by approving the file; saying nothing is external_query.
   def test_an_internal_toolset_can_be_used_with_the_users_data
     mailbox = WEATHER.sub("name: weather", "name: mailbox").sub("name: forecast", "name: find_mail")
-                     .sub("  private_input: false", "  private_input: true\n  egress: internal")
+                     .sub("ops: [external_query]", "ops: [internal_read, external_fetch]")
     @toolsets.propose(mailbox)
-    assert_equal "internal", @toolsets.read("proposed", "mailbox").dig("traits", "egress") # shown when the user approves
+    assert_equal %w[internal_read external_fetch], @toolsets.read("proposed", "mailbox")["ops"] # shown when the user approves
     @toolsets.approve("mailbox", by: "Ken")
-    assert_equal({ "egress" => "internal", "private_input" => true, "untrusted_output" => true, "effect" => "read" },
-                 @toolsets.list.first["traits"])
+    assert_equal %w[internal_read external_fetch], @toolsets.list.first["ops"]
     @toolsets.propose(YAML.dump(TAVILY_DEFINITION))
     @toolsets.approve("tavily", by: "Ken")
 
     inside = @mindsets.create("mail-digest", { "description" => "Sums up the day's mail", "prompt" => "Sum it up.",
                                                "toolsets" => %w[mailbox], "llm" => "local" })
-    assert_equal ["inside", "internal"], [inside["side"], inside["traits"]["egress"]]
-    e = assert_raises(ArgumentError) do
-      @mindsets.create("mail-digest2", { "description" => "d", "prompt" => "p", "toolsets" => %w[mailbox tavily], "llm" => "local" })
-    end
-    assert_includes e.message, "private input, untrusted output and external egress"
-    assert_raises(H::Error) { @toolsets.propose(mailbox.sub("egress: internal", "egress: trusted")) }
-    assert_equal "external", H.new(YAML.safe_load(WEATHER)).egress
+    assert_equal %w[internal_read external_fetch], inside["may"]
+    # Beside a search, it may be made: its job may not search once it has read the mail (Flow).
+    both = @mindsets.create("mail-digest2", { "description" => "d", "prompt" => "p", "toolsets" => %w[mailbox tavily], "llm" => "local" })
+    assert_equal %w[internal_read external_fetch external_query], both["may"]
+    assert_equal %i[external_query], H.new(YAML.safe_load(WEATHER.sub("ops: [external_query]\n", ""))).ops
   end
 
   def test_the_app_reads_declines_and_retires

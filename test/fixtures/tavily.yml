@@ -6,9 +6,7 @@ credential:
   purpose: Web search (Tavily API key)
   header: Authorization
   scheme: Bearer
-traits:
-  private_input: false
-  effect: read
+ops: [external_query]
 tools:
   - name: web_search
     description: Searches the Web and returns a list of titles, URLs and summaries.

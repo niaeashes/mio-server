@@ -11,7 +11,7 @@ module Mio
   # when it is saved, or when the credential it needs is entered
   # (Store#pin_tools), and only those are offered and called. A server
   # that changes its tools later changes nothing here until they are
-  # pinned again. The server's url, the credential's header and the traits
+  # pinned again. The server's url, the credential's header and the ops
   # are the file's, as for an HTTP toolset; what comes back is always
   # untrusted, and so are the descriptions pinned from it.
   class MCPToolset
@@ -27,7 +27,7 @@ module Mio
 
     Tool = Data.define(:name, :description, :parameters)
 
-    attr_reader :name, :description, :url, :origin, :slot, :private_input, :effect, :egress, :tools
+    attr_reader :name, :description, :url, :origin, :slot, :ops, :tools
 
     def initialize(data, source: nil)
       where = source ? "#{source}: " : ""
@@ -39,7 +39,7 @@ module Mio
       u = (URI.parse(@url) rescue nil)
       raise Error, "#{where}url: https://host[:port]/path, without a query" unless @origin && u && u.query.nil? && u.fragment.nil?
       @slot = HTTPToolset.slot_of(data, name: @name, origin: @origin, where: where)
-      @private_input, @effect, @egress = HTTPToolset.traits_of(data, where)
+      @ops = HTTPToolset.ops_of(data, where)
       list = data["tools"] || []
       raise Error, "#{where}tools: a list" unless list.is_a?(Array)
       @tools = list.map { tool(_1, where) }.to_h { [_1.name, _1] }
@@ -67,9 +67,7 @@ module Mio
 
     # As a Mindsets::Toolset.
     def toolset
-      Mindsets::Toolset.new(name: @name, tools: @tools.keys, egress: @egress.to_sym, private_input: @private_input,
-                            untrusted_output: true, effect: @effect.to_sym, credentials: @slot ? [@slot.name] : [],
-                            definitions: definitions, ops: HTTPToolset.ops_of(@private_input, @effect, @egress))
+      Mindsets::Toolset.new(name: @name, tools: @tools.keys, credentials: @slot ? [@slot.name] : [], definitions: definitions, ops: @ops)
     end
 
     # Talks to the server: one session (initialize, then the request) for

@@ -43,12 +43,10 @@ module Mio
     end
 
     # The tools a job with this Mindset (or the built-in one of this name)
-    # may use, narrowed by taint. A job started from untrusted input is
-    # tainted from the start: it may look, but may not change anything nor
-    # start another task (no chains of tasks).
-    def definitions(mindset = Mindsets::CHAT, tainted: false) = self.class.mindset(mindset).definitions(tainted:)
+    # has. Whether a task's call may run is the Agent's to authorize (Flow).
+    def definitions(mindset = Mindsets::CHAT) = self.class.mindset(mindset).definitions
 
-    def allowed?(name, mindset, tainted: false) = self.class.mindset(mindset).allowed?(name, tainted:)
+    def allowed?(name, mindset) = self.class.mindset(mindset).allowed?(name)
 
     def self.mindset(m) = m.is_a?(Mindsets::Mindset) ? m : (Mindsets.built_in(m) or raise ArgumentError, "mindset #{m} is unknown")
 
@@ -60,8 +58,7 @@ module Mio
     # job; a tool outside definitions(mindset) is refused.
     # context[:message_id]: the user message (record id) being answered;
     # 0 when the job answers none (an event, a job's input), and then some
-    # tools are refused (from_user?). context[:tainted]: untrusted
-    # material came into the job (Mindsets). context[:session]: the session
+    # tools are refused (from_user?). context[:session]: the session
     # the job runs in (join_previous_session, fetch_events).
     # context[:input_at]: when the input being answered came (create_task's
     # limit is per reply).
@@ -70,7 +67,7 @@ module Mio
       args ||= {}
       tool = Tool.find(name)
       return "Error: unknown tool #{name}" unless tool&.handler
-      return "Error: #{name} cannot be used now" unless allowed?(name, context[:mindset] || Mindsets::CHAT, tainted: context[:tainted])
+      return "Error: #{name} cannot be used now" unless allowed?(name, context[:mindset] || Mindsets::CHAT)
       instance_exec(args, context, &tool.handler)
     rescue JSON::ParserError
       "Error: the arguments cannot be read as JSON"

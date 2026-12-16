@@ -19,9 +19,9 @@ module Mio
   # Two rules belong to tasks:
   # - external: cleansed before anything goes out (to be written again;
   #   every task is internal for now: Privacy).
-  # - a job that reads untrusted input is given no tool that changes
-  #   anything: see Mindsets (taint; REPORT starts tainted). What it writes
-  #   is an unchecked document.
+  # - what a task's job may do follows from what it has done (Flow): once
+  #   it has brought in what was written outside, it changes nothing of
+  #   Mio's nor anything outside. What it writes is an unchecked document.
   module Tasks
     SCOPES = %w[external internal].freeze
     STATUS_WORDS = { "proposed" => "proposed", "cleansed" => "checked", "queued" => "queued", "running" => "running",

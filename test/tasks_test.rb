@@ -278,14 +278,14 @@ class TasksTest < Minitest::Test
   end
 
   # Only a task's job asks; what comes back is the users' own words, so a
-  # Mindset that also reads the outside and sends there may not have it.
+  # job that has asked may not send what the model writes outside.
   def test_only_a_tasks_job_asks
     t = asking_tools
     assert_includes t.call("ask_user", { "question" => "q" }, { mindset: "chat" }), "cannot be used now"
     assert_includes t.call("ask_user", { "question" => "q" }, { mindset: ASKER }), "only in a task's job"
-    assert_raises(ArgumentError) do
-      Mio::Mindsets::Mindset.new(name: "leaky", toolsets: [Mio::Mindsets::ASK, TAVILY.toolset, Mio::Mindsets::FETCH])
-    end
+    leaky = Mio::Mindsets::Mindset.new(name: "leaky", toolsets: [Mio::Mindsets::ASK, TAVILY.toolset, Mio::Mindsets::FETCH])
+    assert_match "external_query cannot be done after internal_read",
+                 Mio::Flow.denial(leaky.ops_for("ask_user"), leaky.ops_for("web_search"), llm: :internal)
   end
 
   # --- the whole round ---------------------------------------------------------
@@ -373,13 +373,13 @@ class TasksTest < Minitest::Test
                  [out.lines.first.chomp, *out.lines.drop(1).map { _1.split(": ", 2).last.split("  <-").first.chomp }]
   end
 
-  # Once untrusted material is in the context, whatever the Mindset, no tool
-  # that changes anything is left; untainted, the tools are the Mindset's.
-  def test_untrusted_jobs_get_no_tool_that_changes_anything
-    t = tools
-    assert_equal %w[status read_mindsets fetch_events search_history read_messages load_skill],
-                 t.definitions("chat", tainted: true).map { _1.dig(:function, :name) }
-    assert_includes t.definitions("chat").map { _1.dig(:function, :name) }, "create_task"
+  # Once a task has read what was written outside, it changes nothing of
+  # Mio's, whatever its Mindset; it may still write inside.
+  def test_a_task_that_read_pages_changes_nothing_of_mios
+    m = Mio::Mindsets::Mindset.new(name: "m", toolsets: [Mio::Mindsets::FETCH, Mio::Mindsets::MINDSET, Mio::Mindsets::TASKS])
+    read = m.ops_for("web_fetch", { "url" => "https://w.example/" })
+    assert_match "meta_write cannot be done after external_fetch", Mio::Flow.denial(read, m.ops_for("save_mindset"), llm: :internal)
+    assert_nil Mio::Flow.denial(read, m.ops_for("create_task"), llm: :internal)
   end
 
   def test_a_failed_task_is_told

@@ -240,8 +240,6 @@ class SessionsTest < Minitest::Test
     s1 = @db.previous_chat_session(s2)["id"]
     assert_nil @sessions.joinable_previous(s1) # nothing before the first
     refute_includes @tools.call("join_previous_session", {}, { message_id: 0, session: s2 }), "Joined the previous session"
-    refute_includes @tools.call("join_previous_session", {}, { message_id: 0, tainted: true, session: s2 }), "Joined the previous session"
-    refute(@tools.definitions("chat", tainted: true).any? { _1.dig(:function, :name) == "join_previous_session" })
     assert(@tools.definitions("chat").any? { _1.dig(:function, :name) == "join_previous_session" })
     assert_nil @db.session_continues(s2)
     assert_includes @tools.call("join_previous_session", {}, { session: s2 }), "Joined the previous session"

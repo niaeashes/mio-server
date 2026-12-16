@@ -13,9 +13,7 @@ class MCPToolsetTest < Minitest::Test
     url: https://mcp.example.com/mcp/
     credential:
       purpose: Web search key
-    traits:
-      private_input: false
-      effect: read
+    ops: [external_query]
   YAML
 
   LISTED = [
@@ -115,7 +113,7 @@ class MCPToolsetTest < Minitest::Test
     assert_equal M::MAX_DESCRIPTION_CHARS, d.tools["ping"].description.length # what the server says is cut
     assert_equal({ "type" => "object", "properties" => {} }, d.tools["ping"].parameters)
     assert_includes @toolsets.read("active", "search")["definition"], "name: web-search" # pinned in the file
-    assert_equal ["external", false, true, "read"], d.toolset.then { [_1.egress.to_s, _1.private_input, _1.untrusted_output, _1.effect.to_s] }
+    assert_equal %i[external_query], d.toolset.ops
 
     # A job calls it: one session each time.
     server.seen.clear
@@ -191,7 +189,7 @@ class MCPToolsetTest < Minitest::Test
     bad = {
       DEFINITION.sub("https://mcp.example.com/mcp/", "http://mcp.example.com/mcp/") => "url",
       DEFINITION.sub("/mcp/", "/mcp/?key=1") => "without a query",
-      DEFINITION.sub("  effect: read", "  effect: maybe") => "effect",
+      DEFINITION.sub("ops: [external_query]", "ops: [maybe]") => "ops",
       "#{DEFINITION}tools:\n  - name: \"a b\"\n" => "not a tool name",
       "#{DEFINITION}tools:\n  - name: a\n    parameters: { type: string }\n" => "an object schema",
     }
