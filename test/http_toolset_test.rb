@@ -158,6 +158,56 @@ class HTTPToolsetTest < Minitest::Test
     assert_equal ["https://open.example/a"], fetcher.urls
   end
 
+  # The recipe web-research's definition named name.
+  def from_recipe(name)
+    text = Mio::Recipes.read("web-research").scan(/```yaml\n(.*?)```/m).flatten.find { _1.start_with?("name: #{name}\n") }
+    H.new(YAML.safe_load(text))
+  end
+
+  def client_of(d, key)
+    store = Mio::Credentials::Store.new(db: Mio::DB.new(":memory:"), cipher: Mio::Credentials::Cipher.new("k" * 32), slots: [d.slot])
+    store.request(d.name)
+    store.set(d.name, key, by: "Emma")
+    H::Client.new(d, credentials: store)
+  end
+
+  # Exa's key goes bare in x-api-key; the start of each page's text comes back.
+  def test_the_recipes_exa_search
+    d = from_recipe("exa")
+    assert_equal ["exa", "https://api.exa.ai", "x-api-key", nil], [d.slot.name, d.slot.origin, d.slot.header, d.slot.scheme]
+    assert_equal %w[exa_search], d.tools.keys
+    reply = JSON.generate(requestId: "r", results: [{ title: "Weather", url: "https://w.example/", publishedDate: "2026-12-01T00:00:00.000Z",
+                                                      text: "Sunny #{"Clear " * 100}" }])
+    hosts, sent = with_http(reply) do
+      got = client_of(d, "exa-key-0123456789").call("exa_search", { "query" => "tokyo weather" })
+      assert_equal [["Weather", "https://w.example/", "2026-12-01T00:00:00.000Z"]], got.map { _1.values_at("title", "url", "published") }
+      assert got.first["content"].end_with?("\n…(rest omitted)")
+    end
+    assert_equal [["api.exa.ai", 443]], hosts
+    req = sent.first
+    assert_equal ["POST", "/search", "exa-key-0123456789", nil], [req.method, req.path, req["x-api-key"], req["Authorization"]]
+    assert_equal({ "query" => "tokyo weather", "type" => "auto", "numResults" => 5, "contents" => { "text" => { "maxCharacters" => 1000 } } },
+                 JSON.parse(req.body))
+  end
+
+  # Brave's key goes bare in X-Subscription-Token; results are under web.
+  def test_the_recipes_brave_search
+    d = from_recipe("brave")
+    assert_equal ["brave", "https://api.search.brave.com", "X-Subscription-Token", nil],
+                 [d.slot.name, d.slot.origin, d.slot.header, d.slot.scheme]
+    assert_equal %w[brave_search], d.tools.keys
+    reply = JSON.generate(type: "search", web: { type: "search", results: [{ title: "Weather", url: "https://w.example/",
+                                                                                description: "Sunny all day.", age: "2 days ago" }] })
+    hosts, sent = with_http(reply) do
+      got = client_of(d, "brave-key-0123456789").call("brave_search", { "query" => "tokyo weather" })
+      assert_equal [{ "title" => "Weather", "url" => "https://w.example/", "age" => "2 days ago", "content" => "Sunny all day." }], got
+    end
+    assert_equal [["api.search.brave.com", 443]], hosts
+    req = sent.first
+    assert_equal ["GET", "/res/v1/web/search?q=tokyo+weather&count=5&text_decorations=false", "brave-key-0123456789"],
+                 [req.method, req.path, req["X-Subscription-Token"]]
+  end
+
   def test_private_input_and_effect_are_the_files
     d = H.new(definition("traits" => { "private_input" => true, "effect" => "world" }))
     t = d.toolset
