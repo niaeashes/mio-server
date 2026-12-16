@@ -404,7 +404,7 @@ module Mio
                else
                  input = latest_input(session)
                  asker = latest_user(session)
-                 context = { before: first, speaker: asker&.dig("speaker_name"), mindset: @mindset, job_id: job["id"], call_id: call["id"],
+                 context = { before: first, speaker: asker&.dig("speaker_name"), mindset: @mindset, job_id: job["id"],
                              message_id: asker ? asker["id"] : 0, session: session, input_at: input&.dig("created_at") }
                  Inferences.with(job_id: job["id"]) { @tools.call(name, fn["arguments"], context) }
                end

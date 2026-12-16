@@ -244,9 +244,8 @@ class TasksTest < Minitest::Test
     run_task_job(asking, t)
     job = @db.task_job(1)
     assert_equal %w[running waiting], [@db.task(1)["status"], job["status"]]
-    call = @db.session_records([job["session"]]).find { _1["tool_calls"] }["tool_calls"][0]
     event = @db.events.find { _1["kind"] == "task_question" }
-    assert_equal [1, "Which service: Tavily (free) or Exa ($10 free a month)?", call["id"]], event["body"].values_at("task", "question", "call")
+    assert_equal({ "task" => 1, "asks_the_users" => "Which service: Tavily (free) or Exa ($10 free a month)?" }, event["body"])
     assert_includes t.get_task(1), "Waiting for the users' answer to: Which service: Tavily (free) or Exa ($10 free a month)?"
 
     # Only the chat answers, and only a task that waits.
