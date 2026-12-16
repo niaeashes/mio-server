@@ -109,6 +109,20 @@ class WorkerTest < Minitest::Test
     assert_equal "waiting", @chats.state["state"]
   end
 
+  # A task's job whose task cannot be read fails and goes: it is not kept
+  # failed as a chat is, to run again whenever its session is woken.
+  def test_a_tasks_job_whose_task_is_gone_goes
+    task = queue_task
+    @db.instance_variable_get(:@db).execute("DELETE FROM tasks WHERE id = ?", [task["id"]])
+    worker(%w[middle]).send(:tick)
+    assert_nil @db.jobs.get(task["session"])
+    # Only the chat's job stays failed.
+    other = queue_task("another")["session"]
+    @db.jobs.claim
+    @db.jobs.fail(other, "x")
+    assert_nil @db.jobs.get(other)
+  end
+
   def test_workers_in_mio_yml
     assert_equal [%w[high middle low]], Mio::Config.new(config_values).workers
     two = Mio::Config.new(config_values("workers" => [{ "takes" => %w[middle high] }, { "takes" => %w[low middle] }]))

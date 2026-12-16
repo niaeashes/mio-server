@@ -94,10 +94,12 @@ module Mio
     def finish(session) = @mutex.synchronize { @jobs.delete(session) }
 
     # A chat that failed stays failed (the status shows it) until new
-    # input wakes it.
+    # input wakes it. A task's job that failed is gone: its task says how
+    # it ended.
     def fail(session, error)
       @mutex.synchronize do
         job = @jobs[session] or next
+        next @jobs.delete(session) unless job["kind"] == "chat"
         job.merge!("status" => "failed", "error" => error)
       end
     end
