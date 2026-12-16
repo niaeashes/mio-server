@@ -73,6 +73,34 @@ class MiscTest < Minitest::Test
     assert sub.empty?
   end
 
+  # The chat's ask_choice is answered by POST /api/choices: the choice is
+  # the call's result, and the chat is woken to go on from it.
+  def test_post_choice_answers_the_chats_ask_choice
+    db = Mio::DB.new(":memory:")
+    worker = Struct.new(:woken) { def wake = self.woken = true; def publish_status; end }.new
+    app = signed_in_app(db: db, hub: Mio::Hub.new, worker: worker, persona: persona)
+    post = lambda do |path, body|
+      status, _, res = app.call(Rack::MockRequest.env_for(path, method: "POST", input: JSON.generate(body)))
+      [status, JSON.parse(res.join)]
+    end
+    post.("/api/messages", { content: "Set it up?" })
+    job = db.claim_job
+    options = [{ "name" => "tavily", "label" => "Tavily" }, { "name" => "exa", "label" => "Exa" }]
+    call = { "id" => "c1", "function" => { "name" => "ask_choice", "arguments" => { "question" => "Which?", "options" => options } } }
+    db.add_record(session_id: job["session"], job_id: job["id"], role: "assistant", content: "", tool_calls: [call])
+    db.rest_chat(job["id"], job["session"], awaiting: Mio::Records.awaited_call(db.session_records([job["session"]])))
+    worker.woken = false
+
+    assert_equal 422, post.("/api/choices", { tool_call_id: "c1", choice: "brave" })[0]
+    assert_equal 409, post.("/api/choices", { tool_call_id: "c2", choice: "exa" })[0]
+    status, res = post.("/api/choices", { tool_call_id: "c1", choice: "exa" })
+    assert_equal 201, status
+    assert_equal ["tool", "c1", "ask_choice", "Emma chose exa."], res["record"].values_at("role", "tool_call_id", "name", "content")
+    assert worker.woken
+    assert_equal "queued", db.job(job["id"])["status"]
+    assert_equal 409, post.("/api/choices", { tool_call_id: "c1", choice: "tavily" })[0] # answered already
+  end
+
   # The chat's records: the latest, after an id, or one session's (any kind).
   def test_records_api
     db = Mio::DB.new(":memory:")

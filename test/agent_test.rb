@@ -60,7 +60,7 @@ class AgentTest < Minitest::Test
     # Same system prompt and tools in every request.
     assert_equal 1, llm.requests.map { _1[:messages].first }.uniq.size
     assert llm.requests.all? { _1[:tools] == Mio::Mindsets::CHAT.definitions }
-    assert_equal %w[status read_mindsets search_history read_messages fetch_events join_previous_session create_task get_task reply load_skill],
+    assert_equal %w[status read_mindsets search_history read_messages fetch_events join_previous_session create_task get_task reply ask_choice load_skill],
                  Mio::Mindsets::CHAT.tool_names
     system = llm.requests.first[:messages].first["content"]
     assert_includes system, "Reply in your own voice, as yourself. About 80 characters; at most 160."
@@ -337,5 +337,102 @@ class AgentTest < Minitest::Test
     refute Mio::Records.said_in_chat?(records[4])
     assert Mio::Records.said_in_chat?(records[1])
     assert_equal [], JSON.parse(@tools.call("fetch_events", {}, { mindset: "chat", session: session })) # delivered once
+  end
+
+  # --- ask_choice ---
+
+  CHOICE = { "question" => "Which web search service?", "recommended" => "tavily", "why" => "free without a card",
+             "options" => [{ "name" => "tavily", "label" => "Tavily", "about" => "1,000 free searches a month" },
+                           { "name" => "exa", "label" => "Exa", "about" => "$10 free a month" },
+                           { "name" => "none", "label" => "Not now" }] }.freeze
+
+  def call_of(rec) = rec["tool_calls"].find { _1.dig("function", "name") == "ask_choice" }
+
+  # The call has no result until the users choose: nothing goes on, the
+  # chat waits. Their choice is its result, and the chat goes on from it.
+  def test_ask_choice_waits_for_the_users_and_their_choice_is_its_result
+    say(@chats, "Set it up?")
+    llm = FakeLLM.new(tool_call("ask_choice", CHOICE))
+    assert_nil agent(llm).run(job = claim)
+    records = @db.session_records([session])
+    assert_equal %w[user assistant], records.map { _1["role"] } # no result: no step after it
+    call = call_of(records[1])
+    assert_equal CHOICE, call.dig("function", "arguments") # as the model gave it: the app draws it
+    assert_equal call["id"], Mio::Records.awaited_call(records)["id"]
+    assert_equal "waiting", @db.rest_chat(job["id"], session, awaiting: Mio::Records.awaited_call(records))
+    refute @chats.pending?(@db.job(job["id"]))
+
+    # Not an option, or not the call it waits for: refused, nothing recorded.
+    assert_raises(Mio::Chats::NoOption) { @chats.choose(call["id"], "brave", speaker_name: "Emma") }
+    assert_raises(Mio::Chats::Error) { @chats.choose("other", "exa", speaker_name: "Emma") }
+    rec = @chats.choose(call["id"], "exa", speaker_name: "Emma")
+    assert_equal ["tool", call["id"], "ask_choice", "Emma chose exa."], rec.values_at("role", "tool_call_id", "name", "content")
+    assert_equal "queued", @db.job(job["id"])["status"] # woken
+    assert_nil Mio::Records.awaited_call(@db.session_records([session]))
+    assert_raises(Mio::Chats::Error) { @chats.choose(call["id"], "tavily", speaker_name: "Ken") } # once
+
+    goes_on = FakeLLM.new(answer("Exa it is."))
+    assert_equal "Exa it is.", agent(goes_on).run(claim)
+    assert_equal %w[system user assistant tool], goes_on.requests.first[:messages].map { _1["role"] }
+    assert_equal "Emma chose exa.", goes_on.requests.first[:messages].last["content"]
+  end
+
+  # Writing instead of choosing answers it too: the call gets NOT_CHOSEN
+  # (a Tool Result, as every call has), then the message is read.
+  def test_a_message_instead_of_a_choice_closes_it
+    say(@chats, "Set it up?")
+    agent(FakeLLM.new(tool_call("ask_choice", CHOICE))).run(job = claim)
+    @db.rest_chat(job["id"], session, awaiting: Mio::Records.awaited_call(@db.session_records([session])))
+    say(@chats, "Actually, never mind")
+    assert_equal "queued", @db.job(job["id"])["status"]
+    llm = FakeLLM.new(answer("All right."))
+    agent(llm).run(claim)
+    roles = @db.session_records([session]).map { [_1["role"], _1["content"]] }
+    assert_equal ["tool", Mio::Agent::NOT_CHOSEN], roles[3]
+    # Sent in the order a model takes it: the call, its result, then the message.
+    assert_equal %w[system user assistant tool user], llm.requests.first[:messages].map { _1["role"] }
+    assert_raises(Mio::Chats::Error) { @chats.choose(call_of(@db.session_records([session])[1])["id"], "exa") }
+  end
+
+  # Events wait while the users choose: nothing may come between the call
+  # and its result. The chat waits for the choice, and is not woken again
+  # and again by them.
+  def test_events_wait_while_the_users_choose
+    say(@chats, "Set it up?")
+    agent(FakeLLM.new(tool_call("ask_choice", CHOICE))).run(job = claim)
+    @chats.post_event("task_finished", { "task" => 1, "status" => "done" })
+    assert_nil agent(FakeLLM.new).run(job) # woken by the event: nothing to do yet, no model call
+    assert_equal %w[user assistant], @db.session_records([session]).map { _1["role"] }
+    choice = Mio::Records.awaited_call(@db.session_records([session]))
+    @db.requeue_running
+    job = claim
+    assert_equal "waiting", @db.rest_chat(job["id"], session, awaiting: choice) # the event does not queue it
+    @chats.choose(choice["id"], "tavily")
+    llm = FakeLLM.new(answer("Tavily, then."), answer(Mio::Prompts::NOTHING_TO_SAY))
+    agent(llm).run(claim)
+    # The choice right after its call, then the event, then the answer.
+    roles = @db.session_records([session]).map { [_1["role"], _1["name"]] }
+    assert_equal [["user", nil], ["assistant", nil], ["tool", "ask_choice"], ["assistant", nil], ["tool", "fetch_events"], ["assistant", nil]],
+                 roles
+  end
+
+  # Only the chat asks; a call that is not whole gets an error at once.
+  def test_ask_choice_is_checked
+    chat = { mindset: "chat" }
+    assert_equal Mio::Tools::AWAIT, @tools.call("ask_choice", CHOICE, chat)
+    {
+      CHOICE.merge("question" => " ") => "question is empty",
+      CHOICE.merge("options" => CHOICE["options"].first(1)) => "a list of 2 to",
+      CHOICE.merge("options" => [{ "name" => "A b", "label" => "x" }, { "name" => "c", "label" => "y" }]) => "each needs a name",
+      CHOICE.merge("options" => [{ "name" => "a" }, { "name" => "c", "label" => "y" }]) => "each needs a name",
+      CHOICE.merge("options" => [{ "name" => "a", "label" => "x" }, { "name" => "a", "label" => "y" }]) => "must differ",
+      CHOICE.merge("recommended" => "brave") => "recommended",
+    }.each { |args, why| assert_includes @tools.call("ask_choice", args, chat), why }
+    other = Mio::Mindsets::Mindset.new(name: "other", toolsets: [Mio::Mindsets::REPLY])
+    assert_includes @tools.call("ask_choice", CHOICE, { mindset: other }), "only in the chat"
+    # In a chat's turn, the error is its result, and the turn goes on.
+    say(@chats, "Set it up?")
+    llm = FakeLLM.new(tool_call("ask_choice", CHOICE.merge("options" => [])), answer("Never mind."))
+    assert_equal "Never mind.", agent(llm).run(claim)
   end
 end

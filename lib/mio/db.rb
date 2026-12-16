@@ -433,9 +433,11 @@ module Mio
     # A chat done with its run: queued again when there is input it has not
     # answered (its session ends with a user message or a tool result, or
     # an event waits), else waiting; decided and set in one statement, so
-    # nobody sees it waiting with input left. Returns the new status, or nil
-    # when it was not running.
-    def rest_chat(id, session_id)
+    # nobody sees it waiting with input left. awaiting: the call it waits
+    # on for the users' answer (Records.awaited_call): see rest_awaiting.
+    # Returns the new status, or nil when it was not running.
+    def rest_chat(id, session_id, awaiting: nil)
+      return rest_awaiting(id, session_id, awaiting) if awaiting
       sync do
         @db.execute(<<~SQL, [session_id, session_id, now, id])
           UPDATE jobs SET finished_at = ?3, status = CASE
@@ -443,6 +445,25 @@ module Mio
               OR EXISTS (SELECT 1 FROM events WHERE session_id IS NULL) THEN 'queued'
             ELSE 'waiting' END
           WHERE id = ?4 AND status = 'running'
+        SQL
+        @db.changes == 1 ? @db.get_first_value("SELECT status FROM jobs WHERE id = ?", [id]) : nil
+      end
+    end
+
+    # A job that waits for the users' answer to `call`
+    # (Records.awaited_call): only that answer is input to it (the
+    # call's result, or a user message after it), whatever else waits.
+    # Waiting until it comes; queued when it came while the job ran.
+    # Decided and set in one statement, as rest_chat. Returns the new
+    # status, or nil when it was not running.
+    def rest_awaiting(id, session_id, call)
+      sync do
+        @db.execute(<<~SQL, [session_id, call["record_id"], call["id"], now, id])
+          UPDATE jobs SET finished_at = ?4, status = CASE
+            WHEN EXISTS (SELECT 1 FROM records WHERE session_id = ?1 AND id > ?2 AND role = 'user')
+              OR EXISTS (SELECT 1 FROM records WHERE session_id = ?1 AND role = 'tool' AND tool_call_id = ?3) THEN 'queued'
+            ELSE 'waiting' END
+          WHERE id = ?5 AND status = 'running'
         SQL
         @db.changes == 1 ? @db.get_first_value("SELECT status FROM jobs WHERE id = ?", [id]) : nil
       end

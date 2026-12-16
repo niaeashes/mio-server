@@ -10,6 +10,13 @@ module Mio
   # with create_task.
   # Each returns plain text for a "tool" message.
   class Tools
+    # What ask_choice gives when its call is to wait for the users: no
+    # result now; the result is their choice (Chats#choose).
+    AWAIT = Object.new.freeze
+
+    MAX_OPTIONS = 6
+    OPTION_NAME = /\A[a-z0-9][a-z0-9_-]{0,39}\z/
+
     DEFINITIONS = [
       {
         type: "function",
@@ -22,6 +29,33 @@ module Mio
             type: "object",
             properties: { text: { type: "string", description: "The message, as it is to be shown to them" } },
             required: %w[text],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "ask_choice",
+          description: "Asks the users to choose one of a few options, and waits for it: the app shows the question with a button for each option, " \
+                       "and the option they choose is this call's result. Nothing goes on until they choose (or write a message instead). " \
+                       "Put in each option what they need to know to choose (what it is, what it costs them). Do not ask the same in words too.",
+          parameters: {
+            type: "object",
+            properties: {
+              question: { type: "string", description: "What they are to choose, as a question" },
+              options: { type: "array", description: "2 to #{MAX_OPTIONS} options", items: {
+                type: "object",
+                properties: {
+                  name: { type: "string", description: "Its name, the result when it is chosen: lowercase letters, digits, - and _" },
+                  label: { type: "string", description: "What its button says" },
+                  about: { type: "string", description: "What it is and what it costs them, in a sentence or two (optional)" },
+                },
+                required: %w[name label],
+              } },
+              recommended: { type: "string", description: "The name of the option you recommend (optional)" },
+              why: { type: "string", description: "Why you recommend it, in a sentence (with recommended)" },
+            },
+            required: %w[question options],
           },
         },
       },
@@ -213,7 +247,7 @@ module Mio
       "fetch_events" => "Checking what happened",
       "read_recipe" => "Reading a recipe", "save_toolset" => "Saving a toolset",
       "save_mindset" => "Saving a Mindset", "load_skill" => "Reading a skill",
-      "reply" => "Replying",
+      "reply" => "Replying", "ask_choice" => "Asking to choose",
     }.freeze
 
     MAX_QUESTION_CHARS = 200
@@ -296,6 +330,7 @@ module Mio
       when "save_mindset" then save_mindset(args)
       when "load_skill" then load_skill(args["name"].to_s.strip)
       when "reply" then reply(args["text"].to_s, context)
+      when "ask_choice" then ask_choice(args, context)
       end
     rescue JSON::ParserError
       "Error: the arguments cannot be read as JSON"
@@ -479,6 +514,25 @@ module Mio
       return "Error: text is empty" if text.strip.empty? || Records.silent?(text)
       "Sent to the users. Your turn goes on: call the tool for what you told them you would do. When nothing is left to do or say, " \
         "answer only #{Prompts::NOTHING_TO_SAY} (nothing more is sent)."
+    end
+
+    # The call waits for the users (AWAIT) when it is whole; else an error
+    # result, and the model may ask again.
+    def ask_choice(args, context)
+      return "Error: ask_choice works only in the chat" unless self.class.chat?(context)
+      return "Error: question is empty" if args["question"].to_s.strip.empty?
+      options = args["options"]
+      options = (JSON.parse(options) rescue nil) if options.is_a?(String)
+      unless options.is_a?(Array) && (2..MAX_OPTIONS).cover?(options.size)
+        return "Error: options: a list of 2 to #{MAX_OPTIONS} options, each {name, label, about}"
+      end
+      names = options.map { _1.is_a?(Hash) ? _1["name"].to_s : "" }
+      bad = options.find { !_1.is_a?(Hash) || !OPTION_NAME.match?(_1["name"].to_s) || _1["label"].to_s.strip.empty? }
+      return "Error: options: each needs a name (lowercase letters, digits, - and _) and a label" if bad
+      return "Error: options: the names must differ" unless names.uniq.size == names.size
+      rec = args["recommended"].to_s
+      return "Error: recommended: the name of one of the options" unless rec.empty? || names.include?(rec)
+      AWAIT
     end
 
     def load_skill(name)
