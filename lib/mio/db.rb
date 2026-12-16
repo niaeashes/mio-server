@@ -219,7 +219,12 @@ module Mio
 
     def now = Time.now.iso8601(3)
 
-    def sync(&) = @mutex.synchronize(&)
+    # Reentrant, so that atomically can call the DB's own methods.
+    def sync(&) = @mutex.owned? ? yield : @mutex.synchronize(&)
+
+    # Runs the block, calls of this DB in it included, as one transaction:
+    # all of it is written, or none (a change and its audit row, Audit).
+    def atomically(&) = sync { tx(&) }
 
     # --- records (see Records) ----------------------------------------------
 
@@ -229,7 +234,7 @@ module Mio
                    speaker_name: nil, user_id: nil, job_id: nil)
       calls = tool_calls && !tool_calls.empty? ? JSON.generate(tool_calls) : nil
       sync do
-        @db.transaction do
+        tx do
           seq = @db.get_first_value("SELECT COALESCE(MAX(seq), 0) + 1 FROM records WHERE session_id = ?", [session_id])
           @db.execute(<<~SQL, [session_id, seq, role, content, calls, tool_call_id, name, speaker, speaker_name, user_id, job_id, now])
             INSERT INTO records (session_id, seq, role, content, tool_calls, tool_call_id, name, speaker, speaker_name, user_id,
@@ -371,7 +376,7 @@ module Mio
     def take_events(session_id)
       sync do
         rows = []
-        @db.transaction do
+        tx do
           rows = @db.execute("SELECT * FROM events WHERE session_id IS NULL ORDER BY id")
           @db.execute("UPDATE events SET session_id = ?, delivered_at = ? WHERE session_id IS NULL AND id <= ?",
                       [session_id, now, rows.last["id"]]) unless rows.empty?
@@ -719,7 +724,7 @@ module Mio
       values = [JSON.generate(content), origin_job_id, reply_to, sources, JSON.generate(history.map(&:to_s)), now]
       sync do
         id = nil
-        @db.transaction do
+        tx do
           @db.execute(<<~SQL, values)
             INSERT INTO tasks (content, origin_job_id, reply_to, url_sources, history, status, created_at)
             VALUES (?, ?, ?, ?, ?, 'queued', ?)
@@ -757,7 +762,7 @@ module Mio
     # the task).
     def end_task(task_id, status:, error: nil, job_id: nil)
       sync do
-        @db.transaction do
+        tx do
           t = now
           @db.execute("UPDATE tasks SET status = ?, error = ?, finished_at = ? WHERE id = ?", [status, error, t, task_id])
           if job_id
@@ -899,7 +904,7 @@ module Mio
     # transaction. false when the invite was used meanwhile.
     def add_passkey(invite_id:, user_id:, credential_id:, public_key:, sign_count:)
       sync do
-        @db.transaction do
+        tx do
           t = now
           @db.execute("UPDATE invites SET used_at = ?, used_by = ? WHERE id = ? AND used_at IS NULL", [t, user_id, invite_id])
           raise SQLite3::ConstraintException, "invite used" unless @db.changes == 1
@@ -925,7 +930,7 @@ module Mio
     def register_user(invite_id:, name:, webauthn_id:, credential_id:, public_key:, sign_count:)
       sync do
         user_id = nil
-        @db.transaction do
+        tx do
           t = now
           @db.execute("UPDATE invites SET used_at = ? WHERE id = ? AND used_at IS NULL", [t, invite_id])
           raise SQLite3::ConstraintException, "invite used" unless @db.changes == 1
@@ -1024,6 +1029,15 @@ module Mio
     private_constant :CHAT_JOB, :CHAT_SESSIONS, :SAID, :USER
 
     def quoted(list) = list.map { "'#{_1}'" }.join(", ")
+
+    # A transaction, or within atomically's, a part of it. => the block's
+    # value (SQLite3's transaction gives true).
+    def tx
+      return yield if @db.transaction_active?
+      result = nil
+      @db.transaction { result = yield }
+      result
+    end
 
     def task_row(h)
       r = row(h)

@@ -86,6 +86,17 @@ class FlowTest < Minitest::Test
     ["Sakura", "sakura", "090", "Tokyo", "Winter"].each { refute_includes stored, _1 }
   end
 
+  # A task whose judgment cannot be audited is not queued, nor its job.
+  def test_a_task_not_audited_is_not_queued
+    woken = 0
+    desk = Mio::TaskDesk.new(db: @db, on_queued: -> { woken += 1 })
+    @db.define_singleton_method(:add_audit) { |**| raise SQLite3::IOException, "disk I/O error" }
+    assert_raises(SQLite3::IOException) { desk.create({ "question" => "Weather in Tokyo", "urls" => [] }) }
+    assert_empty @db.tasks
+    assert_nil @db.claim_job
+    assert_equal 0, woken
+  end
+
   # A task that holds the user's data does not run on an endpoint not
   # marked private: it fails before anything is sent.
   def test_a_task_holding_the_users_data_needs_an_internal_llm

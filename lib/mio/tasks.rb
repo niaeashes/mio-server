@@ -74,11 +74,14 @@ module Mio
     def create(content, origin_job_id: nil, reply_to: nil, url_sources: nil)
       out = Tasks.outgoing(content)
       found, why = Declassify.judge([out["question"], *Array(out["urls"])], privacy: @privacy)
-      task = @db.add_task(content: content, input: Prompts.task_input(content),
-                          history: [why ? :internal_read : Flow.declassify(:internal_read)],
-                          origin_job_id: origin_job_id, reply_to: reply_to, url_sources: url_sources)
-      # What was found, never the text nor what of it was found.
-      Audit.record(@db, "declassify", { "declassified" => why.nil?, "found" => found }, task: task["id"])
+      task = @db.atomically do
+        t = @db.add_task(content: content, input: Prompts.task_input(content),
+                         history: [why ? :internal_read : Flow.declassify(:internal_read)],
+                         origin_job_id: origin_job_id, reply_to: reply_to, url_sources: url_sources)
+        # What was found, never the text nor what of it was found.
+        Audit.record(@db, "declassify", { "declassified" => why.nil?, "found" => found }, task: t["id"])
+        t
+      end
       @logger&.info("task #{task["id"]} queued#{" holding the user's data (#{why})" if why}")
       @on_queued.call
       task
