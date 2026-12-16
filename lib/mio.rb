@@ -15,6 +15,7 @@ require_relative "mio/logs"
 require_relative "mio/sessions"
 require_relative "mio/chats"
 require_relative "mio/privacy"
+require_relative "mio/declassify"
 require_relative "mio/web_tools"
 require_relative "mio/mindsets"
 require_relative "mio/mindset_store"
@@ -78,17 +79,17 @@ module Mio
     sessions = Sessions.new(db: db, gap_minutes: config.session_gap_minutes)
     # The user's chat: one job that lives on; messages and events go to it.
     chats = Chats.new(db: db, sessions: sessions, hub: hub, logger: logger)
-    rules = Privacy::Rules.new(path: config.private_terms_path, db: db)
+    privacy = Privacy.new(path: config.private_terms_path, db: db)
     # Made, changed and removed by the user (in the app); the candidates
     # for every job but the chat. The defaults the first time.
     mindsets = Mindsets::Store.new(config.mindsets_dir, llms: config.llms.to_h { [_1.name, _1.data] }, default_llm: config.agent_llm,
-                                   rules: rules,
+                                   privacy: privacy,
                                    toolsets: -> { toolsets.active_all.to_h { [_1.name, _1.toolset] } })
     # Moves the Mindsets' status after their toolsets'; gives a setup
     # waiting for a key what became of it.
     setup = Setup.new(db: db, toolsets: toolsets, credentials: credentials, mindsets: mindsets, chats: chats, logger: logger)
     logger.info("mindsets: #{config.mindsets_dir}#{" (started with the defaults)" if mindsets.seed}")
-    desk = TaskDesk.new(db: db, logger: logger, rules: rules, lanes: config.workers.count { _1.include?("middle") })
+    desk = TaskDesk.new(db: db, logger: logger, privacy: privacy, lanes: config.workers.count { _1.include?("middle") })
     tools = Tools.new(db: db, assistant_name: persona.name, task_desk: desk, documents: documents,
                       sessions: sessions, mindsets: mindsets, credentials: credentials, chats: chats, toolsets: toolsets, setup: setup)
 

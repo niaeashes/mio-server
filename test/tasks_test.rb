@@ -17,7 +17,7 @@ class TasksTest < Minitest::Test
 
   def teardown = FileUtils.rm_rf(@dir)
 
-  def rules = Mio::Privacy::Rules.new(path: @terms, db: @db)
+  def privacy = Mio::Privacy.new(path: @terms, db: @db)
 
   def desk = Mio::TaskDesk.new(db: @db, on_queued: -> { @queued += 1 })
 
@@ -134,13 +134,13 @@ class TasksTest < Minitest::Test
     assert_equal "done", task["status"]
   end
 
-  # --- cleansing ---------------------------------------------------------------
+  # --- declassifying -----------------------------------------------------------
 
-  def test_rules_refuse_private_things
+  def test_private_things_are_not_declassified
     # The speaker's name stays in katakana: names are matched after NFKC, half-width kana included.
     chat("Hi", speaker_name: "カイト")
-    r = rules
-    ok = ->(task) { r.check({ "question" => "", "urls" => [] }.merge(task)) }
+    p = privacy
+    ok = ->(task) { Mio::Declassify.denial([task["question"].to_s, *Array(task["urls"])], privacy: p) }
     assert_nil ok.({ "question" => "Weather in Tokyo on December 14, 2026 (12-14)" })
     assert_match(/private term/, ok.({ "question" => "Sakura Elementary event" }))
     assert_match(/private term/, ok.({ "question" => "ｶｲﾄ birthday" }))      # a speaker; half-width kana

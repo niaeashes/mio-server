@@ -27,11 +27,12 @@ module Mio
     # one with no tools, is pending whatever its file says. A file with no
     # status is taken as ready, with that same look.
     #
-    # Its prompt goes to its llm with every job, so it is checked against
-    # the private terms like a task's content. Its llm is one of mio.yml's
-    # llms, which only the user writes; one whose tools may do what that
-    # endpoint may never be given (Flow: reading the user's data needs one
-    # marked data: private) is refused, as its job could never do it.
+    # Its prompt goes to its llm with every job, so it must be one that may
+    # be declassified (Declassify), like a task's content. Its llm is one
+    # of mio.yml's llms, which only the user writes; one whose tools may do
+    # what that endpoint may never be given (Flow: reading the user's data
+    # needs one marked data: private) is refused, as its job could never do
+    # it.
     class Store
       NAME = /\A[a-z][a-z0-9-]{1,39}\z/
       # The built-in ones, and the router's answer when none fits.
@@ -52,16 +53,16 @@ module Mio
 
       # llms: {name => "private" / "public"}, mio.yml's llms and their data
       # (a Mindset may name only those). default_llm: the one a Mindset
-      # that names none runs on (agent.llm). rules: Privacy::Rules, for the
+      # that names none runs on (agent.llm). privacy: Privacy, for the
       # private terms (nil: not checked). toolsets: {name => Toolset}, the
       # user's it may name, or a callable giving them (approved later).
-      def initialize(dir, llms:, default_llm: nil, rules: nil, clock: -> { Time.now }, toolsets: {}, readiness: nil)
+      def initialize(dir, llms:, default_llm: nil, privacy: nil, clock: -> { Time.now }, toolsets: {}, readiness: nil)
         @dir = dir
         @readiness = readiness
         @llms = llms
         @default_llm = default_llm
         @toolsets = toolsets
-        @rules = rules
+        @privacy = privacy
         @clock = clock
       end
 
@@ -239,7 +240,7 @@ module Mio
         raise ArgumentError, "llm: #{llm} is not in mio.yml's llms" unless llm.nil? || @llms.key?(llm.to_s)
         steps = limit(meta, "max_tool_steps", MAX_TOOL_STEPS)
         timeout = limit(meta, "timeout_seconds", MAX_TIMEOUT_SECONDS)
-        if @rules && (reason = (@rules.check({ "question" => prompt }) || @rules.check({ "question" => description })))
+        if @privacy && (reason = Declassify.denial([prompt, description], privacy: @privacy))
           raise ArgumentError, "it contains something that must not go outside (#{reason})"
         end
         m = Mindset.new(name:, prompt:, tools:, toolsets: sets.map { available.fetch(_1) }, llm: llm&.to_s,

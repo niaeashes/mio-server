@@ -18,7 +18,7 @@ module Mio
   #
   # Two rules belong to tasks:
   # - external: cleansed before anything goes out (to be written again;
-  #   every task is internal for now: Privacy).
+  #   every task is internal for now: Declassify).
   # - what a task's job may do follows from what it has done (Flow): once
   #   it has brought in what was written outside, it changes nothing of
   #   Mio's nor anything outside. What it writes is an unchecked document.
@@ -57,21 +57,21 @@ module Mio
   # chosen when its job starts (Worker, Router).
   #
   # What it is given was written by the chat, which holds the user's data:
-  # the task starts having read it (internal_read), unless the fixed rules
-  # find nothing private in it (Privacy), and then it is declassified (Flow).
+  # the task starts having read it (internal_read), unless Declassify lets
+  # it cross, and then it starts having read it declassified (Flow).
   class TaskDesk
     # on_queued: called after a task is queued (wakes the workers).
     attr_writer :on_queued
 
-    # rules: Privacy::Rules (the private terms too); without, the fixed
+    # privacy: Privacy (the private terms too); without, the fixed
     # patterns only. lanes: how many workers run tasks' jobs (take middle);
     # nil when not known.
-    def initialize(db:, logger: nil, on_queued: -> {}, rules: Privacy::Rules.new, lanes: nil)
+    def initialize(db:, logger: nil, on_queued: -> {}, privacy: Privacy.new, lanes: nil)
       @db = db
       @lanes = lanes
       @logger = logger
       @on_queued = on_queued
-      @rules = rules
+      @privacy = privacy
     end
 
     # A task's job was queued again (it got its answer: Tools#answer_task).
@@ -82,7 +82,8 @@ module Mio
     def create(content, origin_job_id: nil, reply_to: nil, url_sources: nil)
       task = @db.add_task(scope: "internal", proposed: content, content: content, status: "cleansed", origin_job_id: origin_job_id,
                           reply_to: reply_to, url_sources: url_sources)
-      why = @rules.check(content)
+      out = Tasks.outgoing(content)
+      why = Declassify.denial([out["question"], *Array(out["urls"])], privacy: @privacy)
       @db.set_task_history(task["id"], [why ? :internal_read : Flow.declassify(:internal_read)])
       @db.queue_task(task["id"], input: Prompts.task_input(content))
       @logger&.info("task #{task["id"]} queued#{" holding the user's data (#{why})" if why}")

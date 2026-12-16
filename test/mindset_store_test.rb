@@ -10,7 +10,7 @@ class MindsetStoreTest < Minitest::Test
     File.write(@terms, "Sakura Elementary\n")
     # With the tavily toolset approved; agent.llm is local (private).
     @store = Mio::Mindsets::Store.new(File.join(@dir, "mindsets"), llms: { "local" => "private", "cloud" => "public" },
-                                      default_llm: "local", rules: Mio::Privacy::Rules.new(path: @terms, db: @db),
+                                      default_llm: "local", privacy: Mio::Privacy.new(path: @terms, db: @db),
                                       toolsets: { "tavily" => TAVILY.toolset })
   end
 
