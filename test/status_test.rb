@@ -40,7 +40,7 @@ class StatusTest < Minitest::Test
     assert_nil rest
     assert_match(/\AFor the users: .*not jobs, tasks, Mindsets/, for_users)
     refute_includes out, "Recipes" # the router proposes one when none fits
-    assert_equal "# Jobs\n1 running, 1 queued, 1 failed in the last 24 hours", jobs
+    assert_equal "# Jobs\n1 running, 1 queued; 1 task failed in the last 24 hours", jobs
     refute_includes out, "secret detail"
 
     assert_includes tasks, "In progress (1):\n- #1 queued \"Tomorrow's weather in Tokyo\""
@@ -91,6 +91,6 @@ class StatusTest < Minitest::Test
   def test_any_job_may_read_it
     assert_includes @tools.definitions("chat").map { _1.dig(:function, :name) }, "status"
     [1, 0].each { |message_id| refute_includes @tools.call("status", {}, { message_id: }), "Error" }
-    assert_includes @tools.call("status", {}), "# Jobs\n0 running, 0 queued, 0 failed in the last 24 hours"
+    assert_includes @tools.call("status", {}), "# Jobs\n0 running, 0 queued; 0 tasks failed in the last 24 hours"
   end
 end
