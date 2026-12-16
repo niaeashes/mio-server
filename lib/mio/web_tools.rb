@@ -12,8 +12,12 @@ module Mio
   # state.
   class WebTools
     # The one built-in Web tool; an HTTP toolset brings its own. It is run
-    # here (call), not by Tools: it has no handler.
-    Tool.define "web_fetch", status: "Reading a page", ops: %i[external_fetch],
+    # here (call), not by Tools: it has no handler. A URL the user gave the
+    # task is the user's choice: nothing of the model's goes out with it.
+    # Any other (one a tool result gave) was chosen by the model among
+    # others, which can carry something out: a query.
+    Tool.define "web_fetch", status: "Reading a page", may: %i[external_fetch external_query],
+      ops: ->(args, context) { Array(context[:given]).include?(URLs.normalize(args["url"].to_s)) ? %i[external_fetch] : %i[external_query] },
       description: "Returns the body of a Web page as Markdown. Only the task's URLs or URLs that came up in tool results.",
       parameters: {
         type: "object",

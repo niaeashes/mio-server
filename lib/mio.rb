@@ -84,7 +84,7 @@ module Mio
                                    rules: rules,
                                    definable: -> { Mindsets.by_name.merge(toolsets.active_all.to_h { [_1.name, _1.toolset] }) })
     logger.info("mindsets: #{config.mindsets_dir}#{" (started with the defaults)" if mindsets.seed}")
-    desk = TaskDesk.new(db: db, logger: logger)
+    desk = TaskDesk.new(db: db, logger: logger, rules: rules)
     tools = Tools.new(db: db, assistant_name: persona.name, task_desk: desk, documents: documents,
                       sessions: sessions, mindsets: mindsets, credentials: credentials, chats: chats, toolsets: toolsets)
 

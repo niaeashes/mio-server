@@ -55,14 +55,21 @@ module Mio
   # wrote is what the task works on, and it is queued as a job (middle
   # priority; a Worker runs it) whose input is the task. Its Mindset is
   # chosen when its job starts (Worker, Router).
+  #
+  # What it is given was written by the chat, which holds the user's data:
+  # the task starts having read it (internal_read), unless the fixed rules
+  # find nothing private in it (Privacy), and then it is declassified (Flow).
   class TaskDesk
     # on_queued: called after a task is queued (wakes the workers).
     attr_writer :on_queued
 
-    def initialize(db:, logger: nil, on_queued: -> {})
+    # rules: Privacy::Rules (the private terms too); without, the fixed
+    # patterns only.
+    def initialize(db:, logger: nil, on_queued: -> {}, rules: Privacy::Rules.new)
       @db = db
       @logger = logger
       @on_queued = on_queued
+      @rules = rules
     end
 
     # A task's job was queued again (it got its answer: Tools#answer_task).
@@ -73,8 +80,10 @@ module Mio
     def create(content, origin_job_id: nil, requested_by: nil, reply_to: nil, url_sources: nil)
       task = @db.add_task(scope: "internal", proposed: content, content: content, status: "cleansed", origin_job_id: origin_job_id,
                           requested_by: requested_by, reply_to: reply_to, url_sources: url_sources)
+      why = @rules.check(content)
+      @db.set_task_history(task["id"], [why ? :internal_read : Flow.declassify(:internal_read)])
       @db.queue_task(task["id"], input: Prompts.task_input(content))
-      @logger&.info("task #{task["id"]} queued")
+      @logger&.info("task #{task["id"]} queued#{" holding the user's data (#{why})" if why}")
       @on_queued.call
       @db.task(task["id"])
     end
