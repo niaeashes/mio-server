@@ -21,7 +21,8 @@ module Mio
           question: { type: "string", description: "What the task is to find out or do. One sentence that makes sense without the conversation. Use absolute dates. Examples: \"Weather forecast for Tokyo on December 14, 2026\", \"Typical length of elementary school winter break\"" },
           urls: { type: "array", items: { type: "string" }, description: "URLs the user pasted in the message being answered or in the visible conversation that need reading (optional)" },
         },
-      } do |args, context|
+      },
+      prepare: ->(args, _context) { prepare_task(args) } do |args, context|
       start_task(args, context)
     end
 
@@ -65,6 +66,19 @@ module Mio
       ask_user(args, context)
     end
 
+    # start_task's call as it is recorded (Tool#prepare_call): the question
+    # on one line, the urls a list of strings without blanks; or what is
+    # wrong with it. Whether the urls were pasted by a user is for the run.
+    def self.prepare_task(args)
+      question = args["question"].to_s.gsub(/\s+/, " ").strip
+      return "Error: question is empty" if question.empty?
+      return "Error: question can be at most #{MAX_QUESTION_CHARS} characters" if question.length > MAX_QUESTION_CHARS
+      out = args.merge("question" => question)
+      out["urls"] = list_arg(args["urls"]).map(&:strip).reject(&:empty?) if args.key?("urls")
+      out
+    end
+
+    # Run with the arguments as prepare_task left them.
     def start_task(args, context = {})
       return "Error: tasks are not available" unless @task_desk
       # Per reply: since the input being answered came (a long-lived chat
@@ -188,11 +202,8 @@ module Mio
     # message being answered or in the visible window (url_sources); only a
     # chat job answers a user message, so the others may give none.
     def new_task(args, context)
-      question = args["question"].to_s.gsub(/\s+/, " ").strip
-      return "Error: question is empty" if question.empty?
-      return "Error: question can be at most #{MAX_QUESTION_CHARS} characters" if question.length > MAX_QUESTION_CHARS
-      urls = list_arg(args["urls"]).map(&:strip).reject(&:empty?)
-      sources = url_sources(urls, context)
+      question = args["question"].to_s
+      sources = url_sources(Array(args["urls"]), context)
       return sources if sources.is_a?(String)
       task = @task_desk.create(
         { "question" => question, "urls" => sources.keys },

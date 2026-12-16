@@ -211,8 +211,11 @@ class TasksTest < Minitest::Test
     end
     assert_nil @db.task(1)
     # Normalized on both sides: the host's case and the fragment do not matter.
+    # A list given as a JSON string is read as one when the call is prepared.
     urls = '["https://PASTED.example/a", "https://here.example/b"]'
-    assert_includes t.start_task({ "question" => "q", "urls" => urls }, chat), "Task #1 started"
+    args = Mio::Tools.prepare_task({ "question" => "q", "urls" => urls })
+    assert_equal ["https://PASTED.example/a", "https://here.example/b"], args["urls"]
+    assert_includes t.start_task(args, chat), "Task #1 started"
     task = @db.task(1)
     assert_equal ["https://pasted.example/a", "https://here.example/b"], task["content"]["urls"]
     # Where each came from is kept inside, not in what goes out.

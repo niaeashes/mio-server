@@ -340,7 +340,9 @@ module Mio
     # One request and what follows from it: an answer (returned), or tool
     # calls and their results (nil). A user message that came after the
     # last record sent throws the answer away. Past the Mindset's limits
-    # (steps, time), no tool is offered.
+    # (steps, time), no tool is offered. Each call is recorded as its tool
+    # prepared it (prepare_call), and run as recorded; records are never
+    # changed, so what a tool writes into its call is written before.
     def step(job, session)
       status("Thinking")
       messages, first, last_id = conversation(job, session)
@@ -358,8 +360,9 @@ module Mio
       calls = Array(msg["tool_calls"]).map { normalize_call(_1) }
       calls = [] if final
       return answer(job, session, msg["content"].to_s.strip) if calls.empty?
+      calls, errors = calls.map { Tool.prepare(_1, mindset: @mindset, job_id: job["id"], session: session) }.transpose
       add(job, session, role: "assistant", content: said_with(msg["content"].to_s, calls), tool_calls: calls)
-      calls.each { call_tool(job, session, _1, first) }
+      calls.zip(errors).each { |call, error| call_tool(job, session, call, first, error) }
       nil
     end
 
@@ -395,11 +398,12 @@ module Mio
       @db.session_records([session]).any? { _1["id"] > id && _1["role"] == "assistant" && Records.said_in_chat?(_1) }
     end
 
-    def call_tool(job, session, call, first)
+    # A call prepare refused (error) is not run: the error is its result.
+    def call_tool(job, session, call, first, error = nil)
       fn = call["function"]
       name = fn["name"]
       status(Tool.find(name)&.status || "Using a tool")
-      denied = authorize(job, name, fn["arguments"])
+      denied = error || authorize(job, name, fn["arguments"])
       result = if denied
                  denied
                elsif @web.handles?(name, @mindset)
@@ -514,6 +518,8 @@ module Mio
       r["role"] == "tool" && (r["name"] == "ask_user" || (r["name"] == "request_credential" && r["speaker"] == Setup::SPEAKER))
     end
 
+    # What every call goes through before its tool prepares it: an id, and
+    # its arguments read as a Hash.
     def normalize_call(call)
       fn = call["function"] || {}
       args = fn["arguments"]
