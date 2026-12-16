@@ -14,10 +14,8 @@ class WorkerTest < Minitest::Test
     @workers&.each { |w| w.instance_variable_get(:@thread)&.kill; w.instance_variable_get(:@watcher)&.kill }
   end
 
-  def queue_task(question = "Weather in Tokyo")
-    content = { "question" => question, "urls" => [] }
-    @db.add_task(content: content, input: Mio::Prompts.task_input(content))["id"]
-  end
+  # A task, queued; the task.
+  def queue_task(question = "Weather in Tokyo") = @db.add_task(content: { "question" => question, "urls" => [] })
 
   # Runs the chat as a stand-in (it answers and takes its events) and any
   # other job with the Agent on `llm`; says which it ran.
@@ -25,7 +23,7 @@ class WorkerTest < Minitest::Test
     def initialize(db, ran, agent) = (@db, @ran, @agent = db, ran, agent)
 
     def run(job, mindset)
-      @ran << job["id"]
+      @ran << job["session"]
       return @agent.run(job, mindset) unless mindset.name == "chat"
       @db.take_events(job["session"])
       @db.add_record(session_id: job["session"], role: "assistant", content: "Hello")
@@ -68,13 +66,12 @@ class WorkerTest < Minitest::Test
   end
 
   def test_the_highest_priority_first_and_only_what_a_worker_takes
-    queue_task
+    task = queue_task
     say(@chats, "Hi") # the chat: high
-    assert_equal %w[high middle], [@db.latest_chat_job["priority"], @db.job(1)["priority"]]
-    assert_equal "chat", @db.claim_job(priorities: %w[high middle])["mindset"] # newer, but higher
-    assert_nil @db.claim_job(priorities: %w[high])
-    assert_equal 1, @db.claim_job(priorities: %w[middle low])["id"]
-    assert_raises(ArgumentError) { @db.enqueue(mindset: "web-reading", input: "x", priority: "urgent") }
+    assert_equal %w[high middle], [@db.jobs.get(@chats.current)["priority"], @db.jobs.get(task["session"])["priority"]]
+    assert_equal "chat", @db.jobs.claim(priorities: %w[high middle])["mindset"] # newer, but higher
+    assert_nil @db.jobs.claim(priorities: %w[high])
+    assert_equal [task["session"], task["id"]], @db.jobs.claim(priorities: %w[middle low]).values_at("session", "task_id")
     assert_raises(ArgumentError) { worker(%w[urgent]) }
   end
 
@@ -84,32 +81,32 @@ class WorkerTest < Minitest::Test
     entered = Queue.new
     ran = []
     llm = HangingLLM.new(entered)
-    id = queue_task
+    task = queue_task
+    outside = task["session"]
     w = worker(%w[high middle], ran: ran, llm: llm).start
     entered.pop # the outside job is in its model call
-    outside = @db.job(1)
-    assert_equal ["running", "middle"], outside.values_at("status", "priority")
+    assert_equal ["running", "middle"], @db.jobs.get(outside).values_at("status", "priority")
 
     say(@chats, "Hi")
     w.wake
-    chat = @db.latest_chat_job
-    wait_until { ran.include?(chat["id"]) }
+    chat = @chats.current
+    wait_until { ran.include?(chat) }
     # Then the task's job again, and the task is done.
-    wait_until { @db.task(id)["status"] == "done" }
+    wait_until { @db.task(task["id"])["status"] == "done" }
     assert_equal 3, llm.calls
-    assert_equal "done", @db.job(1)["status"]
-    assert_equal [1, chat["id"], 1], ran.first(3) # given up for the chat, then run again
-    assert_equal 2, @db.inferences(job_id: 1).size # the call given up is not recorded
+    assert_nil @db.jobs.get(outside) # it ended with the task
+    assert_equal [outside, chat, outside], ran.first(3) # given up for the chat, then run again
+    assert_equal 2, @db.inferences(session: outside).size # the call given up is not recorded
   end
 
   # A worker for the chat only leaves tasks to the others, and nothing cuts in.
   def test_a_high_only_worker_leaves_tasks_alone
-    queue_task
+    task = queue_task
     w = worker(%w[high])
     say(@chats, "Hi")
     w.send(:tick)
-    assert_equal "queued", @db.job(1)["status"]
-    assert_equal "waiting", @db.latest_chat_job["status"]
+    assert_equal "queued", @db.jobs.status(task["session"])
+    assert_equal "waiting", @chats.state["state"]
   end
 
   def test_workers_in_mio_yml

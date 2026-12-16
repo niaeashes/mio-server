@@ -66,7 +66,7 @@ module MioClient
     {
       name: "api",
       description: "Any other call of the JSON API, as the app makes it. Paths: GET /api/session, /api/status " \
-                   "(jobs, usage, chat), /api/records?session=&after=&limit=, /api/tasks, /api/logs?session=&before=&after=&limit=, /api/documents, " \
+                   "(tasks, usage, chat), /api/records?session=&after=&limit=, /api/tasks, /api/logs?session=&before=&after=&limit=, /api/documents, " \
                    "/api/documents/<state>/<name>, GET /api/mindsets (with the toolsets and llms a mindset may name), " \
                    "POST /api/mindsets {name, description, prompt, toolsets?, llm?, max_tool_steps?, timeout_seconds?}, " \
                    "GET / PUT (every field but name) / DELETE /api/mindsets/<name>, GET /api/toolsets, " \

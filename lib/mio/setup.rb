@@ -101,19 +101,19 @@ module Mio
     private
 
     # Gives `text` as the result of every request_credential for this key
-    # that a task's job waits on, and queues those jobs to go on. => the
-    # ids of their tasks.
+    # that a task waits on (its session's records say so), and queues those
+    # tasks to go on. => the ids of the tasks.
     def resume(name, text)
-      tasks = @db.open_task_jobs.filter_map do |job|
-        next unless job["session"]
-        call = Records.awaited_call(@db.session_records([job["session"]]))
+      tasks = @db.open_tasks.filter_map do |task|
+        session = task["session"] or next
+        call = Records.awaited_call(@db.session_records([session]))
         next unless call&.dig("function", "name") == "request_credential" &&
                     call.dig("function", "arguments", "name").to_s.strip == name
-        @db.add_record(session_id: job["session"], job_id: job["id"], role: "tool", tool_call_id: call["id"],
+        @db.add_record(session_id: session, role: "tool", tool_call_id: call["id"],
                        name: "request_credential", content: text, speaker: SPEAKER)
-        @db.wake_job(job["id"])
-        @logger&.info("job #{job["id"]}: what became of the key #{name} is its result; it goes on")
-        DB.task_id(job["payload"])
+        @db.jobs.wake(session)
+        @logger&.info("task #{task["id"]}: what became of the key #{name} is its result; it goes on")
+        task["id"]
       end
       @on_wake.call unless tasks.empty?
       tasks

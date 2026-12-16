@@ -27,11 +27,11 @@ class TasksTest < Minitest::Test
   # the user's web search Mindset. Returns [the model, the task].
   def run_task(*answers, question:, urls: [], extra: {}, search: FakeSearch.new([]), fetcher: FakeFetcher.new, mindset: WEB_SEARCH)
     content = { "question" => question, "urls" => urls }.merge(extra)
-    task = @db.add_task(content: content, input: Mio::Prompts.task_input(content))
+    task = @db.add_task(content: content)
     llm = FakeLLM.new(*answers)
     web = Mio::WebTools.new(http: { "tavily" => search }, fetcher: fetcher)
     outside_worker(db: @db, llm: llm, web: web, mindsets: StoreOf.new([mindset]), chats: @chats)
-      .run(@db.claim_job)
+      .run(@db.jobs.claim)
     [llm, @db.task(task["id"])]
   end
 
@@ -47,13 +47,12 @@ class TasksTest < Minitest::Test
     outside_worker(db: @db, llm: llm, logger: logger, tools: tools, chats: @chats, **opts)
   end
 
-  def worker(agent) = Mio::Worker.new(db: @db, agent_factory: ->(*) { agent }, hub: @hub, logger: Logger.new(File::NULL),
-                                      sessions: @sessions, chats: @chats)
+  def worker(agent) = Mio::Worker.new(db: @db, agent_factory: ->(*) { agent }, hub: @hub, logger: Logger.new(File::NULL), chats: @chats)
 
-  # Runs the inside's next job with these answers; the fake model.
+  # Runs the chat's next job with these answers; the fake model.
   def run_inside(*answers, tools: self.tools)
     llm = FakeLLM.new(*answers)
-    worker(agent(llm, tools)).send(:run, @db.claim_job)
+    worker(agent(llm, tools)).send(:run, @db.jobs.claim(priorities: %w[high]))
     llm
   end
 
@@ -163,7 +162,7 @@ class TasksTest < Minitest::Test
     task = @db.task(1)
     assert_equal ["queued", 7], task.values_at("status", "reply_to")
     assert_equal({ "question" => "When is Emma's school winter break", "urls" => [] }, task["content"])
-    assert_equal({ "task_id" => 1 }, @db.claim_job["payload"])
+    assert_equal [1, task["session"], "task"], @db.jobs.claim.values_at("task_id", "session", "kind")
     assert_equal 1, @queued
   end
 
@@ -176,20 +175,27 @@ class TasksTest < Minitest::Test
     later = t.start_task({ "question" => "b" }, {}) # #1 is ahead, one runs at a time
     assert_includes later, "Task #2 queued: b\n1 task is ahead of it, and 1 runs at a time"
     assert_includes later, "For the users: say what you will look up or do, in their words, and that it may take a while"
-    @db.claim_job # #1 runs: still ahead
+    @db.jobs.claim # #1 runs: still ahead
     assert_includes t.start_task({ "question" => "c" }, {}), "2 tasks are ahead of it"
     never = tools(Mio::TaskDesk.new(db: @db, lanes: 0)).start_task({ "question" => "d" }, {})
     assert_includes never, "will not begin: no worker runs tasks"
     assert_includes never, "For the users: say you cannot look into it or do it now"
   end
 
-  # A task is queued with its job, and what it has done is kept from the start.
+  # A task is queued in a session of its own, and what it has done is kept
+  # from the start. Its input (the task) is its session's first record,
+  # written when it first starts.
   def test_a_task_is_queued_with_its_job
-    task = @db.add_task(content: { "question" => "q" }, input: "the input", history: %i[declassified_read])
+    task = @db.add_task(content: { "question" => "q" }, history: %i[declassified_read])
     assert_equal "queued", task["status"]
+    assert task["session"]
     assert_equal %i[declassified_read], @db.task_history(task["id"])
-    job = @db.claim_job
-    assert_equal [{ "task_id" => task["id"] }, "the input"], job.values_at("payload", "input")
+    job = @db.jobs.claim
+    assert_equal [task["id"], task["session"], "middle"], job.values_at("task_id", "session", "priority")
+    task_worker(FakeLLM.new(answer("a")), mindsets: StoreOf.new([WEB_READING])).run(job)
+    assert_equal [["user", Mio::Prompts.task_input(task["content"])], %w[assistant a]], transcript(@db, task["session"])
+    assert_equal "web-reading", @db.task(task["id"])["mindset"]
+    assert @db.task(task["id"])["started_at"]
   end
 
   def test_task_urls_must_be_pasted_by_the_user_in_view
@@ -232,7 +238,7 @@ class TasksTest < Minitest::Test
   def test_the_chat_registers_a_task_without_checking_first
     chat("Look up tomorrow's weather in Tokyo")
     run_inside(tool_call("start_task", { "question" => "q" }), answer("I'll give it a try"))
-    results = @db.session_records([@chats.current["session"]]).select { _1["role"] == "tool" }.map { _1["content"] }
+    results = @db.session_records([@chats.current]).select { _1["role"] == "tool" }.map { _1["content"] }
     assert_includes results[0], "Task #1 started"
     assert_includes results[0], "until then it is not known how it goes (it may turn out Mio is not set up for it)"
     # What the users hear of it: what is being looked into, not the inner workings (cooo-19).
@@ -247,7 +253,7 @@ class TasksTest < Minitest::Test
   def asking_tools = Mio::Tools.new(db: @db, task_desk: desk, chats: @chats)
 
   def run_task_job(llm, tools)
-    outside_worker(db: @db, llm: llm, tools: tools, chats: @chats, mindsets: StoreOf.new([ASKER])).run(@db.claim_job)
+    outside_worker(db: @db, llm: llm, tools: tools, chats: @chats, mindsets: StoreOf.new([ASKER])).run(@db.jobs.claim(priorities: %w[middle]))
   end
 
   # ask_user waits: no result, the job waits and its task is still running;
@@ -258,8 +264,9 @@ class TasksTest < Minitest::Test
     t.start_task({ "question" => "Set Mio up for web search" }, {})
     asking = FakeLLM.new(tool_call("ask_user", { "question" => "Which service: Tavily (free) or Exa ($10 free a month)?" }))
     run_task_job(asking, t)
-    job = @db.task_job(1)
-    assert_equal %w[running waiting], [@db.task(1)["status"], job["status"]]
+    session = @db.task(1)["session"]
+    assert_equal "running", @db.task(1)["status"]
+    assert_nil @db.jobs.get(session) # it waits: no job
     event = @db.events.find { _1["kind"] == "task_question" }
     assert_equal({ "task" => 1, "asks_the_users" => "Which service: Tavily (free) or Exa ($10 free a month)?" }, event["body"])
     assert_includes t.get_task(1), "Waiting for the users' answer to: Which service: Tavily (free) or Exa ($10 free a month)?"
@@ -270,7 +277,7 @@ class TasksTest < Minitest::Test
     queued = @queued
     gave = t.call("answer_task", { "task" => 1, "answer" => "Exa, please" }, { mindset: "chat" })
     assert_match(/\AGave task #1 the answer; it goes on from it.*\nFor the users: they know what they answered/, gave)
-    assert_equal "queued", @db.job(job["id"])["status"]
+    assert_equal "queued", @db.jobs.status(session)
     assert_equal queued + 1, @queued # the workers are woken
     assert_includes t.call("answer_task", { "task" => 1, "answer" => "Tavily" }, { mindset: "chat" }), "not waiting" # once
 
@@ -309,7 +316,7 @@ class TasksTest < Minitest::Test
 
   def test_chat_task_report
     chat("Look up tomorrow's weather in Tokyo https://w.example/tenki")
-    session = @chats.current["session"]
+    session = @chats.current
     t = tools
     inside = run_inside(tool_call("status", {}),
                         tool_call("start_task", { "question" => "Weather in Tokyo on December 14, 2026", "urls" => ["https://w.example/tenki"] }),
@@ -324,23 +331,22 @@ class TasksTest < Minitest::Test
     # Meanwhile the user keeps talking: the inside takes the chat, never the task.
     chat("Thanks")
     run_inside(answer("You're welcome!"), tools: t)
-    assert_equal 1, @db.task_job_count
+    assert_equal 1, @db.jobs.task_count
 
     # The task's job, on its own inference client.
     outside = FakeLLM.new(tool_call("web_fetch", { "url" => "https://w.example/tenki" }), answer("Sunny, high of 12 degrees."))
-    job = @db.claim_job
+    job = @db.jobs.claim
     task_worker(outside).run(job)
     assert_equal "done", @db.task(1)["status"]
-    assert_equal "done", @db.job(job["id"])["status"]
-    assert_nil @db.job(job["id"])["state"] # an ended job keeps no checkpoint
+    assert_nil @db.task(1)["state"] # an ended task keeps nothing for going on
     assert outside.requests.all? { names(_1[:tools]) == %w[web_fetch web_search] }
     assert inside.requests.none? { names(_1[:tools]).include?("web_search") }
     refute_includes outside.requests.first[:messages].first["content"], persona.body
-    refute @db.chat_session?(@db.job(job["id"])["session"]) # its session is its own
-    assert_equal 0, @db.task_job_count # no job comes after it
+    refute @db.chat_session?(job["session"]) # its session is its own
+    assert_equal 0, @db.jobs.task_count # no job comes after it
 
     # 1. That it ended is told to the chat as an event; nothing of what the job said goes with it.
-    assert_equal "queued", @chats.current["status"]
+    assert_equal "queued", @db.jobs.status(@chats.current)
     asked_in = @db.task(1)["reply_to"]
     assert_equal records[0]["id"], asked_in # the user message it was asked in
     # 2. The chat reads the task and what came of it, 3. the conversation it was asked in, 4. then tells the user.
@@ -373,15 +379,16 @@ class TasksTest < Minitest::Test
     assert_equal "There is no conversation around #5.", t.read_messages(5, nil, nil)
     assert_includes t.read_messages("x", nil, nil), "Error"
     # A task that failed: no result, and why.
-    task = @db.add_task(content: { "question" => "Emma's school" }, input: "x")
-    @db.end_task(task["id"], status: "failed", error: "no Mindset can do it", job_id: @db.task_job(task["id"])["id"])
+    task = @db.add_task(content: { "question" => "Emma's school" })
+    @db.end_task(task["id"], status: "failed", error: "no Mindset can do it")
+    @db.jobs.finish(task["session"])
     out = t.get_task(task["id"])
     assert_includes out, "Why it failed: no Mindset can do it"
     refute_includes out, "What came of it"
     assert_includes out, "For the users: it is over and what they asked was not done"
     # A finished task whose job said nothing.
     ask_task
-    task_worker(FakeLLM.new(answer(""))).run(@db.claim_job)
+    task_worker(FakeLLM.new(answer(""))).run(@db.jobs.claim)
     done = t.get_task(2)
     assert_includes done, "What came of it: nothing was written"
     # An ended task is not told as waiting (cooo-20).
@@ -405,7 +412,7 @@ class TasksTest < Minitest::Test
 
   def test_a_failed_task_is_told
     ask_task
-    task_worker(FakeLLM.new).run(@db.claim_job) # the outside's model is down
+    task_worker(FakeLLM.new).run(@db.jobs.claim) # the outside's model is down
     assert_equal "failed", @db.task(1)["status"]
     assert_equal [["failed", "q"]], told.map { _1.values_at("status", "question") }
     assert_match(/no more fake responses/, told.first["error"])
@@ -431,8 +438,9 @@ class TasksTest < Minitest::Test
   # in what words): the chat decides, and may answer that it has nothing
   # to say, which is the same as nothing.
   def test_the_chat_may_leave_a_task_untold
-    task = @db.add_task(content: { "question" => "Rain tomorrow?" }, input: "x")
-    @db.end_task(task["id"], status: "done", job_id: @db.task_job(task["id"])["id"])
+    task = @db.add_task(content: { "question" => "Rain tomorrow?" })
+    @db.end_task(task["id"], status: "done")
+    @db.jobs.finish(task["session"])
     @chats.post_event(*Mio::Prompts.task_event(@db.task(task["id"])))
     refute told.first.key?("tell")
     run_inside(answer(Mio::Prompts::NOTHING_TO_SAY))

@@ -2,10 +2,10 @@ require "time"
 require "securerandom"
 
 module Mio
-  # Runs a job with its Mindset: the user's chat (Chats), or a job that
-  # starts from its input (a task's job). The Mindset is the boundary: what
-  # the job sees, and the tools it has. A job that is not the chat sees its
-  # own session only (no persona, no history).
+  # Runs a job (Jobs) with its Mindset: the user's chat (Chats), or a job
+  # that starts from its input (a task's job). The Mindset is the boundary:
+  # what the job sees, and the tools it has. A job that is not the chat
+  # sees its own session only (no persona, no history).
   #
   # Everything goes into the record (Records), one entry at a time as it
   # happens: each answer of the model, each tool call and its result. The
@@ -204,11 +204,12 @@ module Mio
     # nil: the built-in one the job names) while its session has something
     # to answer, and returns the last answer (nil: none). For the log (Logs:
     # read inside only, for audit and debugging), each answer; the records
-    # hold everything.
+    # hold everything. job: {session, mindset, task_id (a task's), input
+    # (a task's: its first record), started_at (a task's first start)}.
     def run(job, mindset = nil)
       @mindset = mindset || Mindsets.built_in(job["mindset"]) or raise ArgumentError, "mindset #{job["mindset"]} is unknown"
       session = job.fetch("session")
-      @state = job["state"]
+      @state = nil
       check_llm(job)
       seed(job, session) unless chat?(job)
       answer = nil
@@ -251,25 +252,31 @@ module Mio
       [messages, first, all.last&.dig("id")]
     end
 
-    # The records to send, from the session's window start: units that each
-    # start with a user message. When they grow past twice the budget,
-    # the start jumps forward to fit the budget (the last unit always
-    # stays), and is kept on the session.
-    def window(session, records)
-      start = @db.window_start(session)
-      if start
-        at = records.index { _1["id"] == start } || records.index { _1["id"] > start } || records.size
-        records = records[at..]
-      end
-      units = records.slice_before { _1["role"] == "user" }.to_a
-      sizes = units.map { |u| u.sum { self.class.message_tokens(self.class.llm_message(_1, chat: true)) } }
+    # The records to send, from the window start: units that each start
+    # with a user message. Whenever they grew past twice the budget, the
+    # start jumped forward to fit the budget (the last unit always stays).
+    # Where it stands is worked out from the records alone, as they came
+    # one by one, so it is the same at every request until the next jump,
+    # and nothing about it is kept.
+    def window(_session, records)
       budget = @config.history_tokens
-      if sizes.sum > budget * 2
-        while units.size > 1 && sizes.sum > budget
-          units.shift
-          sizes.shift
+      units = []
+      sizes = []
+      total = 0
+      records.each do |r|
+        if units.empty? || r["role"] == "user"
+          units << []
+          sizes << 0
         end
-        @db.set_window_start(session, units.first.first["id"])
+        units.last << r
+        size = self.class.message_tokens(self.class.llm_message(r, chat: true))
+        sizes[-1] += size
+        total += size
+        next unless total > budget * 2
+        while units.size > 1 && total > budget
+          units.shift
+          total -= sizes.shift
+        end
       end
       units.flatten
     end
@@ -284,7 +291,7 @@ module Mio
     # Saying nothing (Prompts::NOTHING_TO_SAY) is kept as nothing said.
     def add(job, session, **fields)
       fields[:content] = "" if fields[:role] == "assistant" && Records.silent?(fields[:content])
-      rec = @db.add_record(session_id: session, job_id: job["id"], **fields)
+      rec = @db.add_record(session_id: session, **fields)
       @on_record.call(rec) if chat?(job)
       rec
     end
@@ -292,7 +299,7 @@ module Mio
     # A job that is not the chat starts from its input.
     def seed(job, session)
       return if @db.last_record(session)
-      raise "job #{job["id"]} has no input" if job["input"].to_s.empty?
+      raise "session #{session} has no input" if job["input"].to_s.empty?
       add(job, session, role: "user", content: job["input"])
     end
 
@@ -319,9 +326,9 @@ module Mio
           next unless records.any? { _1["role"] == "user" && _1["id"] > at }
           content = NOT_CHOSEN
         else
-          @logger&.warn("job #{job["id"]}: #{name} was cut off in session #{session}; recorded as such")
+          @logger&.warn("#{name} was cut off in session #{session}; recorded as such")
         end
-        rec = @db.add_record(session_id: session, job_id: job["id"], role: "tool", content: content, tool_call_id: id, name: name)
+        rec = @db.add_record(session_id: session, role: "tool", content: content, tool_call_id: id, name: name)
         @on_record.call(rec) if chat?(job)
       end
     end
@@ -334,7 +341,7 @@ module Mio
       add(job, session, role: "assistant", content: "",
                         tool_calls: [{ "id" => id, "function" => { "name" => "fetch_events", "arguments" => {} } }])
       add(job, session, role: "tool", content: Tools.events_text(events), tool_call_id: id, name: "fetch_events")
-      @logger&.info("job #{job["id"]}: #{events.size} event(s) delivered")
+      @logger&.info("session #{session}: #{events.size} event(s) delivered")
     end
 
     # One request and what follows from it: an answer (returned), or tool
@@ -353,14 +360,14 @@ module Mio
       messages << { "role" => "user", "content" => FINISH } if final && !chat?(job)
       res = infer(job, messages: messages, tools: tools, think: true)
       if chat?(job) && @db.user_record_after?(session, last_id.to_i)
-        @logger&.info("job #{job["id"]}: a user message came while inferring; asking again with it")
+        @logger&.info("session #{session}: a user message came while inferring; asking again with it")
         return nil
       end
       msg = res["message"] || {}
       calls = Array(msg["tool_calls"]).map { normalize_call(_1) }
       calls = [] if final
       return answer(job, session, msg["content"].to_s.strip) if calls.empty?
-      calls, errors = calls.map { Tool.prepare(_1, mindset: @mindset, job_id: job["id"], session: session) }.transpose
+      calls, errors = calls.map { Tool.prepare(_1, mindset: @mindset, task_id: job["task_id"], session: session) }.transpose
       add(job, session, role: "assistant", content: said_with(msg["content"].to_s, calls), tool_calls: calls)
       calls.zip(errors).each { |call, error| call_tool(job, session, call, first, error) }
       nil
@@ -404,7 +411,7 @@ module Mio
       name = fn["name"]
       status(Tool.find(name)&.status || "Using a tool")
       # What is audited in it is of this call (Audit).
-      result = Inferences.with(job_id: job["id"], tool_call: call["id"]) do
+      result = Inferences.with(session: session, tool_call: call["id"]) do
         if (denied = error || authorize(job, name, fn["arguments"]))
           denied
         elsif @web.handles?(name, @mindset)
@@ -412,7 +419,7 @@ module Mio
         else
           input = latest_input(session)
           asker = latest_user(session)
-          context = { before: first, mindset: @mindset, job_id: job["id"],
+          context = { before: first, mindset: @mindset, task_id: job["task_id"], call_id: call["id"],
                       message_id: asker ? asker["id"] : 0, session: session, input_at: input&.dig("created_at") }
           @tools.call(name, fn["arguments"], context)
         end
@@ -431,7 +438,7 @@ module Mio
     # tracked yet; a tool the Mindset does not have is refused where it
     # would run.
     def authorize(job, name, args)
-      task_id = DB.task_id(job["payload"]) or return nil
+      task_id = job["task_id"] or return nil
       ops = @mindset.ops_for(name, args, { given: given_urls(task_id) }) or return nil
       history = @db.task_history(task_id)
       why = Flow.denial(history, ops, llm: llm_kind)
@@ -449,7 +456,7 @@ module Mio
     # A task's job runs only on an LLM that may be given what the task
     # holds already (its input, when it holds the user's data).
     def check_llm(job)
-      task_id = DB.task_id(job["payload"]) or return
+      task_id = job["task_id"] or return
       history = @db.task_history(task_id)
       why = Flow.llm_denial(history, llm: llm_kind) or return
       Audit.record(@db, "llm_denied", { "mindset" => @mindset.name, "llm" => llm_kind.to_s,
@@ -472,20 +479,21 @@ module Mio
     end
 
     # A tool that reaches the Web; what it may open from now on is kept on
-    # the job (jobs.state), so a job resumed still has it.
+    # the task (tasks.state), so a job that goes on later still has it.
     def web_tool(job, name, args)
       return "Error: #{name} cannot be used now" unless @mindset.allowed?(name)
       state = web_state(job)
       result = @web.call(name, args, mindset: @mindset, state: state)
-      @db.save_job_state(job["id"], state)
+      @db.set_task_state(job["task_id"], state) if job["task_id"]
       result
     end
 
-    # What the job may open on the Web: at first, its task's urls.
+    # What the job may open on the Web: what its task kept, or at first its
+    # task's urls.
     def web_state(job)
       @state ||= begin
-        task = (id = DB.task_id(job["payload"])) && @db.task(id)
-        WebTools.state(task && Tasks.content(task)["urls"])
+        task = job["task_id"] && @db.task(job["task_id"])
+        task&.dig("state") || WebTools.state(task && Tasks.content(task)["urls"])
       end
     end
 
@@ -565,11 +573,11 @@ module Mio
     end
 
     # Every call to the model is made as the job's Mindset, and recorded
-    # with the job (Inferences). The endpoint is the Mindset's (Agent.new's
-    # llm).
+    # with its session (Inferences). The endpoint is the Mindset's
+    # (Agent.new's llm).
     def infer(job, **kw)
       llm = @llm.respond_to?(:chat) ? @llm : @llm.call(@mindset)
-      Inferences.with(job_id: job["id"], stage: "tools") { llm.chat(mindset: @mindset, **kw) }
+      Inferences.with(session: job["session"], stage: "tools") { llm.chat(mindset: @mindset, **kw) }
     end
 
     def status(text) = @on_status.call(text)

@@ -17,10 +17,20 @@ class AgentTest < Minitest::Test
                    on_status: ->(s) { @statuses << s }, on_record: ->(r) { @published << r })
   end
 
-  # The chat job, claimed as the worker does.
-  def claim = @db.claim_job(priorities: %w[high])
+  # The chat's job, claimed as the worker does.
+  def claim = @db.jobs.claim(priorities: %w[high])
 
-  def session = @chats.current["session"]
+  def session = @chats.current
+
+  # The chat's job is done with its run, as the worker decides it
+  # (Worker#rest): "queued" / "waiting".
+  def rest
+    s = session
+    @db.jobs.rest(s) do
+      records = @db.session_records([s])
+      Mio::Records.input_left?(records) || (!Mio::Records.awaited_call(records) && @db.pending_events?)
+    end
+  end
 
   # Stands in for the model, calling `hook` before answering request n (0-based).
   class HookedLLM < TestHelpers::FakeLLM
@@ -121,7 +131,7 @@ class AgentTest < Minitest::Test
     crashing = FakeLLM.new(tool_call("read_messages", {})) # dies on the 2nd call
     assert_raises(RuntimeError) { agent(crashing).run(job) }
 
-    @db.requeue_running
+    @db.jobs.requeue(session) # a crash: the job is made again from the records
     job = claim
     resumed = FakeLLM.new(answer("Final"))
     assert_equal "Final", agent(resumed).run(job)
@@ -186,7 +196,7 @@ class AgentTest < Minitest::Test
   def test_a_field_prepare_writes_overwrites_the_models
     say(@chats, "How do things stand?")
     seen = []
-    prepare = ->(args, context) { args.merge("stamp" => "given-#{context[:job_id]}") }
+    prepare = ->(args, context) { args.merge("stamp" => "given-#{context[:session]}") }
     with_tool("status", prepare: prepare) do |orig|
       handler = proc { |args, context| seen << args; instance_exec(args, context, &orig.handler) }
       with_tool("status", handler: handler) do
@@ -194,8 +204,8 @@ class AgentTest < Minitest::Test
         job = claim
         agent(llm).run(job)
         call = @db.session_records([session])[1]["tool_calls"][0]
-        assert_equal({ "stamp" => "given-#{job["id"]}" }, call.dig("function", "arguments"))
-        assert_equal [{ "stamp" => "given-#{job["id"]}" }], seen
+        assert_equal({ "stamp" => "given-#{job["session"]}" }, call.dig("function", "arguments"))
+        assert_equal [{ "stamp" => "given-#{job["session"]}" }], seen
       end
     end
     # A tool without prepare passes its arguments as they are.
@@ -247,7 +257,7 @@ class AgentTest < Minitest::Test
     llm = FakeLLM.new(tool_call("status", {}), answer("Let me check."))
     job = claim
     agent(llm).run(job)
-    @db.rest_job(job["id"]) # as the worker does
+    assert_equal "waiting", rest # as the worker does
     say(@chats, "Thanks")
     llm = FakeLLM.new(answer("You're welcome!"))
     agent(llm).run(claim)
@@ -267,16 +277,14 @@ class AgentTest < Minitest::Test
     window = -> { a.window(session, @db.session_records([session])) }
 
     assert_equal 6, window.call.size # 3 units fit in 2x
-    assert_nil @db.window_start(session)
 
     t4 = exchange(@db, @chats, "a" * 80, "b" * 80) # 4 units > 2x -> cut back to the budget (1 unit)
     assert_equal [t4["id"]], window.call.map { _1["id"] }.first(1)
     assert_equal 2, window.call.size
-    assert_equal t4["id"], @db.window_start(session)
 
     exchange(@db, @chats, "a" * 80, "b" * 80) # the window grows again from t4 instead of sliding
     assert_equal 4, window.call.size
-    assert_equal t4["id"], @db.window_start(session)
+    assert_equal t4["id"], window.call.first["id"]
 
     say(@chats, "That thing earlier")
     llm = FakeLLM.new(answer("Final"))
@@ -308,7 +316,7 @@ class AgentTest < Minitest::Test
   end
 
   def test_how_things_stand_is_asked_with_status_not_told_in_the_message
-    @db.add_task(content: { "question" => "Tomorrow's weather in Tokyo" }, input: "x")
+    @db.add_task(content: { "question" => "Tomorrow's weather in Tokyo" })
     assert_includes Mio::Agent::RULES, "check with status before saying"
     say(@chats, "Is any task under way?")
     llm = FakeLLM.new(tool_call("status", {}), answer("There's 1!"))
@@ -371,10 +379,11 @@ class AgentTest < Minitest::Test
 
   def test_model_reads_history_before_the_window
     exchange(@db, @chats, "The dog's name is Pochi", "Cute name")
-    msg = say(@chats, "What was the dog's name we talked about?")
-    @db.set_window_start(session, msg["id"]) # everything before it is outside the window
+    say(@chats, "What was the dog's name we talked about?")
+    # A budget so small that everything before the message is outside the window.
+    cfg = Mio::Config.new(config_values(agent: { history_tokens: 1 }))
     llm = FakeLLM.new(tool_call("search_history", { "query" => "dog" }), answer("Pochi!"))
-    assert_equal "Pochi!", agent(llm).run(claim)
+    assert_equal "Pochi!", agent(llm, config: cfg).run(claim)
     assert_equal 2, llm.requests.first[:messages].size # system, the message
     assert_includes llm.requests[1][:messages].last["content"], "The dog's name is Pochi"
   end
@@ -452,14 +461,15 @@ class AgentTest < Minitest::Test
   def test_ask_choice_waits_for_the_users_and_their_choice_is_its_result
     say(@chats, "Set it up?")
     llm = FakeLLM.new(tool_call("ask_choice", CHOICE))
-    assert_nil agent(llm).run(job = claim)
+    assert_nil agent(llm).run(claim)
     records = @db.session_records([session])
     assert_equal %w[user assistant], records.map { _1["role"] } # no result: no step after it
     call = call_of(records[1])
     assert_equal CHOICE, call.dig("function", "arguments") # as the model gave it: the app draws it
     assert_equal call["id"], Mio::Records.awaited_call(records)["id"]
-    assert_equal "waiting", @db.rest_chat(job["id"], session, awaiting: Mio::Records.awaited_call(records))
-    refute @chats.pending?(@db.job(job["id"]))
+    assert_equal "waiting", rest
+    refute @chats.pending?(session)
+    assert_nil @db.jobs.get(session) # a waiting chat has no job
 
     # Not an option, or not the call it waits for: refused, nothing recorded.
     assert_raises(Mio::Chats::NoOption) { @chats.choose(call["id"], "brave", speaker_name: "Emma") }
@@ -467,7 +477,7 @@ class AgentTest < Minitest::Test
     rec = @chats.choose(call["id"], "exa", speaker_name: "Emma")
     assert_equal ["tool", call["id"], "ask_choice", "Emma chose exa."], [*rec.values_at("role", "tool_call_id", "name"), rec["content"].lines.first.chomp]
     assert_includes rec["content"], "For the users: they chose it themselves"
-    assert_equal "queued", @db.job(job["id"])["status"] # woken
+    assert_equal "queued", @db.jobs.status(session) # woken
     assert_nil Mio::Records.awaited_call(@db.session_records([session]))
     assert_raises(Mio::Chats::Error) { @chats.choose(call["id"], "tavily", speaker_name: "Ken") } # once
 
@@ -481,10 +491,10 @@ class AgentTest < Minitest::Test
   # (a Tool Result, as every call has), then the message is read.
   def test_a_message_instead_of_a_choice_closes_it
     say(@chats, "Set it up?")
-    agent(FakeLLM.new(tool_call("ask_choice", CHOICE))).run(job = claim)
-    @db.rest_chat(job["id"], session, awaiting: Mio::Records.awaited_call(@db.session_records([session])))
+    agent(FakeLLM.new(tool_call("ask_choice", CHOICE))).run(claim)
+    assert_equal "waiting", rest
     say(@chats, "Actually, never mind")
-    assert_equal "queued", @db.job(job["id"])["status"]
+    assert_equal "queued", @db.jobs.status(session)
     llm = FakeLLM.new(answer("All right."))
     agent(llm).run(claim)
     roles = @db.session_records([session]).map { [_1["role"], _1["content"]] }
@@ -504,9 +514,7 @@ class AgentTest < Minitest::Test
     assert_nil agent(FakeLLM.new).run(job) # woken by the event: nothing to do yet, no model call
     assert_equal %w[user assistant], @db.session_records([session]).map { _1["role"] }
     choice = Mio::Records.awaited_call(@db.session_records([session]))
-    @db.requeue_running
-    job = claim
-    assert_equal "waiting", @db.rest_chat(job["id"], session, awaiting: choice) # the event does not queue it
+    assert_equal "waiting", rest # the event does not queue it
     @chats.choose(choice["id"], "tavily")
     llm = FakeLLM.new(answer("Tavily, then."), answer(Mio::Prompts::NOTHING_TO_SAY))
     agent(llm).run(claim)

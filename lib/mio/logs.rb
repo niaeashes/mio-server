@@ -3,9 +3,9 @@ module Mio
   # stdout, so the user can read it in the app (GET /api/logs) to see
   # what happened and why: audit and debugging, inside the house only.
   #
-  # Every line is tagged with the job and the session it was logged in,
-  # taken from the context the workers set around a job (Inferences.with);
-  # lines logged outside any job have neither. Lines may carry parts of the
+  # Every line is tagged with the session it was logged in, taken from the
+  # context the workers set around a job (Inferences.with); lines logged
+  # outside any have none. Lines may carry parts of the
   # conversation, so they are only shown to the user, never given to a
   # model or sent out.
   module Logs
@@ -38,7 +38,7 @@ module Mio
 
       def record(level, message)
         ctx = Inferences.context
-        @db.add_log(level: level, text: message.to_s[0, MAX_CHARS], job_id: ctx[:job_id], session: ctx[:session])
+        @db.add_log(level: level, text: message.to_s[0, MAX_CHARS], session: ctx[:session])
         prune
       rescue StandardError => e
         @logger&.error("could not record a log line: #{e.class}: #{e.message}")

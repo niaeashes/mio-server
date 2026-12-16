@@ -180,7 +180,8 @@ module Mio
       return "Error: only available when replying in chat" unless self.class.from_user?(context)
       prev = @sessions.join_previous(context[:session])
       return "Error: there is no previous session to join (only the session just before can be joined, and only once). Read earlier conversation with read_messages / search_history" unless prev
-      "Joined the previous session (from #{Agent.stamp(prev["started_at"])}). Its conversation is visible from now on.\n" +
+      # Its result is what joins it (Sessions::JOINED).
+      "#{Sessions::JOINED} (from #{Agent.stamp(prev["started_at"])}). Its conversation is visible from now on.\n" +
         Tools.for_users("nothing to tell of this; answer their message with what you can now see.")
     end
   end

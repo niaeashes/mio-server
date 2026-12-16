@@ -67,12 +67,13 @@ module Mio
     # context[:before]: id of the oldest record the model can already see.
     # search_history only finds what lies before it; read_messages without
     # around_id reads just before it.
-    # context[:mindset] / [:job_id]: the job; a tool outside
-    # definitions(mindset) is refused.
+    # context[:mindset]: the job's Mindset; a tool outside
+    # definitions(mindset) is refused. context[:task_id]: the task the job
+    # carries out (none: the chat). context[:call_id]: the tool call.
     # context[:message_id]: the user message (record id) being answered;
     # 0 when the job answers none (an event, a job's input), and then some
     # tools are refused (from_user?). context[:session]: the session
-    # the job runs in (join_previous_session, fetch_events).
+    # the job runs in (join_previous_session, fetch_events, start_task).
     # context[:input_at]: when the input being answered came (start_task's
     # limit is per reply).
     def call(name, args, context = {})
@@ -99,11 +100,7 @@ module Mio
     def truncate(text, max) = text.length > max ? "#{text[0, max]}\n…(rest omitted)" : text
 
     # The task the job carries out, or nil (the chat, a call without a job).
-    def task_of(context)
-      job = context[:job_id] && @db.job(context[:job_id])
-      id = job && DB.task_id(job["payload"])
-      id && @db.task(id)
-    end
+    def task_of(context) = context[:task_id] && @db.task(context[:task_id])
 
     def list_arg(value) = self.class.list_arg(value)
 

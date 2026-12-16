@@ -63,9 +63,9 @@ class FlowTest < Minitest::Test
 
   def run_as(mindset, *responses, urls: [], history: [])
     content = { "question" => "q", "urls" => urls }
-    id = @db.add_task(content: content, input: Mio::Prompts.task_input(content), history: history)["id"]
+    id = @db.add_task(content: content, history: history)["id"]
     llm = FakeLLM.new(*responses)
-    outside_worker(db: @db, llm: llm, mindsets: StoreOf.new([mindset])).run(@db.claim_job)
+    outside_worker(db: @db, llm: llm, mindsets: StoreOf.new([mindset])).run(@db.jobs.claim)
     [llm, id]
   end
 
@@ -93,7 +93,7 @@ class FlowTest < Minitest::Test
     @db.define_singleton_method(:add_audit) { |**| raise SQLite3::IOException, "disk I/O error" }
     assert_raises(SQLite3::IOException) { desk.create({ "question" => "Weather in Tokyo", "urls" => [] }) }
     assert_empty @db.tasks
-    assert_nil @db.claim_job
+    assert_nil @db.jobs.claim
     assert_equal 0, woken
   end
 

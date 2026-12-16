@@ -7,7 +7,7 @@ module Mio
   #
   # A Mindset is a prompt, the built-in tools it has (by name: Tool), and
   # the user's HTTP and MCP toolsets it has (Toolset), a job runs with; a
-  # job is one run of one Mindset (jobs.mindset). What a task's call may do
+  # job is one run of one Mindset (Jobs; a task's is tasks.mindset). What a task's call may do
   # is not the Mindset's to say: it is authorized as it is made, by what the
   # task has done (Flow, Agent).
   #

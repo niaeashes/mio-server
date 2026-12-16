@@ -147,7 +147,7 @@ class MindsetStoreTest < Minitest::Test
 
   def queue_task(question = "Price of a 2L kettle")
     content = { "question" => question, "urls" => [] }
-    @db.add_task(content: content, input: Mio::Prompts.task_input(content))["id"]
+    @db.add_task(content: content)["id"]
   end
 
   # factory: call(mindset), handed the Mindset the job runs with.
@@ -206,17 +206,17 @@ class MindsetStoreTest < Minitest::Test
   # Nothing can carry a job out: it is not run, and its task fails saying so.
   def test_without_a_mindset_for_it_the_task_fails
     id = queue_task
-    task_worker(router: Mio::Router.new(llm: FakeLLM.new)) { raise "not run" }.run(@db.claim_job)
+    task_worker(router: Mio::Router.new(llm: FakeLLM.new)) { raise "not run" }.run(@db.jobs.claim)
     task = @db.task(id)
     assert_equal ["failed", "Mio is not set up to carry out this task yet", nil], task.values_at("status", "error", "mindset")
     create
     id = queue_task("again")
-    task_worker(router: Mio::Router.new(llm: FakeLLM.new(answer("none")))) { raise "not run" }.run(@db.claim_job)
+    task_worker(router: Mio::Router.new(llm: FakeLLM.new(answer("none")))) { raise "not run" }.run(@db.jobs.claim)
     assert_equal ["failed", "Mio is not set up to carry out this task yet"], @db.task(id).values_at("status", "error")
     # The recipe the router proposes goes with it: its name and heading.
     id = queue_task("weather")
     router = Mio::Router.new(llm: FakeLLM.new(answer("none, recipe web-research")), tools: Mio::Tools.new(db: @db))
-    task_worker(router:) { raise "not run" }.run(@db.claim_job)
+    task_worker(router:) { raise "not run" }.run(@db.jobs.claim)
     assert_equal "Mio is not set up to carry out this task yet. It can be set up with the recipe web-research: " \
                  "#{Mio::Recipes.get("web-research").heading}", @db.task(id)["error"]
   end
@@ -242,7 +242,7 @@ class MindsetStoreTest < Minitest::Test
 
     id = queue_task
     router = Mio::Router.new(llm: FakeLLM.new(answer("price-compare"))) # not among the candidates: no pick
-    task_worker(router:) { raise "not run" }.run(@db.claim_job)
+    task_worker(router:) { raise "not run" }.run(@db.jobs.claim)
     assert_equal ["failed", "Mio is not set up to carry out this task yet. Set up but not usable yet, so not tried: price-compare " \
                             "(Compares prices of one product across shops; #{why}). " \
                             "Do not start this again until that is done"], @db.task(id).values_at("status", "error")
@@ -271,14 +271,14 @@ class MindsetStoreTest < Minitest::Test
     id = queue_task
     used = []
     router = Mio::Router.new(llm: FakeLLM.new(answer("price-compare")))
-    task_worker(router:) { |m| used << m.name; raise "stop here" }.run(@db.claim_job)
+    task_worker(router:) { |m| used << m.name; raise "stop here" }.run(@db.jobs.claim)
     assert_equal ["price-compare"], used
     assert_equal "price-compare", @db.task(id)["mindset"]
     assert_includes tools.status, "mindset: price-compare"
     # Every Mindset that passes the checks is a candidate, the user's data or not; the built-in ones never.
     queue_task("another")
     seen = FakeLLM.new(answer("recall"))
-    task_worker(router: Mio::Router.new(llm: seen)) { |m| used << m.name; raise "stop" }.run(@db.claim_job)
+    task_worker(router: Mio::Router.new(llm: seen)) { |m| used << m.name; raise "stop" }.run(@db.jobs.claim)
     assert_equal %w[price-compare recall], seen.requests.first[:messages].last["content"].scan(/^- ([a-z-]+):/).flatten
     assert_equal "recall", used.last
   end
@@ -288,14 +288,14 @@ class MindsetStoreTest < Minitest::Test
     id = queue_task
     @db.set_task_mindset(id, "price-compare") # chosen before a crash
     used = []
-    task_worker(router: Mio::Router.new(llm: FakeLLM.new)) { |m| used << m.name; raise "stop" }.run(@db.claim_job)
+    task_worker(router: Mio::Router.new(llm: FakeLLM.new)) { |m| used << m.name; raise "stop" }.run(@db.jobs.claim)
     assert_equal ["price-compare"], used # not asked again
 
     id = queue_task("again")
     @db.set_task_mindset(id, "price-compare")
     @store.remove("price-compare")
     used.clear
-    task_worker { |m| used << m; raise "not reached" }.run(@db.claim_job)
+    task_worker { |m| used << m; raise "not reached" }.run(@db.jobs.claim)
     assert_empty used
     assert_equal ["failed", "Mio is no longer set up to carry out this task (its Mindset price-compare is gone or cannot be used)"], @db.task(id).values_at("status", "error")
   end
@@ -310,7 +310,7 @@ class MindsetStoreTest < Minitest::Test
     create(max_tool_steps: 1)
     id = queue_task
     llm = FakeLLM.new(tool_call("web_search", { "query" => "kettle" }), tool_call("web_search", { "query" => "more" }), answer("Done"))
-    outside_worker(db: @db, mindsets: @store, llm: llm).run(@db.claim_job)
+    outside_worker(db: @db, mindsets: @store, llm: llm).run(@db.jobs.claim)
     assert_equal "done", @db.task(id)["status"]
     system = llm.requests.first[:messages].first["content"]
     assert_includes system, "three or more shops"
@@ -329,7 +329,7 @@ class MindsetStoreTest < Minitest::Test
     search = FakeSearch.new([])
     search.define_singleton_method(:call) { |*| now += 61; [] }
     outside_worker(db: @db, mindsets: @store, llm: llm, clock: -> { now },
-                   web: Mio::WebTools.new(http: { "tavily" => search })).run(@db.claim_job)
+                   web: Mio::WebTools.new(http: { "tavily" => search })).run(@db.jobs.claim)
     assert_nil llm.requests[1][:tools]
     assert_equal Mio::Agent::FINISH, llm.requests[1][:messages].last["content"]
   end

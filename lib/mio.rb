@@ -75,10 +75,10 @@ module Mio
     fetcher = Fetcher.new(runtime: config.container_runtime, image: config.fetcher_image,
                           max_chars: config.fetch_max_chars, timeout: config.fetch_timeout, logger: logger)
 
-    # --- jobs ---
-    # Which LLM session each job runs in; chat sessions are cut by time.
+    # --- jobs (in memory: db.jobs) ---
+    # The LLM sessions: a task's own, or the chat's, cut by time.
     sessions = Sessions.new(db: db, gap_minutes: config.session_gap_minutes)
-    # The user's chat: one job that lives on; messages and events go to it.
+    # The user's chat: one session that lives on; messages and events go to it.
     chats = Chats.new(db: db, sessions: sessions, hub: hub, logger: logger)
     privacy = Privacy.new(path: config.private_terms_path, db: db)
     # Made, changed and removed by the user (in the app); the candidates
@@ -106,7 +106,7 @@ module Mio
     router = Router.new(llm: llm_for, tools: tools, logger: logger)
     workers = config.workers.each_with_index.map do |takes, i|
       logger.info("worker-#{i + 1}: takes #{takes.join(", ")}")
-      Worker.new(db: db, agent_factory: factory, hub: hub, logger: logger, sessions: sessions, chats: chats,
+      Worker.new(db: db, agent_factory: factory, hub: hub, logger: logger, chats: chats,
                  takes: takes, mindsets: mindsets, router: router, name: "worker-#{i + 1}")
     end
     worker = Workers.new(workers, db: db, hub: hub, chats: chats).start

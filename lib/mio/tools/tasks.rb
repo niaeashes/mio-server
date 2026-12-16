@@ -5,7 +5,7 @@ module Mio
     # (ask_user, answer_task).
 
     MAX_QUESTION_CHARS = 200
-    MAX_TASKS_PER_JOB = 3
+    MAX_TASKS_PER_REPLY = 3
     TASK_RESULT_CHARS = 3000
 
     Tool.define "start_task", status: "Registering a task", ops: %i[internal_write],
@@ -83,16 +83,16 @@ module Mio
       return "Error: tasks are not available" unless @task_desk
       # Per reply: since the input being answered came (a long-lived chat
       # answers many).
-      if context[:job_id] && @db.tasks_since(context[:job_id], context[:input_at] || "") >= MAX_TASKS_PER_JOB
-        return "Error: at most #{MAX_TASKS_PER_JOB} tasks can be created in one reply; this one was not.\n" +
+      if context[:session] && @db.tasks_since(context[:session], context[:input_at] || "") >= MAX_TASKS_PER_REPLY
+        return "Error: at most #{MAX_TASKS_PER_REPLY} tasks can be created in one reply; this one was not.\n" +
                Tools.for_users("tell them what you are looking into now, and that the rest can be taken up after; " \
                                "do not say it is under way. Do not speak of tasks or limits.")
       end
       new_task(args, context)
     end
 
-    # One task, as get_task tells it. What came of it is its job's last
-    # answer, written outside: untrusted material, cut to TASK_RESULT_CHARS.
+    # One task, as get_task tells it. What came of it is the last answer
+    # in its session, written outside: untrusted material, cut to TASK_RESULT_CHARS.
     def get_task(id)
       id = id.to_s[/\A\s*#?(\d+)\s*\z/, 1]&.to_i or return "Error: id must be a task's number"
       task = @db.task(id) or return "Error: there is no task ##{id}"
@@ -137,11 +137,11 @@ module Mio
       end
     end
 
-    # The last answer of the job that ran the task, or nil.
+    # The last answer in the task's session, or nil.
     def task_result(task_id)
-      job = @db.task_job(task_id) or return nil
-      return nil unless job["session"]
-      last = @db.session_records([job["session"]]).reverse.find do |r|
+      task = @db.task(task_id) or return nil
+      return nil unless task["session"]
+      last = @db.session_records([task["session"]]).reverse.find do |r|
         r["role"] == "assistant" && Array(r["tool_calls"]).empty?
       end
       text = OpenAICompatible.strip_thinking(last&.dig("content").to_s).strip
@@ -169,8 +169,8 @@ module Mio
       id = args["task"].to_s[/\A\s*#?(\d+)\s*\z/, 1]&.to_i or return "Error: task must be a task's number"
       answer = args["answer"].to_s.strip
       return "Error: answer is empty" if answer.empty?
-      job = @db.task_job(id)
-      call = job && awaited_question(id)
+      task = @db.task(id)
+      call = task && awaited_question(id)
       unless call
         return "Error: task ##{id} is not waiting for an answer (get_task shows how it stands); the answer went nowhere.\n" +
                Tools.for_users("what they answered has not been passed on. If what they asked still needs doing, start it anew " \
@@ -182,9 +182,8 @@ module Mio
                 else
                   "The users answered: #{answer}"
                 end
-      @db.add_record(session_id: job["session"], job_id: job["id"], role: "tool", tool_call_id: call["id"], name: "ask_user",
-                     content: content)
-      @db.wake_job(job["id"])
+      @db.add_record(session_id: task["session"], role: "tool", tool_call_id: call["id"], name: "ask_user", content: content)
+      @db.jobs.wake(task["session"])
       @task_desk&.wake
       if cancel
         "Told task ##{id} to stop; it ends with what it has done.\n" +
@@ -207,7 +206,7 @@ module Mio
       return sources if sources.is_a?(String)
       task = @task_desk.create(
         { "question" => question, "urls" => sources.keys },
-        origin_job_id: context[:job_id],
+        origin_session: context[:session], origin_call: context[:call_id],
         reply_to: context[:message_id].to_i.positive? ? context[:message_id] : nil, url_sources: sources,
       )
       what = Tasks.describe(task["content"])
@@ -248,8 +247,8 @@ module Mio
 
     # The ask_user call the task's job waits on, or nil.
     def awaited_question(task_id)
-      job = @db.task_job(task_id) or return nil
-      call = job["session"] && Records.awaited_call(@db.session_records([job["session"]]))
+      task = @db.task(task_id) or return nil
+      call = task["session"] && Records.awaited_call(@db.session_records([task["session"]]))
       call if call&.dig("function", "name") == "ask_user"
     end
   end

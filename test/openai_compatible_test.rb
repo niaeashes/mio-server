@@ -35,8 +35,9 @@ class OpenAICompatibleTest < Minitest::Test
     tools = Mio::Tools.new(db: db)
     chats = chats_for(db)
     old = say(chats, "Apparently it will be sunny tomorrow")
-    msg = say(chats, "What was tomorrow's weather we talked about?")
-    db.set_window_start(msg["session_id"], msg["id"])
+    say(chats, "What was tomorrow's weather we talked about?")
+    # A budget so small that the window starts at the latest message.
+    config = Mio::Config.new(config_values(agent: { history_tokens: 1 }))
     llm = FakeServer.new(
       oa_tool_call("call_a", "search_history", { "query" => "tomorrow weather" }),
       oa_tool_call("call_b", "read_messages", { "around_id" => old["id"] }),
@@ -44,9 +45,9 @@ class OpenAICompatibleTest < Minitest::Test
       reasoning_effort: "medium", rewrite_reasoning_effort: "low",
     )
     agent = Mio::Agent.new(db: db, llm: Mio::Inferences::Meter.new(llm, db: db, name: "together"), tools: tools, persona: persona,
-                           config: default_config)
+                           config: config)
     # Thinking is stripped from the answer.
-    assert_equal "It will be sunny tomorrow.", agent.run(db.claim_job)
+    assert_equal "It will be sunny tomorrow.", agent.run(db.jobs.claim)
     assert_includes llm.bodies[1]["messages"].last["content"], old["content"]
 
     assert_equal %w[medium medium medium], llm.bodies.map { _1["reasoning_effort"] }
