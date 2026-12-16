@@ -75,7 +75,8 @@ module Mio
       return "Error: mindsets are not available" unless @mindsets
       "#{Status.mindsets(@mindsets)}\n" +
         Tools.for_users("say what Mio can and cannot do, in plain words (\"I can look things up on the Web\"); " \
-                        "not the Mindsets or their names.")
+                        "what is not usable yet, it cannot do until the users enter the key it waits for: say so. " \
+                        "Not the Mindsets or their names.")
     end
 
     # The events not fetched yet, delivered to the chat's session. Another
