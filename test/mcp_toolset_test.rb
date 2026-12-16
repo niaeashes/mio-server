@@ -68,8 +68,7 @@ class MCPToolsetTest < Minitest::Test
   def setup
     @db = Mio::DB.new(":memory:")
     @dir = Dir.mktmpdir
-    @toolsets = Mio::HTTPToolset::Store.new(File.join(@dir, "toolsets"), reserved: Mio::Mindsets::TOOLSETS.map(&:name),
-                                            builtin_tools: Mio::Mindsets.catalog.map { _1.dig(:function, :name) })
+    @toolsets = Mio::HTTPToolset::Store.new(File.join(@dir, "toolsets"), builtin_tools: Mio::Tool.names)
     @credentials = Mio::Credentials::Store.new(db: @db, cipher: Mio::Credentials::Cipher.new("k" * 32),
                                                slots: -> { @toolsets.active_all.filter_map(&:slot) })
   end
@@ -117,7 +116,7 @@ class MCPToolsetTest < Minitest::Test
 
     # A job calls it: one session each time.
     server.seen.clear
-    mindset = Mio::Mindsets::Mindset.new(name: "m", toolsets: [d.toolset, Mio::Mindsets::FETCH])
+    mindset = Mio::Mindsets::Mindset.new(name: "m", tools: %w[web_fetch], toolsets: [d.toolset])
     web = Mio::WebTools.new(http: { "search" => d.client(credentials: @credentials) }, fetcher: FakeFetcher.new)
     state = Mio::WebTools.state
     out = nil

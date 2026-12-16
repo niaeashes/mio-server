@@ -5,14 +5,11 @@ require_relative "flow"
 module Mio
   # What a job may use.
   #
-  # A Toolset is a group of tools, by name, that a Mindset file names. A
-  # built-in tool says what it does itself (Tool); a tool of the user's
-  # HTTP and MCP toolsets does what its toolset's file says (ops).
-  #
-  # A Mindset is a prompt and the toolsets a job runs with; a job is one run
-  # of one Mindset (jobs.mindset). What a task's call may do is not the
-  # Mindset's to say: it is authorized as it is made, by what the task has
-  # done (Flow, Agent).
+  # A Mindset is a prompt, the built-in tools it has (by name: Tool), and
+  # the user's HTTP and MCP toolsets it has (Toolset), a job runs with; a
+  # job is one run of one Mindset (jobs.mindset). What a task's call may do
+  # is not the Mindset's to say: it is authorized as it is made, by what the
+  # task has done (Flow, Agent).
   #
   # No model is ever called but as a Mindset: a job's, or a built-in one
   # (the chat, the router). Whatever a model is asked to do, there is a
@@ -25,10 +22,10 @@ module Mio
   # file in the Store, all alike (assistant is only the one there from the
   # start).
   module Mindsets
-    # definitions: what the model sees of its tools, and ops: what a call
-    # of any of them does (Flow); both for a toolset whose tools are not
-    # built in (built-in ones are Tools). credentials: the names of the
-    # Credentials::Slot it uses.
+    # One of the user's HTTP and MCP toolsets, as a Mindset has it: its
+    # tools, what the model sees of them (definitions) and what a call of
+    # any of them does (ops, Flow), as its file says. credentials: the
+    # names of the Credentials::Slot it uses.
     Toolset = Data.define(:name, :tools, :credentials, :definitions, :ops) do
       def initialize(name:, tools:, credentials: [], definitions: [], ops: [])
         super(name:, tools: tools.freeze, credentials: credentials.freeze, definitions: definitions.freeze, ops: Flow.check!(ops).freeze)
@@ -37,25 +34,27 @@ module Mio
 
     # prompt: what the Mindset is to do, in the frame the Agent builds around
     # it; nil: nothing of its own.
+    # tools: the built-in tools it has, by name. toolsets: the user's
+    # toolsets it has (Toolset).
     # llm: a name in mio.yml's llms; max_tool_steps, timeout_seconds: limits
     # of one job. nil: agent.llm, agent.max_tool_steps, no time limit.
-    Mindset = Data.define(:name, :prompt, :toolsets, :llm, :max_tool_steps, :timeout_seconds, :description) do
-      def initialize(name:, toolsets:, prompt: nil, llm: nil, max_tool_steps: nil, timeout_seconds: nil, description: nil)
-        super(name:, prompt:, toolsets: toolsets.freeze, llm:, max_tool_steps:, timeout_seconds:, description:)
+    Mindset = Data.define(:name, :prompt, :tools, :toolsets, :llm, :max_tool_steps, :timeout_seconds, :description) do
+      def initialize(name:, tools: [], toolsets: [], prompt: nil, llm: nil, max_tool_steps: nil, timeout_seconds: nil, description: nil)
+        unknown = tools - Tool.names
+        raise ArgumentError, "tools: #{unknown.join(", ")} are not built-in tools" unless unknown.empty?
+        super(name:, prompt:, tools: tools.uniq.freeze, toolsets: toolsets.freeze, llm:, max_tool_steps:, timeout_seconds:, description:)
       end
 
-      # The toolset a tool belongs to here, or nil.
+      # The toolset a tool of the user's belongs to here, or nil.
       def toolset(name) = toolsets.find { _1.tools.include?(name) }
 
-      # Its tools' names, in the order the toolsets list them.
-      def tool_names = toolsets.flat_map(&:tools)
+      # Its tools' names: the built-in ones, then the toolsets'.
+      def tool_names = tools + toolsets.flat_map(&:tools)
 
       # The definitions to send: built-in ones in catalog order, then the
       # toolsets' own.
       def definitions
-        names = tool_names
-        (Mindsets.catalog + toolsets.flat_map(&:definitions)).uniq { _1.dig(:function, :name) }
-                                                             .select { names.include?(_1.dig(:function, :name)) }
+        Mindsets.catalog.select { tools.include?(_1.dig(:function, :name)) } + toolsets.flat_map(&:definitions)
       end
 
       def allowed?(name) = tool_names.include?(name)
@@ -63,56 +62,19 @@ module Mio
       # What a call of one of its tools with these arguments does (Flow);
       # nil for a tool it does not have. context: as Tool#ops_for.
       def ops_for(name, args = {}, context = {})
-        return nil unless allowed?(name)
-        tool = Tool.find(name)
-        tool ? tool.ops_for(args.is_a?(Hash) ? args : {}, context) : toolset(name).ops
+        return Tool.find(name).ops_for(args.is_a?(Hash) ? args : {}, context) if tools.include?(name)
+        toolset(name)&.ops
       end
 
       # Every operation its tools may do.
-      def may = tool_names.flat_map { Tool.find(_1)&.may || toolset(_1).ops }.uniq
+      def may = (tools.flat_map { Tool.find(_1).may } + toolsets.flat_map(&:ops)).uniq
     end
 
     # Every built-in tool definition, in the order they are sent.
     def self.catalog = Tool.all.map(&:definition)
 
-    # The records: how things stand, and the conversation.
-    RECORDS = Toolset.new(name: "records", tools: %w[status read_mindsets search_history read_messages])
-    # What happened in the house since (Chats#post_event); only the chat
-    # fetches them.
-    EVENTS = Toolset.new(name: "events", tools: %w[fetch_events])
-    # Moves the job into the session before (Sessions).
-    SESSION = Toolset.new(name: "session", tools: %w[join_previous_session])
-    # Registers a task, shows one and what came of it, and gives one the
-    # users' answer to what it asked them.
-    TASKS = Toolset.new(name: "tasks", tools: %w[create_task get_task answer_task])
-    # Asks the user for a credential: the chat tells them (an event), and
-    # they enter the value in the app. No model ever sees it (Credentials).
-    VAULT = Toolset.new(name: "vault", tools: %w[request_credential])
-    # A task's job asks the users something, and waits for their answer
-    # (the chat puts it to them: Tools#ask_user).
-    ASK = Toolset.new(name: "ask", tools: %w[ask_user])
-    # Reads the recipes (Recipes): what Mio can be set up to do, and how.
-    RECIPES = Toolset.new(name: "recipes", tools: %w[read_recipe])
-    # Saves toolsets and Mindsets, as a recipe says: how Mio comes to do
-    # what it could not.
-    MINDSET = Toolset.new(name: "mindset", tools: %w[save_toolset save_mindset])
-    # Talks to the users in the middle of the chat's turn (the answer at
-    # its end is the other way): a message (reply), or options to choose
-    # from, waited on (ask_choice).
-    REPLY = Toolset.new(name: "reply", tools: %w[reply ask_choice])
-    # Skills: how to handle a situation, read when one fits (Skills).
-    SKILLS = Toolset.new(name: "skills", tools: %w[load_skill])
-    # Reads a page in a throwaway container (Fetcher). Anything else the
-    # outside uses (web search too) is an HTTP toolset the user approved.
-    FETCH = Toolset.new(name: "fetch", tools: %w[web_fetch])
-
-    # Every built-in toolset (an HTTP toolset may not take their names). A
-    # Mindset file may name any of them: a tool that works only in some
-    # jobs refuses in the others (Tools.chat?).
-    TOOLSETS = [RECORDS, EVENTS, SESSION, TASKS, VAULT, ASK, RECIPES, MINDSET, REPLY, SKILLS, FETCH].freeze
-
-    # {name => Toolset}, for looking them up by the names a Mindset file gives.
-    def self.by_name(toolsets = TOOLSETS) = toolsets.to_h { [_1.name, _1] }
+    # The built-in tools a Mindset file may name: all but the chat's own.
+    def self.definable_tools = Tool.all.reject(&:chat_only).map(&:name)
 
     # The built-in Mindsets' files (mindsets/*.md), and the Mindsets the
     # Store starts with (mindsets/defaults/*.md).
@@ -130,7 +92,7 @@ module Mio
 
     def self.shipped(name)
       meta, prompt = read_file(File.join(DIR, "#{name}.md"))
-      Mindset.new(name:, prompt:, description: meta["description"], toolsets: Array(meta["toolsets"]).map { by_name.fetch(_1) },
+      Mindset.new(name:, prompt:, description: meta["description"], tools: Array(meta["tools"]),
                   llm: meta["llm"], max_tool_steps: meta["max_tool_steps"], timeout_seconds: meta["timeout_seconds"])
     end
 
@@ -152,8 +114,9 @@ module Mio
       - When an event says a credential was entered: if something the user asked for was waiting for it, carry it out now, in this turn (create_task), and let them know; how it goes is known only when it finishes. Nothing is carried out by saying it will be.
       - Anything else cannot be done from here. Say so; do not pretend to have done it.
     MD
-    CHAT = Mindset.new(name: "chat", toolsets: [RECORDS, EVENTS, SESSION, TASKS, REPLY, SKILLS], prompt: CHAT_PROMPT.strip,
-                       description: "Replies to the user in the chat")
+    CHAT = Mindset.new(name: "chat", prompt: CHAT_PROMPT.strip, description: "Replies to the user in the chat",
+                       tools: %w[reply ask_choice fetch_events join_previous_session create_task get_task answer_task
+                                 status read_mindsets search_history read_messages load_skill])
     # Chooses the Mindset of every job but the chat (Router).
     ROUTER = shipped("router")
 

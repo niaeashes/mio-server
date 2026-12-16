@@ -60,7 +60,7 @@ class AgentTest < Minitest::Test
     # Same system prompt and tools in every request.
     assert_equal 1, llm.requests.map { _1[:messages].first }.uniq.size
     assert llm.requests.all? { _1[:tools] == Mio::Mindsets::CHAT.definitions }
-    assert_equal %w[status read_mindsets search_history read_messages fetch_events join_previous_session create_task get_task answer_task reply ask_choice load_skill],
+    assert_equal %w[reply ask_choice fetch_events join_previous_session create_task get_task answer_task status read_mindsets search_history read_messages load_skill],
                  Mio::Mindsets::CHAT.tool_names
     system = llm.requests.first[:messages].first["content"]
     assert_includes system, "Reply in your own voice, as yourself. About 80 characters; at most 160."
@@ -89,7 +89,7 @@ class AgentTest < Minitest::Test
     assert_equal [true, true, false, false, false, true], records.map { Mio::Records.said_in_chat?(_1) }
     # Only the chat replies; nothing empty is sent.
     assert_includes @tools.call("reply", { "text" => " " }, { mindset: "chat" }), "Error"
-    other = Mio::Mindsets::Mindset.new(name: "other", toolsets: [Mio::Mindsets::REPLY])
+    other = Mio::Mindsets::Mindset.new(name: "other", tools: %w[reply ask_choice])
     assert_includes @tools.call("reply", { "text" => "hi" }, { mindset: other }), "only in the chat"
   end
 
@@ -426,7 +426,7 @@ class AgentTest < Minitest::Test
       CHOICE.merge("options" => [{ "name" => "a", "label" => "x" }, { "name" => "a", "label" => "y" }]) => "must differ",
       CHOICE.merge("recommended" => "brave") => "recommended",
     }.each { |args, why| assert_includes @tools.call("ask_choice", args, chat), why }
-    other = Mio::Mindsets::Mindset.new(name: "other", toolsets: [Mio::Mindsets::REPLY])
+    other = Mio::Mindsets::Mindset.new(name: "other", tools: %w[reply ask_choice])
     assert_includes @tools.call("ask_choice", CHOICE, { mindset: other }), "only in the chat"
     # In a chat's turn, the error is its result, and the turn goes on.
     say(@chats, "Set it up?")

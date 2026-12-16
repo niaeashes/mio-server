@@ -143,7 +143,7 @@ module Mio
       # user makes, changes and removes them. Each carries what its tools
       # may do (may, Flow) or why it cannot be used (error);
       # one read alone carries its prompt. The list also says what a Mindset
-      # may name: its toolsets and llms. A change that does not pass the
+      # may name: built-in tools, toolsets and llms. A change that does not pass the
       # checks is refused (422, with why) and nothing is written.
       in ["GET", "/api/mindsets"] then json(mindsets_json)
       in ["POST", "/api/mindsets"] then save_mindset(req, nil, me)
@@ -351,11 +351,11 @@ module Mio
     def mindset_name(req) = Rack::Utils.unescape_path(req.path_info[%r{\A/api/mindsets/([^/]+)\z}, 1]).dup.force_encoding(Encoding::UTF_8)
 
     def mindsets_json
-      return { mindsets: [], toolsets: [], llms: [] } unless @mindsets
-      { mindsets: @mindsets.list, toolsets: @mindsets.definable_names, llms: @mindsets.llm_names }
+      return { mindsets: [], tools: [], toolsets: [], llms: [] } unless @mindsets
+      { mindsets: @mindsets.list, tools: @mindsets.tool_names, toolsets: @mindsets.toolset_names, llms: @mindsets.llm_names }
     end
 
-    # POST {name, description, prompt, toolsets?, llm?, max_tool_steps?,
+    # POST {name, description, prompt, tools?, toolsets?, llm?, max_tool_steps?,
     # timeout_seconds?} makes one (201); PUT the same without name replaces
     # what it is (a field left out is unset). 422 with why, when it does
     # not pass or the name is taken.

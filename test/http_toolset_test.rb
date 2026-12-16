@@ -145,7 +145,7 @@ class HTTPToolsetTest < Minitest::Test
     client = Struct.new(:definition) do
       def call(*) = [{ "name" => "Tokyo", "page" => "https://open.example/a", "note" => "see https://other.example/b" }]
     end.new(d)
-    mindset = Mio::Mindsets::Mindset.new(name: "m", toolsets: [d.toolset, Mio::Mindsets::FETCH])
+    mindset = Mio::Mindsets::Mindset.new(name: "m", tools: %w[web_fetch], toolsets: [d.toolset])
     fetcher = FakeFetcher.new
     web = Mio::WebTools.new(http: { "weather" => client }, fetcher: fetcher)
     state = Mio::WebTools.state

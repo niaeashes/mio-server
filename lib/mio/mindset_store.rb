@@ -12,10 +12,11 @@ module Mio
     # starts with mindsets/defaults/*.md (assistant), copied once when it
     # does not exist yet.
     #
-    # Front matter: description, toolsets, llm, max_tool_steps,
-    # timeout_seconds (and who made / last changed it, when); the body is
-    # the prompt. A file that fails the checks is listed with its error and
-    # never used.
+    # Front matter: description, tools (built-in ones, by name), toolsets
+    # (the user's active HTTP and MCP toolsets, by name), llm,
+    # max_tool_steps, timeout_seconds (and who made / last changed it,
+    # when); the body is the prompt. A file that fails the checks is
+    # listed with its error and never used.
     #
     # Its prompt goes to its llm with every job, so it is checked against
     # the private terms like a task's content. Its llm is one of mio.yml's
@@ -31,28 +32,30 @@ module Mio
       MAX_TOOL_STEPS = 20
       MAX_TIMEOUT_SECONDS = 3600
       # What a user gives (the app), besides the name.
-      FIELDS = %w[description prompt toolsets llm max_tool_steps timeout_seconds].freeze
-      META_KEYS = %w[description toolsets llm max_tool_steps timeout_seconds created_by created_at updated_by updated_at].freeze
+      FIELDS = %w[description prompt tools toolsets llm max_tool_steps timeout_seconds].freeze
+      META_KEYS = %w[description tools toolsets llm max_tool_steps timeout_seconds created_by created_at updated_by updated_at].freeze
 
       attr_reader :dir
 
       # llms: {name => "private" / "public"}, mio.yml's llms and their data
       # (a Mindset may name only those). default_llm: the one a Mindset
       # that names none runs on (agent.llm). rules: Privacy::Rules, for the
-      # private terms (nil: not checked). definable: {name => Toolset} it
-      # may be made of, or a callable giving it (toolsets approved later).
-      def initialize(dir, llms:, default_llm: nil, rules: nil, clock: -> { Time.now }, definable: Mindsets.by_name)
+      # private terms (nil: not checked). toolsets: {name => Toolset}, the
+      # user's it may name, or a callable giving them (approved later).
+      def initialize(dir, llms:, default_llm: nil, rules: nil, clock: -> { Time.now }, toolsets: {})
         @dir = dir
         @llms = llms
         @default_llm = default_llm
-        @definable = definable
+        @toolsets = toolsets
         @rules = rules
         @clock = clock
       end
 
-      # What a Mindset may name: toolsets (the built-in ones it may be made
-      # of, and the user's active HTTP toolsets) and llms.
-      def definable_names = (@definable.respond_to?(:call) ? @definable.call : @definable).keys
+      # What a Mindset may name: built-in tools, the user's active toolsets
+      # and llms.
+      def tool_names = Mindsets.definable_tools
+
+      def toolset_names = toolsets.keys
 
       def llm_names = @llms.keys
 
@@ -132,7 +135,8 @@ module Mio
         f = fields.to_h.transform_keys(&:to_s)
         unknown = f.keys - FIELDS - ["name"]
         raise ArgumentError, "unknown fields: #{unknown.join(", ")}" unless unknown.empty?
-        meta = { "description" => f["description"].to_s.gsub(/\s+/, " ").strip, "toolsets" => f["toolsets"] || [],
+        meta = { "description" => f["description"].to_s.gsub(/\s+/, " ").strip, "tools" => f["tools"] || [],
+                 "toolsets" => f["toolsets"] || [],
                  "llm" => blank(f["llm"]), "max_tool_steps" => f["max_tool_steps"], "timeout_seconds" => f["timeout_seconds"] }
                .merge(stamps).compact
         prompt = f["prompt"].to_s.strip
@@ -146,7 +150,8 @@ module Mio
       def entry(name)
         meta, prompt = parse(name)
         return nil unless meta
-        e = { "name" => name, "description" => meta["description"], "toolsets" => meta["toolsets"], "llm" => meta["llm"],
+        e = { "name" => name, "description" => meta["description"], "tools" => meta["tools"], "toolsets" => meta["toolsets"],
+              "llm" => meta["llm"],
               "max_tool_steps" => meta["max_tool_steps"], "timeout_seconds" => meta["timeout_seconds"],
               "created_by" => meta["created_by"], "created_at" => meta["created_at"],
               "updated_by" => meta["updated_by"], "updated_at" => meta["updated_at"], "prompt" => prompt }
@@ -167,12 +172,10 @@ module Mio
         raise ArgumentError, "description: at most #{MAX_DESCRIPTION_CHARS} characters" if description.length > MAX_DESCRIPTION_CHARS
         raise ArgumentError, "prompt is empty" if prompt.empty?
         raise ArgumentError, "prompt: at most #{MAX_PROMPT_CHARS} characters" if prompt.length > MAX_PROMPT_CHARS
-        names = meta["toolsets"]
-        definable = @definable.respond_to?(:call) ? @definable.call : @definable
         # Empty is allowed: a Mindset may need no tools.
-        raise ArgumentError, "toolsets: a list of names (#{definable.keys.join(", ")})" unless names.is_a?(Array)
-        bad = names.map(&:to_s) - definable.keys
-        raise ArgumentError, "toolsets: #{bad.join(", ")} cannot be used (only #{definable.keys.join(", ")})" unless bad.empty?
+        tools = names_in(meta, "tools", tool_names)
+        available = toolsets
+        sets = names_in(meta, "toolsets", available.keys)
         llm = meta["llm"]
         raise ArgumentError, "llm: #{llm} is not in mio.yml's llms" unless llm.nil? || @llms.key?(llm.to_s)
         steps = limit(meta, "max_tool_steps", MAX_TOOL_STEPS)
@@ -180,7 +183,7 @@ module Mio
         if @rules && (reason = (@rules.check({ "question" => prompt }) || @rules.check({ "question" => description })))
           raise ArgumentError, "it contains something that must not go outside (#{reason})"
         end
-        m = Mindset.new(name:, prompt:, toolsets: names.map(&:to_s).uniq.map { definable.fetch(_1) }, llm: llm&.to_s,
+        m = Mindset.new(name:, prompt:, tools:, toolsets: sets.map { available.fetch(_1) }, llm: llm&.to_s,
                         max_tool_steps: steps, timeout_seconds: timeout, description:)
         runs_on = llm&.to_s || @default_llm
         kind = @llms[runs_on.to_s] == "private" ? :internal : :external
@@ -190,6 +193,18 @@ module Mio
         end
         m
       end
+
+      # The names meta[key] gives, each one of these.
+      def names_in(meta, key, these)
+        names = meta.fetch(key, [])
+        raise ArgumentError, "#{key}: a list of names (#{these.join(", ")})" unless names.is_a?(Array)
+        names = names.map(&:to_s).uniq
+        bad = names - these
+        raise ArgumentError, "#{key}: #{bad.join(", ")} cannot be used (only #{these.join(", ").then { _1.empty? ? "none" : _1 }})" unless bad.empty?
+        names
+      end
+
+      def toolsets = @toolsets.respond_to?(:call) ? @toolsets.call : @toolsets
 
       def limit(meta, key, max)
         v = meta[key]

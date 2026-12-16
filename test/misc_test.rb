@@ -28,7 +28,7 @@ class MiscTest < Minitest::Test
 
   def test_no_persona_adds_nothing_to_the_system_prompt
     rules = format(Mio::Agent::RULES, chars: 80, max: 160)
-    plain = Mio::Mindsets::Mindset.new(name: "plain", toolsets: []) # no prompt of its own
+    plain = Mio::Mindsets::Mindset.new(name: "plain") # no prompt of its own
     none = Mio::Agent.new(db: nil, llm: nil, tools: nil, persona: Mio::Persona.new(""), config: default_config).system_prompt(plain)
     assert_equal "#{Mio::Agent::SELF.strip}\n\n#{rules}", none
     some = Mio::Agent.new(db: nil, llm: nil, tools: nil, persona: persona, config: default_config).system_prompt(plain)

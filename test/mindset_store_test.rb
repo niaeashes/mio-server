@@ -11,30 +11,32 @@ class MindsetStoreTest < Minitest::Test
     # With the tavily toolset approved; agent.llm is local (private).
     @store = Mio::Mindsets::Store.new(File.join(@dir, "mindsets"), llms: { "local" => "private", "cloud" => "public" },
                                       default_llm: "local", rules: Mio::Privacy::Rules.new(path: @terms, db: @db),
-                                      definable: Mio::Mindsets.by_name.merge("tavily" => TAVILY.toolset))
+                                      toolsets: { "tavily" => TAVILY.toolset })
   end
 
   def teardown = FileUtils.rm_rf(@dir)
 
   PRICE = { "description" => "Compares prices of one product across shops",
-            "prompt" => "Find the product's price at three or more shops and list them.", "toolsets" => %w[tavily fetch] }.freeze
+            "prompt" => "Find the product's price at three or more shops and list them.", "tools" => %w[web_fetch],
+            "toolsets" => %w[tavily] }.freeze
 
   def create(name = "price-compare", by: "Emma", **fields) = @store.create(name, PRICE.merge(fields.transform_keys(&:to_s)), by:)
 
   def test_made_changed_and_removed
     e = create(llm: "cloud", max_tool_steps: 4, timeout_seconds: 300)
     assert File.file?(File.join(@dir, "mindsets", "price-compare.md"))
-    assert_equal ["price-compare", %w[external_query external_fetch], nil, "Emma", "Emma"],
+    assert_equal ["price-compare", %w[external_fetch external_query], nil, "Emma", "Emma"],
                  e.values_at("name", "may", "error", "created_by", "updated_by")
     refute @store.list.first.key?("prompt")
     m = @store.get("price-compare")
-    assert_equal ["cloud", 4, 300, %w[web_search web_fetch]], [m.llm, m.max_tool_steps, m.timeout_seconds, m.tool_names]
+    assert_equal ["cloud", 4, 300, %w[web_fetch web_search]], [m.llm, m.max_tool_steps, m.timeout_seconds, m.tool_names]
     assert_equal [m], @store.all
     assert_includes assert_raises(ArgumentError) { create }.message, "taken"
 
     # A change replaces every field: one left out is unset.
-    changed = @store.update("price-compare", PRICE.merge("prompt" => "List two shops.", "toolsets" => %w[fetch]), by: "Ken")
-    assert_equal ["List two shops.", %w[fetch], nil, "Emma", "Ken"], changed.values_at("prompt", "toolsets", "llm", "created_by", "updated_by")
+    changed = @store.update("price-compare", PRICE.merge("prompt" => "List two shops.", "toolsets" => []), by: "Ken")
+    assert_equal ["List two shops.", %w[web_fetch], [], nil, "Emma", "Ken"],
+                 changed.values_at("prompt", "tools", "toolsets", "llm", "created_by", "updated_by")
     assert_nil @store.update("nothing-here", PRICE, by: "Ken")
     # One that does not pass leaves the file as it was.
     assert_raises(ArgumentError) { @store.update("price-compare", PRICE.merge("toolsets" => %w[nope]), by: "Ken") }
@@ -52,8 +54,10 @@ class MindsetStoreTest < Minitest::Test
       { "name" => "router" } => "built in",
       { "name" => "none" } => "built in", # the router's answer when none fits
       { "toolsets" => %w[nope] } => "cannot be used",
-      { "toolsets" => %w[web fetch] } => "cannot be used",
-      { "toolsets" => "fetch" } => "a list of names",
+      { "toolsets" => %w[fetch] } => "cannot be used", # a built-in tool is not a toolset
+      { "tools" => %w[nope] } => "cannot be used",
+      { "tools" => %w[reply] } => "cannot be used", # the chat's own
+      { "tools" => "web_fetch" } => "a list of names",
       { "llm" => "elsewhere" } => "not in mio.yml",
       { "max_tool_steps" => 0 } => "max_tool_steps",
       { "max_tool_steps" => "3" } => "max_tool_steps",
@@ -86,13 +90,13 @@ class MindsetStoreTest < Minitest::Test
   # mio.yml marks private (its own llm, else agent.llm). Beside the Web it
   # may be made: its job is stopped as it goes (Flow).
   def test_user_data_needs_a_private_endpoint
-    fields = { "description" => "Reads back what was said", "prompt" => "Find what was said about it.", "toolsets" => %w[records] }
+    fields = { "description" => "Reads back what was said", "prompt" => "Find what was said about it.", "tools" => %w[search_history read_messages] }
     assert_includes assert_raises(ArgumentError) { @store.create("recall", fields.merge("llm" => "cloud")) }.message,
                     "may do internal_read, which needs an endpoint marked data: private in mio.yml (local)"
     assert_equal %w[internal_read], @store.create("recall", fields)["may"] # agent.llm: local
     public_default = Mio::Mindsets::Store.new(File.join(@dir, "m2"), llms: { "local" => "private", "cloud" => "public" }, default_llm: "cloud")
     assert_raises(ArgumentError) { public_default.create("recall", fields) }
-    assert_equal %w[internal_read external_fetch external_query], @store.create("recall2", fields.merge("toolsets" => %w[records fetch]))["may"]
+    assert_equal %w[internal_read external_fetch external_query], @store.create("recall2", fields.merge("tools" => %w[read_messages web_fetch]))["may"]
   end
 
   def test_names_that_cannot_be_opened
@@ -155,7 +159,7 @@ class MindsetStoreTest < Minitest::Test
 
   def test_the_router_picks_among_the_candidates_or_none
     price = @store.get(create["name"])
-    reading = Mio::Mindsets::Mindset.new(name: "reading", description: "Reads pages", toolsets: [Mio::Mindsets::FETCH])
+    reading = Mio::Mindsets::Mindset.new(name: "reading", description: "Reads pages", tools: %w[web_fetch])
     assert_equal Mio::Router::NONE, Mio::Router.new(llm: FakeLLM.new).choose({ "question" => "q" }, []) # none: nothing asked
     llm = FakeLLM.new(answer("<think>kettle prices</think>price-compare"))
     assert_same price, Mio::Router.new(llm: llm).choose({ "question" => "Price of a 2L kettle" }, [price]).mindset
@@ -222,7 +226,7 @@ class MindsetStoreTest < Minitest::Test
   def test_a_job_runs_with_the_mindset_the_router_picked_and_keeps_it
     create
     @store.seed(File.join(@dir, "none")) # the directory is there already: nothing is added
-    @store.create("recall", { "description" => "Reads back what was said", "prompt" => "Find it.", "toolsets" => %w[records] })
+    @store.create("recall", { "description" => "Reads back what was said", "prompt" => "Find it.", "tools" => %w[read_messages] })
     id = queue_task
     used = []
     router = Mio::Router.new(llm: FakeLLM.new(answer("price-compare")))
@@ -302,11 +306,12 @@ class MindsetStoreTest < Minitest::Test
   def test_the_user_makes_changes_and_removes_them_in_the_app
     a = app
     status, body = request(a, "/api/mindsets")
-    assert_equal [200, [], %w[records events session tasks vault ask recipes mindset reply skills fetch tavily], %w[local cloud]],
-                 [status, *body.values_at("mindsets", "toolsets", "llms")]
+    assert_equal [200, [], Mio::Mindsets.definable_tools, %w[tavily], %w[local cloud]],
+                 [status, *body.values_at("mindsets", "tools", "toolsets", "llms")]
+    refute_includes body["tools"], "reply"
 
     status, body = request(a, "/api/mindsets", "POST", PRICE.merge("name" => "price-compare"))
-    assert_equal [201, "Ken", %w[external_query external_fetch]], [status, body["mindset"]["created_by"], body["mindset"]["may"]]
+    assert_equal [201, "Ken", %w[external_fetch external_query]], [status, body["mindset"]["created_by"], body["mindset"]["may"]]
     assert @store.get("price-compare")
     assert_equal 422, request(a, "/api/mindsets", "POST", PRICE.merge("name" => "price-compare"))[0] # taken
     assert_equal "price-compare", request(a, "/api/mindsets")[1]["mindsets"].first["name"]
