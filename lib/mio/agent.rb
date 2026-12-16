@@ -403,18 +403,20 @@ module Mio
       fn = call["function"]
       name = fn["name"]
       status(Tool.find(name)&.status || "Using a tool")
-      denied = error || authorize(job, name, fn["arguments"])
-      result = if denied
-                 denied
-               elsif @web.handles?(name, @mindset)
-                 web_tool(job, name, fn["arguments"])
-               else
-                 input = latest_input(session)
-                 asker = latest_user(session)
-                 context = { before: first, mindset: @mindset, job_id: job["id"],
-                             message_id: asker ? asker["id"] : 0, session: session, input_at: input&.dig("created_at") }
-                 Inferences.with(job_id: job["id"]) { @tools.call(name, fn["arguments"], context) }
-               end
+      # What is audited in it is of this call (Audit).
+      result = Inferences.with(job_id: job["id"], tool_call: call["id"]) do
+        if (denied = error || authorize(job, name, fn["arguments"]))
+          denied
+        elsif @web.handles?(name, @mindset)
+          web_tool(job, name, fn["arguments"])
+        else
+          input = latest_input(session)
+          asker = latest_user(session)
+          context = { before: first, mindset: @mindset, job_id: job["id"],
+                      message_id: asker ? asker["id"] : 0, session: session, input_at: input&.dig("created_at") }
+          @tools.call(name, fn["arguments"], context)
+        end
+      end
       # Its result is the users' answer, when it comes (Chats#choose,
       # Tools#answer_task, Setup).
       return @logger&.info("tool #{name}: waiting for the users' answer") if result.equal?(Tools::AWAIT)
@@ -433,7 +435,13 @@ module Mio
       ops = @mindset.ops_for(name, args, { given: given_urls(task_id) }) or return nil
       history = @db.task_history(task_id)
       why = Flow.denial(history, ops, llm: llm_kind)
-      return "Error: not authorized: #{why}." if why
+      if why
+        # Flow's reason names operations only; not the arguments.
+        Audit.record(@db, "tool_denied", { "tool" => name, "mindset" => @mindset.name, "ops" => ops.map(&:to_s),
+                                           "history" => history.map(&:to_s), "llm" => llm_kind.to_s, "reason" => why },
+                     task: task_id)
+        return "Error: not authorized: #{why}."
+      end
       @db.set_task_history(task_id, Flow.after(history, ops))
       nil
     end
@@ -442,8 +450,11 @@ module Mio
     # holds already (its input, when it holds the user's data).
     def check_llm(job)
       task_id = DB.task_id(job["payload"]) or return
-      why = Flow.llm_denial(@db.task_history(task_id), llm: llm_kind)
-      raise "not authorized: #{why}" if why
+      history = @db.task_history(task_id)
+      why = Flow.llm_denial(history, llm: llm_kind) or return
+      Audit.record(@db, "llm_denied", { "mindset" => @mindset.name, "llm" => llm_kind.to_s,
+                                        "history" => history.map(&:to_s), "reason" => why }, task: task_id)
+      raise "not authorized: #{why}"
     end
 
     # The URLs the user gave the task (start_task's urls), normalized.

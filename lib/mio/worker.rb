@@ -89,7 +89,7 @@ module Mio
         @mutex.synchronize { @running = job }
         begin
           session = @sessions.for_job(job)
-          Inferences.with(job_id: job["id"], session: session) { run_job(job.merge("session" => session)) }
+          Inferences.with(job_id: job["id"], session: session, task: DB.task_id(job["payload"])) { run_job(job.merge("session" => session)) }
         ensure
           @mutex.synchronize { @running = nil }
         end

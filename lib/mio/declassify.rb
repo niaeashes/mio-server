@@ -13,10 +13,15 @@ module Mio
   module Declassify
     # Why the texts may not be declassified, or nil when they may. Each is
     # read as written and percent-decoded (a URL's query and fragment too).
-    def self.denial(texts, privacy:)
+    def self.denial(texts, privacy:) = judge(texts, privacy: privacy)&.last
+
+    # The same as [kind, why]: kind says what was found without what it
+    # was (Privacy#match), for the audit; why may quote it. nil when they
+    # may cross.
+    def self.judge(texts, privacy:)
       texts = Array(texts).map(&:to_s).flat_map { [_1, (URI.decode_www_form_component(_1) rescue _1)] }
-      found = privacy.find(*texts)
-      found && "it contains #{found}"
+      kind, found = privacy.match(*texts)
+      kind && [kind, "it contains #{found}"]
     end
   end
 end

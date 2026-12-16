@@ -33,14 +33,19 @@ module Mio
 
     # The first private thing the texts hold, as a phrase ("the private
     # term \"…\"", "what looks like a phone number"), or nil.
-    def find(*texts)
+    def find(*texts) = match(*texts)&.last
+
+    # The same as [kind, phrase], or nil. kind names what it is without
+    # what was found ("private_term", "phone_number", "email_address"...),
+    # for where the phrase may not go (Audit).
+    def match(*texts)
       list = terms
       texts.each do |text|
         t = normalize(text)
         hit = list.find { t.include?(_1) }
-        return "the private term \"#{hit}\"" if hit
-        return "what looks like a phone number" if t.scan(PHONE).any? { (10..12).cover?(_1.count("0-9")) }
-        PATTERNS.each { |name, re| return "what looks like #{name}" if t.match?(re) }
+        return ["private_term", "the private term \"#{hit}\""] if hit
+        return ["phone_number", "what looks like a phone number"] if t.scan(PHONE).any? { (10..12).cover?(_1.count("0-9")) }
+        PATTERNS.each { |name, re| return [name.sub(/\Aan? /, "").tr(" ", "_"), "what looks like #{name}"] if t.match?(re) }
       end
       nil
     end

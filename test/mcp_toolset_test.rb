@@ -129,7 +129,7 @@ class MCPToolsetTest < Minitest::Test
     assert_equal "application/json, text/event-stream", server.seen.first["accept"]
     # A URL in what it gave may be fetched now.
     assert_equal ["https://news.example/a"], state["allowed"]
-    assert_equal 1, @db.credential_uses("search").count { _1["tool"] == "web-search" }
+    assert_equal 1, @db.audit(kind: "credential_used").count { _1["detail"].values_at("name", "tool") == %w[search web-search] }
   end
 
   # A setup tries it: listing its tools pins them, and what the server

@@ -204,7 +204,7 @@ module Mio
         end
       in ["DELETE", %r{\A/api/credentials/([a-z0-9-]+)\z}]
         name = credential_name(req)
-        if @credentials&.revoke(name)
+        if @credentials&.revoke(name, by: me[:name])
           @logger&.info("credential #{name} revoked by user #{me[:user_id]}")
           @setup.key_removed(name, by: me[:name])
           [204, {}, []]
