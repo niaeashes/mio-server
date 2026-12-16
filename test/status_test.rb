@@ -51,7 +51,7 @@ class StatusTest < Minitest::Test
     assert_nil rest
     # Every recipe: what Mio can be set up to do.
     assert_equal "# Recipes (what Mio can be set up to do; setting one up is a task)\n" \
-                 "- web-research: Looking things up on the Web (search, read the pages found, answer with where it was found)", recipes
+                 "- web-research: Looking things up on the Web (search, read the pages found, answer with where it was found; the user needs to get a Tavily API key)", recipes
     assert_equal "# Jobs\n1 running, 1 queued, 1 failed in the last 24 hours", jobs
     refute_includes out, "secret detail"
 
