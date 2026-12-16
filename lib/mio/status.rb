@@ -113,9 +113,8 @@ module Mio
       lines = list.map do |t|
         state = if t["error"] then "cannot be used: #{self.class.cut(t["error"], ERROR_CHARS)}"
                 elsif t["state"] == "proposed" then "waiting for a user's approval"
-                elsif t["check_error"] then "active; does not work: #{self.class.cut(t["check_error"], ERROR_CHARS)}"
-                elsif t["checked_at"] then "active; works"
-                else "active"
+                elsif t["pending"] then "active; not ready: #{self.class.cut(t["pending"], ERROR_CHARS)}"
+                else "active; ready"
                 end
         "- #{t["name"]} (#{state}#{"; tools: #{t["tools"].join(", ")}" if t["tools"]}#{credential_of(t)}): #{self.class.cut(t["description"], QUESTION_CHARS)}"
       end

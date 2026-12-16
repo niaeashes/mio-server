@@ -70,17 +70,6 @@ module Mio
       def may = (tools.flat_map { Tool.find(_1).may } + toolsets.flat_map(&:ops)).uniq
     end
 
-    # Why what needs the key `name` cannot work, by the key's state
-    # (Credentials::Store#status).
-    def self.key_missing(name, state)
-      case state
-      when "expired" then "the key #{name} has expired"
-      when "revoked" then "the key #{name} was removed"
-      when "declined" then "the user chose not to enter the key #{name}"
-      else "waiting for the user to enter the key #{name}"
-      end
-    end
-
     # Every built-in tool definition, in the order they are sent.
     def self.catalog = Tool.all.map(&:definition)
 

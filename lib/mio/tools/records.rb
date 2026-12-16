@@ -108,17 +108,10 @@ module Mio
           "never in the chat (or press its button if they do not want to). Call it an API key for the service; " \
           "do not speak of credentials, toolsets or tasks."
       },
-      "credential_set" => lambda do |body|
-        if body["task"]
-          "they entered it themselves: do not tell them back, and start nothing for it. What asked for it (task) goes on with it " \
-            "by itself, and an event says when it ends; tell them then. Answer only #{Prompts::NOTHING_TO_SAY}."
-        elsif body["works"] == false
-          "they entered it themselves, but it does not work (why_not): tell them so in plain words, and that they can enter " \
-            "another in the app. Start nothing for it."
-        else
-          "they entered it themselves: do not tell them back, and start nothing for it. Answer only #{Prompts::NOTHING_TO_SAY}."
-        end
-      end,
+      "credential_set" => ->(_) {
+        "they entered it themselves: do not tell them back, and start nothing for it. What asked for it goes on by itself, and " \
+          "an event says when it ends. Answer only #{Prompts::NOTHING_TO_SAY}."
+      },
       "credential_revoked" => ->(_) {
         "they removed it themselves: do not tell them back. Say what Mio can no longer do without it only if it bears on " \
           "what they are doing; else answer only #{Prompts::NOTHING_TO_SAY}."

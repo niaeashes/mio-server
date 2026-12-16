@@ -24,9 +24,9 @@ module Mio
     # record has no origin nor silent (see records_json), a task no origin.
     # 4: the chat may ask the users to choose (an ask_choice call with no
     # result yet); POST /api/choices answers it.
-    # 5: a Mindset has a status (ready / pending, and why: pending); a key
-    # asked for can be declined (POST /api/credentials/<name>/decline), and
-    # its state may be declined.
+    # 5: a Mindset and an active toolset have a status (ready / pending, and
+    # why: pending); a key asked for can be declined (POST
+    # /api/credentials/<name>/decline), and its state may be declined.
     API_VERSION = 5
     MIN_APP_API = 3
 
@@ -186,10 +186,9 @@ module Mio
           json({ error: "not found" }, 404)
         end
       # Credentials: write only. A user enters the value that was asked for
-      # (request_credential; the chat hears of it as an event), and the
-      # server tries it (Setup): the reply's check says how it went. Nothing
-      # returns the value. A user who will not enter one declines it: what
-      # asked for it is told so. 409 when it was not waiting for a value.
+      # (request_credential; the chat hears of it as an event), declines
+      # it, or removes it: what asked for it is told so (Setup). Nothing
+      # returns the value. 409 when it was not waiting for a value.
       in ["GET", "/api/credentials"] then no_store(json(credentials: @credentials ? @credentials.list : []))
       in ["PUT", %r{\A/api/credentials/([a-z0-9-]+)\z}]
         set_credential(req, credential_name(req), me)
@@ -337,18 +336,15 @@ module Mio
       return json({ error: "bad request" }, 400) unless body.is_a?(Hash)
       @credentials.set(name, body["value"], by: me[:name], expires_at: body["expires_at"])
       @logger&.info("credential #{name} set by user #{me[:user_id]}")
-      # Tried now: the Mindsets that need it follow, a setup waiting for it
-      # goes on, and the chat hears of it; never the value. Whatever came
-      # of it, the value stays set.
-      result = @setup.key_entered(name, by: me[:name])
-      check = result && { works: result.ok?, why_not: result.error }
-      no_store(json(credential: @credentials.list.find { _1["name"] == name }, check: check))
+      # A setup waiting for it goes on, and the chat hears of it; never the value.
+      @setup.key_entered(name, by: me[:name])
+      no_store(json(credential: @credentials.list.find { _1["name"] == name }))
     rescue Credentials::Error => e
       json({ error: e.message }, 422)
     end
 
     # Checked again as it is moved; 422 with why, when it does not pass.
-    # Then it is tried as when it is saved (Setup#toolset_saved).
+    # It is pending until a setup tries it (Setup#toolset_saved).
     def approve_toolset(name, me)
       return json({ error: "not found" }, 404) unless @toolsets&.read("proposed", name)
       @toolsets.approve(name, by: me[:name])

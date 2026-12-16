@@ -94,7 +94,7 @@ An error result has the same two parts.
 
 - Bad: only the setup's own answer ("Once the key is entered, it looks things up on the Web").
   The chat reads this as the task waiting for the key.
-- Good: the same answer, followed by `For the users: it is over: nothing of it is paused or waiting, and it does not go on by itself. Tell them what came of it as it bears on what they asked (read the conversation it was asked in). If it says something is still needed from them (a key, a choice), tell them what to do, and that you will take up what they asked once it is done. Do not speak of tasks, events, Mindsets or toolsets.` Since cooo-24, a setup task waits for the key itself: its `request_credential` result comes only once the user has entered the key and the server has tried it (or the user chose not to enter one), so the setup ends saying whether it works, not that a key is still to come.
+- Good: the same answer, followed by `For the users: it is over: nothing of it is paused or waiting, and it does not go on by itself. Tell them what came of it as it bears on what they asked (read the conversation it was asked in). If it says something is still needed from them (a key, a choice), tell them what to do, and that you will take up what they asked once it is done. Do not speak of tasks, events, Mindsets or toolsets.` Since cooo-24, a setup task waits for the key itself: its `request_credential` result is what the user did (entered it, chose not to, removed it), and the setup then tries the toolset (`try_toolset`) and says whether it works (`set_toolset_status`), so it ends saying whether it works, not that a key is still to come.
 
 ## Checklist for a new or changed tool
 

@@ -111,7 +111,8 @@ class MindsetStoreTest < Minitest::Test
     assert @store.seed
     assert_equal %w[assistant], @store.all.map(&:name)
     assistant = @store.get("assistant")
-    assert_equal %w[status read_mindsets search_history read_messages read_recipe save_toolset save_mindset request_credential ask_user],
+    assert_equal %w[status read_mindsets search_history read_messages read_recipe save_toolset save_mindset request_credential try_toolset
+                    set_toolset_status ask_user],
                  assistant.tool_names
     @store.remove("assistant")
     refute @store.seed
@@ -223,46 +224,42 @@ class MindsetStoreTest < Minitest::Test
                  "#{Mio::Recipes.get("web-research").heading}", @db.task(id)["error"]
   end
 
-  # The status is code's: decided when it is saved (readiness), moved by
-  # set_status, and met when read (a key that is not set, whatever the
-  # file says). A pending one is never a candidate; a task that finds no
-  # other fails saying what it waits for.
+  # The status is code's: decided when it is saved (readiness: its
+  # toolsets'), moved by set_status, and met when read (a toolset that is
+  # not ready, whatever the file says). A pending one is never a
+  # candidate; a task that finds no other fails saying what it waits for.
   def test_a_pending_one_is_not_a_candidate
-    keys = { "tavily" => "none" }
-    states = Object.new
-    states.define_singleton_method(:state) { |name| keys.fetch(name, "none") }
+    why = "toolset tavily is not ready: it has not been tried yet"
+    toolset = { "tavily" => why }
     @store = Mio::Mindsets::Store.new(File.join(@dir, "mindsets"), llms: { "local" => "private" }, default_llm: "local",
-                                      toolsets: { "tavily" => TAVILY.toolset }, credentials: states,
-                                      readiness: ->(_m) { "waiting for the user to enter the key tavily" })
+                                      toolsets: { "tavily" => TAVILY.toolset },
+                                      readiness: ->(m) { m.toolsets.filter_map { toolset[_1.name] }.first })
     e = create
-    assert_equal ["pending", "waiting for the user to enter the key tavily"], e.values_at("status", "pending")
+    assert_equal ["pending", why], e.values_at("status", "pending")
     assert_includes File.read(File.join(@dir, "mindsets", "price-compare.md")), "status: pending"
     assert_empty @store.all
     assert_equal ["price-compare"], @store.pending.map { _1.first.name }
     refute_nil @store.get("price-compare") # a job that already has it runs with it
-    assert_includes tools.call("read_mindsets", {}), "- price-compare (not usable yet: waiting for the user to enter the key tavily)"
+    assert_includes tools.call("read_mindsets", {}), "- price-compare (not usable yet: #{why})"
     assert_includes tools.status, "0 usable, 1 not usable yet"
 
     id = queue_task
     router = Mio::Router.new(llm: FakeLLM.new(answer("price-compare"))) # not among the candidates: no pick
     task_worker(router:) { raise "not run" }.run(@db.claim_job)
     assert_equal ["failed", "Mio is not set up to carry out this task yet. Set up but not usable yet, so not tried: price-compare " \
-                            "(Compares prices of one product across shops; waiting for the user to enter the key tavily). " \
+                            "(Compares prices of one product across shops; #{why}). " \
                             "Do not start this again until that is done"], @db.task(id).values_at("status", "error")
 
-    # Ready by the server's word, but the key is not set: still pending.
+    # Ready by its file, but its toolset is not: still pending.
     assert @store.set_status("price-compare", nil)
-    assert_equal ["pending", "waiting for the user to enter the key tavily"], @store.read("price-compare").values_at("status", "pending")
-    keys["tavily"] = "set"
+    assert_equal ["pending", why], @store.read("price-compare").values_at("status", "pending")
+    toolset.delete("tavily")
     assert_equal ["ready", nil], @store.read("price-compare").values_at("status", "pending")
     assert_equal ["price-compare"], @store.all.map(&:name)
-    keys["tavily"] = "expired" # time passes: met when read
-    assert_equal "the key tavily has expired", @store.read("price-compare")["pending"]
     refute @store.set_status("nothing-here", nil)
 
     # A file with no status (written by hand, or before there was one) is
-    # ready if it lacks nothing.
-    keys["tavily"] = "set"
+    # ready if its toolsets are.
     path = File.join(@dir, "mindsets", "price-compare.md")
     File.write(path, File.read(path).sub(/^status: .*\n/, "").sub(/^pending: .*\n/, ""))
     assert_equal ["ready", nil], @store.read("price-compare").values_at("status", "pending")
