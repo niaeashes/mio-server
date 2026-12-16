@@ -49,7 +49,6 @@ module Mio
     ENV["TZ"] = config.time_zone
     db = DB.new(config.db_path)
     logger = Logs::Recorder.new(logger, db: db, keep_days: config.log_keep_days)
-    logger.warn("db: made by an older version, so set aside as #{db.set_aside}; started a new one") if db.set_aside
     # HTTP APIs and MCP servers the user added (the assistant saves them as
     # a recipe says). Read afresh where used, so a change applies without a
     # restart.
