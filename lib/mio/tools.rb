@@ -105,8 +105,10 @@ module Mio
       id && @db.task(id)
     end
 
+    def list_arg(value) = self.class.list_arg(value)
+
     # An array argument, also accepted as a JSON string or a single string.
-    def list_arg(value)
+    def self.list_arg(value)
       value = (JSON.parse(value) rescue value) if value.is_a?(String) && value.strip.start_with?("[")
       Array(value).map(&:to_s)
     end

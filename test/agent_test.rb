@@ -142,6 +142,104 @@ class AgentTest < Minitest::Test
     assert_equal Mio::Agent::CUT_CALL, llm.requests.first[:messages].last["content"]
   end
 
+  # A built-in tool changed for a test (Data#with), put back after.
+  def with_tool(name, **changes)
+    all = Mio::Tool.instance_variable_get(:@all)
+    at = all.index { _1.name == name }
+    orig = all[at]
+    all[at] = orig.with(**changes)
+    yield orig
+  ensure
+    all[at] = orig if at
+  end
+
+  # A call is recorded as its tool prepared it, and run as recorded
+  # (cooo-25): start_task's question is put on one line before it is saved.
+  def test_a_call_is_recorded_as_prepared
+    say(@chats, "Look it up")
+    tools = Mio::Tools.new(db: @db, sessions: @sessions, task_desk: Mio::TaskDesk.new(db: @db))
+    llm = FakeLLM.new(tool_call("start_task", { "question" => "  Weather in\n Tokyo  ", "urls" => " " }), answer("On it."))
+    agent(llm, tools: tools).run(claim)
+    call = @db.session_records([session])[1]["tool_calls"][0]
+    assert_equal({ "question" => "Weather in Tokyo", "urls" => [] }, call.dig("function", "arguments"))
+    assert_equal "Weather in Tokyo", Mio::Tasks.content(@db.tasks.first)["question"]
+    # The model is sent the call as recorded.
+    assert_equal call, llm.requests[1][:messages][-2]["tool_calls"][0]
+  end
+
+  # What prepare refuses is not run: its error is the call's result.
+  def test_a_call_prepare_refuses_is_not_run
+    say(@chats, "Look it up")
+    tools = Mio::Tools.new(db: @db, sessions: @sessions, task_desk: Mio::TaskDesk.new(db: @db))
+    llm = FakeLLM.new(tool_call("start_task", { "question" => " \n" }), tool_call("start_task", { "question" => "x" * 201 }),
+                      answer("Could not."))
+    agent(llm, tools: tools).run(claim)
+    results = @db.session_records([session]).select { _1["role"] == "tool" }
+    assert_equal ["Error: question is empty", "Error: question can be at most 200 characters"], results.map { _1["content"] }
+    assert_equal %w[start_task start_task], results.map { _1["name"] }
+    assert_empty @db.tasks
+  end
+
+  # A field a tool writes into its call is the tool's: what the model put
+  # there (seeing it in the history) is overwritten before it is recorded,
+  # and the tool runs with the tool's.
+  def test_a_field_prepare_writes_overwrites_the_models
+    say(@chats, "How do things stand?")
+    seen = []
+    prepare = ->(args, context) { args.merge("stamp" => "given-#{context[:job_id]}") }
+    with_tool("status", prepare: prepare) do |orig|
+      handler = proc { |args, context| seen << args; instance_exec(args, context, &orig.handler) }
+      with_tool("status", handler: handler) do
+        llm = FakeLLM.new(tool_call("status", { "stamp" => "forged" }), answer("All fine."))
+        job = claim
+        agent(llm).run(job)
+        call = @db.session_records([session])[1]["tool_calls"][0]
+        assert_equal({ "stamp" => "given-#{job["id"]}" }, call.dig("function", "arguments"))
+        assert_equal [{ "stamp" => "given-#{job["id"]}" }], seen
+      end
+    end
+    # A tool without prepare passes its arguments as they are.
+    assert_equal({ "a" => 1 }, Mio::Tool.find("get_task").prepare_call({ "a" => 1 }))
+  end
+
+  # A prepare that fails is that call's error; the other calls of the same
+  # answer are still recorded and run.
+  def test_a_prepare_that_fails_costs_only_its_call
+    calls = { "message" => { "content" => "", "tool_calls" => [
+      { "function" => { "name" => "status", "arguments" => {} } },
+      { "function" => { "name" => "read_messages", "arguments" => {} } },
+    ] } }
+    say(@chats, "How do things stand?")
+    with_tool("status", prepare: ->(_args, _context) { raise "broken" }) do
+      agent(FakeLLM.new(calls, answer("All fine."))).run(claim)
+    end
+    results = @db.session_records([session]).select { _1["role"] == "tool" }
+    assert_equal %w[status read_messages], results.map { _1["name"] }
+    assert_equal "Error: status could not take this call (RuntimeError: broken)", results[0]["content"]
+    refute results[1]["content"].start_with?("Error"), results[1]["content"]
+    # Giving neither the arguments nor an error is an error too.
+    nothing = Mio::Tool.find("status").with(prepare: ->(_args, _context) { nil })
+    assert_equal "Error: status could not take this call (TypeError: prepare gave NilClass, not the arguments or an error)",
+                 nothing.prepare_call({})
+  end
+
+  # The router's calls go through prepare as the Agent's do: sent back as
+  # prepared, and not run when refused.
+  def test_the_router_prepares_its_calls
+    ran = []
+    with_tool("read_recipe", prepare: ->(args, _context) { args["name"] == "bad" ? "Error: no such recipe" : args.merge("stamp" => "given") }) do |orig|
+      handler = proc { |args, context| ran << args; instance_exec(args, context, &orig.handler) }
+      with_tool("read_recipe", handler: handler) do
+        llm = FakeLLM.new(tool_call("read_recipe", { "name" => "bad" }), tool_call("read_recipe", { "stamp" => "forged" }), answer("none"))
+        Mio::Router.new(llm: llm, tools: Mio::Tools.new(db: @db)).choose({ "question" => "q" }, [])
+        sent = llm.requests.last[:messages]
+        assert_equal "Error: no such recipe", sent[-3]["content"]
+        assert_equal({ "stamp" => "given" }, sent[-2]["tool_calls"][0].dig("function", "arguments"))
+        assert_equal [{ "stamp" => "given" }], ran
+      end
+    end
+  end
+
   # Every call and result stays in the record, and the model sees them
   # again later: not only what it said.
   def test_what_was_done_is_seen_again

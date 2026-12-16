@@ -9,6 +9,19 @@ module Mio
   # (lib/mio/tools/, WebTools), so one place says all there is to know
   # about it. The tools of the user's HTTP and MCP toolsets are not these.
   #
+  # prepare: a callable run on a call's arguments with (args, context)
+  # after the model answers and before the call is recorded (Agent#step);
+  # what it returns is recorded and run: a Hash, the arguments; a String,
+  # an error, which is recorded as the call's result instead of running it.
+  # It tidies the arguments, checks their form, and writes in what the tool
+  # gives the call itself (a field not in parameters: it overwrites what the
+  # model may have put there). It does nothing outside and ends at once (the
+  # worker waits on it; what it did would not be recorded if the process
+  # died before the call is). Whether a task may do what the call does is
+  # not for it: that is decided just before the call runs (Agent#authorize).
+  # nil: the arguments as the model gave them, as for the user's HTTP and
+  # MCP toolsets' tools.
+  #
   # handler: a block run on the Tools with (args, context); nil for a tool
   # another runs (web_fetch: WebTools). chat_only: it means something only
   # in the user's chat, so no Mindset file may name it.
@@ -16,9 +29,22 @@ module Mio
   # What a tool returns follows docs/writing-guide.md: what happened, for
   # the model, then what to tell the users of it and what not
   # (Tools::FOR_USERS, Tools::IN_ANSWER).
-  Tool = Data.define(:name, :description, :parameters, :status, :handler, :may, :ops, :chat_only) do
+  Tool = Data.define(:name, :description, :parameters, :status, :handler, :may, :ops, :chat_only, :prepare) do
     # What the model is shown of it.
     def definition = { type: "function", function: { name:, description:, parameters: } }
+
+    # The arguments a call is recorded and run with (a Hash), or an error
+    # (a String). context: the call's (mindset, job_id, session). A prepare
+    # that fails, or gives neither, is that call's error: the other calls
+    # of the same answer are still recorded and run.
+    def prepare_call(args, context = {})
+      return args unless prepare
+      out = prepare.call(args, context)
+      return out if out.is_a?(Hash) || out.is_a?(String)
+      raise TypeError, "prepare gave #{out.class}, not the arguments or an error"
+    rescue StandardError => e
+      "Error: #{name} could not take this call (#{e.class}: #{e.message})"
+    end
 
     # The operations a call with these arguments does. context: what the
     # call is made in (given: the URLs the user gave the task).
@@ -39,18 +65,32 @@ module Mio
       # Registers a built-in tool; they are sent in the order they are
       # defined. ops: a list, or a callable taking the call's arguments and
       # context (then may lists every operation it can give).
-      def define(name, status:, description:, parameters: NO_PARAMETERS, ops: [], may: nil, chat_only: false, &handler)
+      def define(name, status:, description:, parameters: NO_PARAMETERS, ops: [], may: nil, chat_only: false, prepare: nil, &handler)
         raise ArgumentError, "tool #{name} is defined twice" if find(name)
         may ||= ops.respond_to?(:call) ? (raise ArgumentError, "tool #{name}: may is required with ops worked out per call") : ops
         Flow.check!(may)
         @all << new(name:, description:, parameters:, status:, handler:, may: may.freeze, ops: ops.respond_to?(:call) ? ops : ops.freeze,
-                    chat_only:)
+                    chat_only:, prepare:)
       end
 
       # Every built-in tool, in the order they are sent.
       def all = @all.dup
 
       def find(name) = @all.find { _1.name == name }
+
+      # A call (normalized: arguments a Hash) as its tool prepares it
+      # (Tool#prepare_call), for any runner of calls (Agent, Router):
+      # [the call, the error prepare gave (nil: none)]. A tool the Mindset
+      # does not have, or not a built-in one (the user's toolsets), keeps
+      # the arguments as they came.
+      def prepare(call, mindset:, **context)
+        fn = call["function"]
+        tool = find(fn["name"])
+        return [call, nil] unless tool && mindset.allowed?(fn["name"])
+        out = tool.prepare_call(fn["arguments"], { mindset:, **context })
+        return [call, out] if out.is_a?(String)
+        [call.merge("function" => fn.merge("arguments" => out)), nil]
+      end
 
       def names = @all.map(&:name)
     end

@@ -68,10 +68,11 @@ module Mio
         msg = res["message"] || {}
         calls = tools ? Array(msg["tool_calls"]) : []
         return OpenAICompatible.strip_thinking(msg["content"].to_s) if calls.empty?
-        calls = calls.map { normalize(_1) }
+        # Prepared as the Agent's are (Tool.prepare), and sent back as prepared.
+        calls, errors = calls.map { Tool.prepare(normalize(_1), mindset: mindset) }.transpose
         messages << { "role" => "assistant", "content" => msg["content"].to_s, "tool_calls" => calls }
-        calls.each do |c|
-          result = @tools.call(c.dig("function", "name"), c.dig("function", "arguments"), { mindset: mindset })
+        calls.zip(errors).each do |c, error|
+          result = error || @tools.call(c.dig("function", "name"), c.dig("function", "arguments"), { mindset: mindset })
           messages << { "role" => "tool", "tool_call_id" => c["id"], "content" => result.to_s }
         end
         steps += 1
