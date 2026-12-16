@@ -1,4 +1,4 @@
-# Looking things up on the Web (search, read the pages found, answer with where it was found)
+# Looking things up on the Web (search, read the pages found, answer with where it was found; the user needs to get a Tavily API key)
 
 This makes Mio able to answer a question from the Web. It takes two things: a Mindset that searches and reads pages, and a web search toolset for it to search with. Reading pages is built in (the toolset fetch).
 
