@@ -71,11 +71,11 @@ class FlowTest < Minitest::Test
     [llm, id]
   end
 
-  # What the chat gives a task is declassified when the fixed rules find
-  # nothing private in it; else the task holds the user's data.
+  # What the chat gives a task is declassified when Declassify lets it
+  # cross; else the task holds the user's data.
   def test_a_task_starts_from_what_the_chat_gave_it
-    terms = Mio::Privacy::Rules.new(terms: ["Sakura Elementary"])
-    desk = Mio::TaskDesk.new(db: @db, rules: terms)
+    privacy = Mio::Privacy.new(terms: ["Sakura Elementary"])
+    desk = Mio::TaskDesk.new(db: @db, privacy: privacy)
     plain = desk.create({ "question" => "Weather in Tokyo on December 14, 2026", "urls" => [] })
     school = desk.create({ "question" => "Winter break at Sakura Elementary", "urls" => [] })
     phone = Mio::TaskDesk.new(db: @db).create({ "question" => "Who has the number 090-1234-5678", "urls" => [] })

@@ -177,7 +177,7 @@ module Mio
     def toolsets_dir = project_path(@toolsets["dir"])
     # The key credentials are encrypted with, unless MIO_CREDENTIALS_KEY is set (Credentials).
     def credentials_key_path = project_path(@credentials["key_file"])
-    # Words that must never leave the house (Privacy::Rules).
+    # Words that must never leave the house (Privacy).
     attr_reader :private_terms_path
     def container_runtime = @fetch["runtime"]
     def fetcher_image = @fetch["image"]
