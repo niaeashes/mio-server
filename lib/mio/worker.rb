@@ -212,9 +212,16 @@ module Mio
     class NoMindset < StandardError; end
     NOT_SET_UP = "Mio is not set up to carry out this task yet"
 
-    def self.not_set_up(recipe = nil)
-      return NOT_SET_UP unless recipe
-      "#{NOT_SET_UP}. It can be set up with the recipe #{recipe.name}: #{recipe.heading}"
+    # pending: [[Mindset, why]] (Mindsets::Store#pending), which were not
+    # candidates: the task may be one of theirs.
+    def self.not_set_up(recipe = nil, pending: [])
+      text = NOT_SET_UP
+      unless pending.empty?
+        text += ". Set up but not usable yet, so not tried: " +
+                pending.map { |m, why| "#{m.name} (#{m.description}; #{why})" }.join(", ") +
+                ". Do not start this again until that is done"
+      end
+      recipe ? "#{text}. It can be set up with the recipe #{recipe.name}: #{recipe.heading}" : text
     end
 
     # The Mindset the job runs with: the chat's, named; any other job's, the
@@ -234,7 +241,8 @@ module Mio
       raise "job #{job["id"]} has no task to choose a Mindset for" unless task
       candidates = Array(@mindsets&.all)
       route = @router ? @router.choose(Tasks.content(task), candidates) : Router::Route.new(mindset: candidates.first, recipe: nil)
-      m = route.mindset or raise NoMindset, self.class.not_set_up(route.recipe)
+      pending = @mindsets.respond_to?(:pending) ? @mindsets.pending : []
+      m = route.mindset or raise NoMindset, self.class.not_set_up(route.recipe, pending: pending)
       @db.set_task_mindset(task["id"], m.name)
       @db.set_job_mindset(job["id"], m.name)
       m

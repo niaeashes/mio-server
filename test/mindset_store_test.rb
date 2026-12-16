@@ -223,6 +223,53 @@ class MindsetStoreTest < Minitest::Test
                  "#{Mio::Recipes.get("web-research").heading}", @db.task(id)["error"]
   end
 
+  # The status is code's: decided when it is saved (readiness), moved by
+  # set_status, and met when read (a key that is not set, whatever the
+  # file says). A pending one is never a candidate; a task that finds no
+  # other fails saying what it waits for.
+  def test_a_pending_one_is_not_a_candidate
+    keys = { "tavily" => "none" }
+    states = Object.new
+    states.define_singleton_method(:state) { |name| keys.fetch(name, "none") }
+    @store = Mio::Mindsets::Store.new(File.join(@dir, "mindsets"), llms: { "local" => "private" }, default_llm: "local",
+                                      toolsets: { "tavily" => TAVILY.toolset }, credentials: states,
+                                      readiness: ->(_m) { "waiting for the user to enter the key tavily" })
+    e = create
+    assert_equal ["pending", "waiting for the user to enter the key tavily"], e.values_at("status", "pending")
+    assert_includes File.read(File.join(@dir, "mindsets", "price-compare.md")), "status: pending"
+    assert_empty @store.all
+    assert_equal ["price-compare"], @store.pending.map { _1.first.name }
+    refute_nil @store.get("price-compare") # a job that already has it runs with it
+    assert_includes tools.call("read_mindsets", {}), "- price-compare (not usable yet: waiting for the user to enter the key tavily)"
+    assert_includes tools.status, "0 usable, 1 not usable yet"
+
+    id = queue_task
+    router = Mio::Router.new(llm: FakeLLM.new(answer("price-compare"))) # not among the candidates: no pick
+    task_worker(router:) { raise "not run" }.run(@db.claim_job)
+    assert_equal ["failed", "Mio is not set up to carry out this task yet. Set up but not usable yet, so not tried: price-compare " \
+                            "(Compares prices of one product across shops; waiting for the user to enter the key tavily). " \
+                            "Do not start this again until that is done"], @db.task(id).values_at("status", "error")
+
+    # Ready by the server's word, but the key is not set: still pending.
+    assert @store.set_status("price-compare", nil)
+    assert_equal ["pending", "waiting for the user to enter the key tavily"], @store.read("price-compare").values_at("status", "pending")
+    keys["tavily"] = "set"
+    assert_equal ["ready", nil], @store.read("price-compare").values_at("status", "pending")
+    assert_equal ["price-compare"], @store.all.map(&:name)
+    keys["tavily"] = "expired" # time passes: met when read
+    assert_equal "the key tavily has expired", @store.read("price-compare")["pending"]
+    refute @store.set_status("nothing-here", nil)
+
+    # A file with no status (written by hand, or before there was one) is
+    # ready if it lacks nothing.
+    keys["tavily"] = "set"
+    path = File.join(@dir, "mindsets", "price-compare.md")
+    File.write(path, File.read(path).sub(/^status: .*\n/, "").sub(/^pending: .*\n/, ""))
+    assert_equal ["ready", nil], @store.read("price-compare").values_at("status", "pending")
+    # The app cannot give it either.
+    assert_includes assert_raises(ArgumentError) { @store.update("price-compare", PRICE.merge("status" => "ready")) }.message, "unknown fields"
+  end
+
   def test_a_job_runs_with_the_mindset_the_router_picked_and_keeps_it
     create
     @store.seed(File.join(@dir, "none")) # the directory is there already: nothing is added

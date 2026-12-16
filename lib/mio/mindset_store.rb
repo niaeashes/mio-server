@@ -18,6 +18,16 @@ module Mio
     # when); the body is the prompt. A file that fails the checks is
     # listed with its error and never used.
     #
+    # One that passes them has a status, which only code writes (not a
+    # field a user or a model gives): ready, or pending (pending: why).
+    # It is decided when it is saved (readiness: its toolsets all passed
+    # their check, Setup) and moved by the server when a key is entered,
+    # removed, or a toolset is saved again (Setup). Only a ready one is a
+    # candidate. What happens with time (a key expiring) and hand edits
+    # are met when it is read: one that lacks what it obviously needs (a
+    # key, a toolset's tools) is pending whatever its file says. A file
+    # with no status is taken as ready, with that same look.
+    #
     # Its prompt goes to its llm with every job, so it is checked against
     # the private terms like a task's content. Its llm is one of mio.yml's
     # llms, which only the user writes; one whose tools may do what that
@@ -33,17 +43,25 @@ module Mio
       MAX_TIMEOUT_SECONDS = 3600
       # What a user gives (the app), besides the name.
       FIELDS = %w[description prompt tools toolsets llm max_tool_steps timeout_seconds].freeze
-      META_KEYS = %w[description tools toolsets llm max_tool_steps timeout_seconds created_by created_at updated_by updated_at].freeze
+      META_KEYS = %w[description tools toolsets llm max_tool_steps timeout_seconds created_by created_at updated_by updated_at
+                     status pending].freeze
 
       attr_reader :dir
+      # call(Mindset) => nil when its toolsets passed their check, else why
+      # it cannot be used yet (Setup#readiness). nil: every one is ready.
+      attr_accessor :readiness
 
       # llms: {name => "private" / "public"}, mio.yml's llms and their data
       # (a Mindset may name only those). default_llm: the one a Mindset
       # that names none runs on (agent.llm). rules: Privacy::Rules, for the
       # private terms (nil: not checked). toolsets: {name => Toolset}, the
       # user's it may name, or a callable giving them (approved later).
-      def initialize(dir, llms:, default_llm: nil, rules: nil, clock: -> { Time.now }, toolsets: {})
+      # credentials: what says how a key stands (state(name):
+      # Credentials::Store), for the look when it is read; nil: not looked at.
+      def initialize(dir, llms:, default_llm: nil, rules: nil, clock: -> { Time.now }, toolsets: {}, credentials: nil, readiness: nil)
         @dir = dir
+        @credentials = credentials
+        @readiness = readiness
         @llms = llms
         @default_llm = default_llm
         @toolsets = toolsets
@@ -69,16 +87,42 @@ module Mio
       end
 
       # Every file, with what its tools may do (may) or why it cannot be
-      # used (error). Without the prompt.
+      # used (error), and its status (ready / pending, with why: pending).
+      # Without the prompt.
       def list = names.filter_map { entry(_1)&.except("prompt") }
 
       # One file, with its prompt; nil when there is none.
       def read(name) = entry(name)
 
-      # Every Mindset that passes the checks: the candidates (Router).
-      def all = names.filter_map { get(_1) }
+      # Every ready Mindset: the candidates (Router).
+      def all = names.filter_map { (m = get(_1)) && !pending_why(_1, m) ? m : nil }
 
-      # The Mindset of this name, if it passes the checks; else nil.
+      # The ones that pass the checks but are pending: [[Mindset, why]].
+      def pending = names.filter_map { (m = get(_1)) && (why = pending_why(_1, m)) ? [m, why] : nil }
+
+      # The names of the files that name this toolset.
+      def using(toolset)
+        names.select do |name|
+          meta, = parse(name)
+          meta && Array(meta["toolsets"]).map(&:to_s).include?(toolset.to_s)
+        end
+      end
+
+      # Sets its status (the server's: Setup): ready when why is nil, else
+      # pending with why. Who changed it last and when are left as they
+      # are: it is not a change of what it is. False when there is no such
+      # file.
+      def set_status(name, why)
+        meta, prompt = parse(name)
+        return false unless meta
+        status = { "status" => why ? "pending" : "ready", "pending" => why }.compact
+        return true if meta.slice("status", "pending") == status
+        write(name, meta.except("status", "pending").merge(status), prompt)
+        true
+      end
+
+      # The Mindset of this name, if it passes the checks; else nil. A
+      # pending one is given too: a job that already has it runs with it.
       def get(name)
         meta, prompt = parse(name)
         meta && build(name, meta, prompt)
@@ -140,9 +184,33 @@ module Mio
                  "llm" => blank(f["llm"]), "max_tool_steps" => f["max_tool_steps"], "timeout_seconds" => f["timeout_seconds"] }
                .merge(stamps).compact
         prompt = f["prompt"].to_s.strip
-        build(name, meta, prompt)
-        write(name, meta, prompt)
+        m = build(name, meta, prompt)
+        why = m.toolsets.empty? || !@readiness ? nil : @readiness.call(m)
+        write(name, meta.merge({ "status" => why ? "pending" : "ready", "pending" => why }.compact), prompt)
         entry(name)
+      end
+
+      # Why one that passes the checks is pending, or nil when it is ready:
+      # what its file says, then what it obviously lacks now.
+      def pending_why(name, m, meta = nil)
+        meta ||= parse(name)&.first || {}
+        return meta["pending"].to_s.then { _1.empty? ? "not checked yet" : _1 } if meta["status"] == "pending"
+        lacking(m)
+      end
+
+      # What a Mindset obviously lacks for its toolsets to work: a key that
+      # is not set, a toolset with no tools (an MCP server's, not listed
+      # yet). nil when nothing is.
+      def lacking(m)
+        m.toolsets.each do |t|
+          t.credentials.each do |c|
+            state = @credentials&.state(c) or next
+            next if state == "set"
+            return Mindsets.key_missing(c, state)
+          end
+          return "toolset #{t.name} has no tools yet" if t.tools.empty?
+        end
+        nil
       end
 
       def blank(v) = v.to_s.strip.empty? ? nil : v.to_s.strip
@@ -156,9 +224,10 @@ module Mio
               "created_by" => meta["created_by"], "created_at" => meta["created_at"],
               "updated_by" => meta["updated_by"], "updated_at" => meta["updated_at"], "prompt" => prompt }
         m = build(name, meta, prompt)
-        e.merge("may" => m.may.map(&:to_s), "error" => nil)
+        why = pending_why(name, m, meta)
+        e.merge("may" => m.may.map(&:to_s), "error" => nil, "status" => why ? "pending" : "ready", "pending" => why)
       rescue ArgumentError => err
-        e.merge("may" => nil, "error" => err.message)
+        e.merge("may" => nil, "error" => err.message, "status" => nil, "pending" => nil)
       end
 
       # The checks, in code: a Mindset, or ArgumentError saying why not.

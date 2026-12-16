@@ -160,20 +160,23 @@ class CredentialsTest < Minitest::Test
   def tools = Mio::Tools.new(db: @db, credentials: @store, chats: chats_for(@db))
 
   # Asked for in a task's job: the chat hears of it as an event, with the
-  # task, and the app shows a card for it. The value never goes by a model.
+  # task, and the app shows a card for it; the call waits for the key
+  # (Setup gives its result). The value never goes by a model.
   def test_a_job_asks_and_the_chat_hears_of_it
     task = @db.add_task(scope: "internal", proposed: {}, content: { "question" => "Set up search" }, status: "cleansed")
     @db.queue_task(task["id"], input: "Set up search")
     job = @db.claim_job
-    out = tools.call("request_credential", ABOUT, { mindset: KEYS, job_id: job["id"], message_id: 0 })
-    assert_includes out, "Asked the user for tavily"
-    assert_includes out, "only to https://api.tavily.com"
+    assert_same Mio::Tools::AWAIT, tools.call("request_credential", ABOUT, { mindset: KEYS, job_id: job["id"], message_id: 0 })
     listed = @store.list.first
     assert_equal ["requested", ABOUT["about"]], listed.values_at("status", "purpose")
     assert_equal [["credential_requested", { "credential" => "tavily", "about" => ABOUT["about"], "url" => "https://app.tavily.com",
                                              "origin" => "https://api.tavily.com", "task" => task["id"] }]],
                  @db.events.map { _1.values_at("kind", "body") }
     assert_includes tools.status, "# Credentials (ask for one with request_credential)\n1 needed by active toolsets: 1 asked for"
+    # Outside a task's job, nothing waits.
+    out = tools.call("request_credential", ABOUT, { mindset: KEYS })
+    assert_includes out, "Asked the user for tavily"
+    assert_includes out, "only to https://api.tavily.com"
   end
 
   def test_what_cannot_be_asked_for

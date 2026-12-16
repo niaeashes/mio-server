@@ -62,6 +62,9 @@ tools:
         url: { from: url, kind: url }
         published: publishedDate
         content: { from: text, max_chars: 300 }
+check:
+  tool: exa_search
+  args: { query: web search }
 ```
 
    brave (Brave Search's web search API):
@@ -97,6 +100,9 @@ tools:
         url: { from: url, kind: url }
         age: age
         content: { from: description, max_chars: 300 }
+check:
+  tool: brave_search
+  args: { query: web search }
 ```
 
 4. Save the Mindset with save_mindset:
@@ -112,7 +118,7 @@ tools:
      - Search with the search tool of the web search toolset, then read the pages that look most useful with web_fetch. Search again with other words when the first results do not answer it.
      - Answer from what the pages say, and give the URLs you used. Say what you could not find out; do not fill it in from your own knowledge.
 
-5. The service needs an API key, which only the user can get. If status does not show the credential of the web search toolset as set, ask for it with request_credential:
+5. The service needs an API key, which only the user can get. If read_mindsets shows web-research as usable, the key is there and works: end saying Mio can now look things up on the Web. Else ask for the key with request_credential. It waits until the user enters it, and its result says whether it works (Mio tries it), or that the user chose not to enter one:
    - tavily:
      - name: tavily
      - about: An API key for Tavily, the Web search Mio uses to look things up. Sign up at Tavily and copy the API key it gives you.
@@ -126,4 +132,9 @@ tools:
      - about: An API key for the Brave Search API, the Web search Mio uses to look things up. Sign up, choose a plan (it comes with free monthly credits, but asks for a card) and create an API key.
      - url: https://api-dashboard.search.brave.com
 
-Until the user enters the key, the toolset cannot search (Tavily's has no tools yet), and neither can the Mindset. End your answer with what you saved, and that the key is still needed if it is.
+6. End with what the result of request_credential says:
+   - It works: say that Mio can now look things up on the Web.
+   - It was not accepted: ask for it once more with request_credential, as in step 5. If that does not work either, end saying the key did not work and that the Web search is not set up.
+   - The user chose not to enter one, or something else went wrong: end saying the Web search is not set up, and why.
+
+Until the key works, the toolset cannot search (Tavily's has no tools yet), and the Mindset is not used: Mio decides that itself, from the check, not from what you say.

@@ -13,9 +13,13 @@ module Mio
     # A file that fails the checks is listed with its error and never used.
     # Its tools may not share a name with a built-in tool or another active
     # toolset's.
+    #
+    # An active file also keeps how its last check went (Setup):
+    # checked_at, and check_error when it failed. Saving it again clears
+    # them: what was checked is not what is there now.
     class Store
       STATES = %w[proposed active].freeze
-      META_KEYS = %w[proposed_by proposed_at approved_by approved_at].freeze
+      META_KEYS = %w[proposed_by proposed_at approved_by approved_at checked_at check_error].freeze
       MAX_BYTES = 20_000
 
       # builtin_tools: tool names that are built in.
@@ -110,6 +114,21 @@ module Mio
         d
       end
 
+      # How its check went, kept in its active file: error nil when it
+      # passed. False when there is no such file.
+      def record_check(name, error)
+        data = parse("active", name) or return false
+        write("active", name, data.except("check_error").merge({ "checked_at" => @clock.call.iso8601, "check_error" => error }.compact))
+        true
+      end
+
+      # How its last check went: {"checked_at", "check_error"}, or nil when
+      # it was not checked since it was saved.
+      def check_of(name)
+        data = parse("active", name) or return nil
+        data["checked_at"] ? data.slice("checked_at", "check_error") : nil
+      end
+
       def remove(state, name)
         p = path(state, name) or return false
         return false unless File.file?(p) && !File.symlink?(p)
@@ -151,6 +170,7 @@ module Mio
               "origin" => data["origin"] || Credentials.origin(data["url"]),
               "proposed_by" => data["proposed_by"], "proposed_at" => data["proposed_at"],
               "approved_by" => data["approved_by"], "approved_at" => data["approved_at"],
+              "checked_at" => data["checked_at"], "check_error" => data["check_error"],
               "definition" => YAML.dump(data.except(*META_KEYS)) }
         raise Error, "the file is named #{name} but defines #{data["name"].inspect}" unless data["name"] == name
         d = build(data)

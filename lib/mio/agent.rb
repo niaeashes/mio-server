@@ -297,9 +297,9 @@ module Mio
     end
 
     # Calls of the session's last answer that have no result: cut off by a
-    # crash. They get an error, not a second run. An ask_choice or ask_user
-    # has none while the users have not answered; when they wrote instead
-    # of choosing, an ask_choice gets NOT_CHOSEN.
+    # crash. They get an error, not a second run. An ask_choice, ask_user
+    # or request_credential has none while the users have not answered;
+    # when they wrote instead of choosing, an ask_choice gets NOT_CHOSEN.
     def close_cut_calls(job, session)
       records = @db.session_records([session])
       pending = {}
@@ -313,8 +313,8 @@ module Mio
       end
       pending.each do |id, name|
         content = CUT_CALL
-        if name == "ask_user"
-          next # the chat gives its answer (Tools#answer_task)
+        if %w[ask_user request_credential].include?(name)
+          next # the chat gives its answer (Tools#answer_task); the server, the key's (Setup)
         elsif name == "ask_choice"
           next unless records.any? { _1["role"] == "user" && _1["id"] > at }
           content = NOT_CHOSEN
@@ -412,7 +412,7 @@ module Mio
                  Inferences.with(job_id: job["id"]) { @tools.call(name, fn["arguments"], context) }
                end
       # Its result is the users' answer, when it comes (Chats#choose,
-      # Tools#answer_task).
+      # Tools#answer_task, Setup).
       return @logger&.info("tool #{name}: waiting for the users' answer") if result.equal?(Tools::AWAIT)
       @logger&.info("tool #{name} #{fn["arguments"].inspect} -> #{result.length} chars")
       add(job, session, role: "tool", content: result, tool_call_id: call["id"], name: name)

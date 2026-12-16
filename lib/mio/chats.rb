@@ -24,8 +24,10 @@ module Mio
 
     # Calls whose result is the users' answer, so they wait for it: the
     # chat's ask_choice (Chats#choose gives the choice), a task's ask_user
-    # (the chat gives the answer: Tools#answer_task).
-    AWAITING = %w[ask_choice ask_user].freeze
+    # (the chat gives the answer: Tools#answer_task), a task's
+    # request_credential (the server gives how the key entered works, or
+    # that the user will not enter one: Setup).
+    AWAITING = %w[ask_choice ask_user request_credential].freeze
 
     # The call the users are to answer (AWAITING): one with no result yet
     # and no user message after it, else nil. A user message instead of a

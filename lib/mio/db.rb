@@ -175,7 +175,7 @@ module Mio
         name         TEXT NOT NULL UNIQUE,
         spec         TEXT NOT NULL,
         purpose      TEXT,
-        status       TEXT NOT NULL,           -- requested / set / revoked
+        status       TEXT NOT NULL,           -- requested / set / revoked / declined
         secret       TEXT,
         requested_at TEXT NOT NULL,
         set_by       TEXT,
@@ -509,6 +509,14 @@ module Mio
     end
 
     def job(id) = sync { (r = @db.execute("SELECT * FROM jobs WHERE id = ?", [id]).first) && job_row(r) }
+
+    # Tasks' jobs that have not ended (queued / running / waiting), oldest first.
+    def open_task_jobs
+      sync do
+        @db.execute("SELECT * FROM jobs WHERE json_extract(payload, '$.task_id') IS NOT NULL " \
+                    "AND status IN ('queued', 'running', 'waiting') ORDER BY id").map { job_row(_1) }
+      end
+    end
 
     # The latest jobs, newest first, each with what its inferences add up to.
     def recent_jobs(limit: 10)
@@ -847,6 +855,14 @@ module Mio
       sync do
         @db.execute("UPDATE credentials SET status = 'revoked', secret = NULL, revoked_at = ? WHERE name = ? AND status != 'revoked'",
                     [now, name])
+        @db.changes == 1
+      end
+    end
+
+    # The user will not enter it; false when it was not asked for.
+    def decline_credential(name)
+      sync do
+        @db.execute("UPDATE credentials SET status = 'declined' WHERE name = ? AND status = 'requested'", [name])
         @db.changes == 1
       end
     end

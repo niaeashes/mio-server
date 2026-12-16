@@ -5,9 +5,10 @@ module Mio
     # credential.
 
     Tool.define "request_credential", status: "Asking for a key", ops: %i[meta_write],
-      description: "Asks the user for a credential (an API key or the like) that a toolset needs. The chat tells the user what it is for and " \
-                   "how to get it, and the app shows a card to enter it in; the value goes from the app straight to the server, only ever " \
-                   "to the place it is for, and you never see it. Use it when a toolset whose credential is not set is needed (status shows them).",
+      description: "Asks the user for a credential (an API key or the like) that a toolset needs, and waits until they enter it. The chat tells " \
+                   "the user what it is for and how to get it, and the app shows a card to enter it in; the value goes from the app straight " \
+                   "to the server, only ever to the place it is for, and you never see it. Its result says whether the key works (the server " \
+                   "tries it), or that the user chose not to enter one. Use it when a toolset whose credential is not set is needed (status shows them).",
       parameters: {
         type: "object",
         properties: {
@@ -62,7 +63,10 @@ module Mio
     # Asks the user for a declared slot (Credentials): what is asked for,
     # and where its value may go, is the slot's. The chat hears of it (an
     # event, with the task it was asked in) and tells the user; the app
-    # shows a card to enter it in.
+    # shows a card to enter it in. A task's job waits (AWAIT) until the
+    # key is entered and tried, or the user will not enter one: the server
+    # gives the result (Setup). One that is set and works is not asked for
+    # again; one that is set but does not work is.
     def request_credential(args, context = {})
       return "Error: credentials are not available" unless @credentials
       name = args["name"].to_s.strip
@@ -71,17 +75,23 @@ module Mio
       slot = @credentials.slot(name) or return unknown_credential(name)
       return "Error: about is empty: say what it is for and how the user gets one" if about.empty?
       return "Error: url must be an https URL" unless Credentials.origin(url)
+      again = false
       if @credentials.usable?(name)
-        return "#{name} is already set; nothing was asked. To replace it, a user enters a new value in the app.\n" +
-               Tools.in_answer("say the key is already there; nothing is needed from the users for it.")
+        why = @setup&.toolset_why(slot.toolset)
+        unless why
+          return "#{name} is already set, and it works; nothing was asked. To replace it, a user enters a new value in the app.\n" +
+                 Tools.in_answer("say the key is already there; nothing is needed from the users for it.")
+        end
+        again = true # set, but it does not work: a new one is asked for
       end
-      @credentials.request(name, purpose: about)
+      @credentials.request(name, purpose: about, again: again)
+      task = task_of(context)
       @chats&.post_event("credential_requested", { "credential" => name, "about" => about, "url" => url, "origin" => slot.origin,
-                                                   "task" => task_of(context)&.dig("id") }.compact)
+                                                   "task" => task&.dig("id") }.compact)
+      return AWAIT if task
       "Asked the user for #{name}: the chat tells them, and they enter it in the app. " \
-        "Its value is sent only to #{slot.origin}, and you will never see it. This task does not wait for it.\n" +
-        Tools.in_answer("say the key was asked for, and that what needs it can be done once the users have entered it: " \
-                        "the chat takes it up again then. Do not say this task waits or goes on by itself.")
+        "Its value is sent only to #{slot.origin}, and you will never see it.\n" +
+        Tools.in_answer("say the key was asked for, and that what needs it can be used once the users have entered it.")
     end
 
     # Without a name, the recipes there are, with what the user chooses
@@ -95,24 +105,22 @@ module Mio
       Recipes.read(name, @recipes) || "Error: there is no recipe named #{name} (read_recipe without a name lists them)"
     end
 
-    # Straight to active: a Mindset can name it from now on. An MCP
-    # toolset's tools are listed from its server and pinned now, or, when
-    # the credential it needs is not set yet, once the user enters it.
+    # Straight to active: a Mindset can name it from now on. It is checked
+    # now when its key is set (or it needs none), else once the user
+    # enters it (Setup): an MCP toolset's tools are listed from its server
+    # and pinned then. The Mindsets that name it follow how that went.
     def save_toolset(definition)
       return "Error: toolsets are not available" unless @toolsets
       d = @toolsets.register(definition)
-      note = ""
-      if d.is_a?(MCPToolset)
-        if d.slot && !@credentials&.usable?(d.slot.name)
-          note = " Its tools are listed from the server once the user enters the credential #{d.slot.name}."
-        else
-          begin
-            d = @toolsets.pin_tools(d.name, credentials: @credentials)
-          rescue HTTPToolset::Error => e
-            note = " Listing its tools failed (#{e.message}); they are listed again when its credential is entered."
-          end
-        end
-      end
+      d = @setup.toolset_saved(d.name) || d if @setup
+      why = @setup&.toolset_why(d.name)
+      note = if d.slot && !@credentials&.usable?(d.slot.name)
+               " It is checked#{", and its tools listed from the server," if d.is_a?(MCPToolset)} once the user enters the credential #{d.slot.name}."
+             elsif why
+               " It does not work yet: #{why}."
+             else
+               ""
+             end
       "Saved toolset #{d.name} (#{d.origin}; tools: #{d.tools.keys.join(", ").then { _1.empty? ? "none yet" : _1 }}; does: #{d.ops.join(", ")}" \
         "#{"; needs the credential #{d.slot.name}, which the user enters in the app" if d.slot}). A Mindset can name it now.#{note}\n" +
         Tools.in_answer("name the service it reaches (#{d.origin}), and whether a key is still needed for it.")
@@ -128,9 +136,14 @@ module Mio
                  "toolsets" => list_arg(args["toolsets"]).map(&:strip), "llm" => args["llm"] }
       e = @mindsets.update(name, fields) || @mindsets.create(name, fields)
       none = ->(list) { Array(list).join(", ").then { _1.empty? ? "none" : _1 } }
-      "Saved Mindset #{e["name"]} (tools: #{none.(e["tools"])}; toolsets: #{none.(e["toolsets"])}). " \
-        "A task whose question fits its description goes to it from now on.\n" +
-        Tools.in_answer("say what Mio can now do (its description), and what is still needed before it can (such as a key).")
+      saved = "Saved Mindset #{e["name"]} (tools: #{none.(e["tools"])}; toolsets: #{none.(e["toolsets"])})."
+      if e["pending"]
+        "#{saved} It cannot be used yet: #{e["pending"]}. Once that is done, a task whose question fits its description goes to it.\n" +
+          Tools.in_answer("say what it will let Mio do (its description), and that it cannot until what it waits for is done.")
+      else
+        "#{saved} A task whose question fits its description goes to it from now on.\n" +
+          Tools.in_answer("say what Mio can now do (its description).")
+      end
     rescue ArgumentError => e
       "Error: #{e.message}"
     end

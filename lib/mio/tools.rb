@@ -12,9 +12,9 @@ module Mio
   # Each tool is defined (Tool.define) with the code it runs, in
   # lib/mio/tools/; it returns plain text for a "tool" message.
   class Tools
-    # What ask_choice / ask_user give when their call is to wait for the
-    # users: no result now; the result is their answer (Chats#choose,
-    # answer_task).
+    # What ask_choice / ask_user / request_credential give when their call
+    # is to wait for the users: no result now; the result is their answer
+    # (Chats#choose, answer_task) or how the key they entered works (Setup).
     AWAIT = Object.new.freeze
 
     # The labels of a result's second part (docs/writing-guide.md): what to
@@ -38,14 +38,17 @@ module Mio
     # event.
     # toolsets: an HTTPToolset::Store, for status and save_toolset.
     # recipes: the directory of the recipes (Recipes).
+    # setup: a Setup, which checks toolsets and moves the Mindsets' status
+    # (one is made from the stores when not given).
     def initialize(db:, assistant_name: nil, history_max_chars: 3000, task_desk: nil, documents: nil, sessions: nil,
-                   mindsets: nil, credentials: nil, chats: nil, toolsets: nil, recipes: Recipes::DIR)
+                   mindsets: nil, credentials: nil, chats: nil, toolsets: nil, recipes: Recipes::DIR, setup: nil)
       @recipes = recipes
       @db = db
       @toolsets = toolsets
       @mindsets = mindsets
       @credentials = credentials
       @chats = chats
+      @setup = setup || (credentials && Setup.new(db: db, toolsets: toolsets, credentials: credentials, mindsets: mindsets, chats: chats))
       @sessions = sessions
       @task_desk = task_desk
       @documents = documents
