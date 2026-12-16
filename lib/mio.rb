@@ -48,8 +48,7 @@ module Mio
     # HTTP APIs and MCP servers the user added (the assistant saves them as
     # a recipe says). Read afresh where used, so a change applies without a
     # restart.
-    toolsets = HTTPToolset::Store.new(config.toolsets_dir, reserved: Mindsets::TOOLSETS.map(&:name),
-                                      builtin_tools: Mindsets.catalog.map { _1.dig(:function, :name) })
+    toolsets = HTTPToolset::Store.new(config.toolsets_dir, builtin_tools: Tool.names)
     logger.info("toolsets: #{config.toolsets_dir}")
     # Entered by the user in the app, used only as the slots say.
     credentials = Credentials::Store.new(db: db, slots: -> { toolsets.active_all.filter_map(&:slot) }, logger: logger,
@@ -82,7 +81,7 @@ module Mio
     # for every job but the chat. The defaults the first time.
     mindsets = Mindsets::Store.new(config.mindsets_dir, llms: config.llms.to_h { [_1.name, _1.data] }, default_llm: config.agent_llm,
                                    rules: rules,
-                                   definable: -> { Mindsets.by_name.merge(toolsets.active_all.to_h { [_1.name, _1.toolset] }) })
+                                   toolsets: -> { toolsets.active_all.to_h { [_1.name, _1.toolset] } })
     logger.info("mindsets: #{config.mindsets_dir}#{" (started with the defaults)" if mindsets.seed}")
     desk = TaskDesk.new(db: db, logger: logger, rules: rules)
     tools = Tools.new(db: db, assistant_name: persona.name, task_desk: desk, documents: documents,

@@ -102,7 +102,8 @@ tools:
 4. Save the Mindset with save_mindset:
    - name: web-research
    - description: Looks things up on the Web: searches, reads the pages it finds, and answers with the URLs it used
-   - toolsets: the web search toolset (the one saved in step 3, or the one that was there already), fetch
+   - tools: web_fetch
+   - toolsets: the web search toolset (the one saved in step 3, or the one that was there already)
    - llm: leave it out
    - prompt:
 

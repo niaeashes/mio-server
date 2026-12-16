@@ -18,11 +18,9 @@ module Mio
       META_KEYS = %w[proposed_by proposed_at approved_by approved_at].freeze
       MAX_BYTES = 20_000
 
-      # reserved: toolset names that are built in. builtin_tools: tool
-      # names that are built in.
-      def initialize(dir, reserved:, builtin_tools:, clock: -> { Time.now })
+      # builtin_tools: tool names that are built in.
+      def initialize(dir, builtin_tools:, clock: -> { Time.now })
         @dir = dir
-        @reserved = reserved
         @builtin_tools = builtin_tools
         @clock = clock
       end
@@ -169,7 +167,6 @@ module Mio
             when "mcp" then MCPToolset.new(data)
             else raise Error, "type: http or mcp"
             end
-        raise Error, "name: #{d.name} is built in" if @reserved.include?(d.name)
         clash = d.tools.keys & @builtin_tools
         raise Error, "tools: #{clash.join(", ")} are built in" unless clash.empty?
         d

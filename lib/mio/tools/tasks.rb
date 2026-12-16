@@ -37,7 +37,7 @@ module Mio
       get_task(args["id"])
     end
 
-    Tool.define "answer_task", status: "Giving a task its answer", ops: %i[internal_write],
+    Tool.define "answer_task", status: "Giving a task its answer", ops: %i[internal_write], chat_only: true,
       description: "Gives a task the users' answer to what it asked them (an event says what it asks), and it goes on from it. " \
                    "Give their answer as they said it, with nothing added. When they will not answer, or want it stopped, give cancel " \
                    "and why: the task ends there.",

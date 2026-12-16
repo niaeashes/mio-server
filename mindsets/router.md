@@ -1,6 +1,6 @@
 ---
 description: Chooses which Mindset does a job
-toolsets: [recipes]
+tools: [read_recipe]
 ---
 Choose the one candidate that can best carry out the task: the one whose description matches what the question asks for. Answer with its name only.
 

@@ -42,10 +42,9 @@ class ToolsetStoreTest < Minitest::Test
   def setup
     @db = Mio::DB.new(":memory:")
     @dir = Dir.mktmpdir
-    @toolsets = H::Store.new(File.join(@dir, "toolsets"), reserved: Mio::Mindsets::TOOLSETS.map(&:name),
-                                                          builtin_tools: Mio::Mindsets.catalog.map { _1.dig(:function, :name) })
+    @toolsets = H::Store.new(File.join(@dir, "toolsets"), builtin_tools: Mio::Tool.names)
     @mindsets = Mio::Mindsets::Store.new(File.join(@dir, "mindsets"), llms: { "local" => "private" },
-                                         definable: -> { Mio::Mindsets.by_name.merge(@toolsets.active_all.to_h { [_1.name, _1.toolset] }) })
+                                         toolsets: -> { @toolsets.active_all.to_h { [_1.name, _1.toolset] } })
   end
 
   def teardown = FileUtils.rm_rf(@dir)
@@ -75,7 +74,7 @@ class ToolsetStoreTest < Minitest::Test
     # A mindset cannot use it before it is approved.
     fields = { "description" => "Answers questions about the weather", "prompt" => "Find the forecast.", "toolsets" => %w[weather] }
     assert_includes assert_raises(ArgumentError) { @mindsets.create("forecaster", fields) }.message, "weather cannot be used"
-    refute_includes @mindsets.definable_names, "weather"
+    refute_includes @mindsets.toolset_names, "weather"
 
     app = signed_in_app(db: @db, name: "Ken", hub: Mio::Hub.new, worker: nil, persona: persona, toolsets: @toolsets)
     status, _, body = app.call(Rack::MockRequest.env_for("/api/toolsets/proposed/weather/approve", method: "POST"))
@@ -84,7 +83,7 @@ class ToolsetStoreTest < Minitest::Test
     assert_equal ["Ken", %w[forecast], %w[external_query]], t.values_at("approved_by", "tools", "ops")
     assert_includes tools.status, "- weather (active; tools: forecast)"
 
-    assert_includes @mindsets.definable_names, "weather"
+    assert_includes @mindsets.toolset_names, "weather"
     assert_equal %w[external_query], @mindsets.create("forecaster", fields, by: "Ken")["may"]
     forecaster = @mindsets.get("forecaster")
     assert_equal %w[forecast], forecaster.definitions.map { _1.dig(:function, :name) }
@@ -106,7 +105,6 @@ class ToolsetStoreTest < Minitest::Test
 
   def test_what_cannot_be_proposed_or_approved
     bad = {
-      WEATHER.sub("name: weather", "name: fetch") => "built in",
       WEATHER.sub("name: forecast", "name: web_fetch") => "web_fetch are built in",
       WEATHER.sub("origin: https://", "origin: http://") => "origin",
       "just text" => "not a YAML mapping",

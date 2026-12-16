@@ -6,10 +6,11 @@ class MindsetsTest < Minitest::Test
 
   def names(defs) = defs.map { _1.dig(:function, :name) }
 
-  def test_every_built_in_tool_is_in_exactly_one_toolset
-    all = M::TOOLSETS.flat_map(&:tools)
-    assert_equal names(M.catalog).sort, all.sort
-    assert_equal all.uniq, all
+  # A Mindset file names any built-in tool but the chat's own; an unknown
+  # one is refused where the Mindset is made.
+  def test_the_tools_a_mindset_may_name
+    assert_equal names(M.catalog) - %w[reply ask_choice fetch_events join_previous_session answer_task], M.definable_tools
+    assert_raises(ArgumentError) { M::Mindset.new(name: "m", tools: %w[nope]) }
   end
 
   # Built in: chat (replies to the user) and the router (chooses every
@@ -27,7 +28,7 @@ class MindsetsTest < Minitest::Test
 
   # A tool that works only in the chat refuses in another job.
   def test_the_chats_own_tools_refuse_elsewhere
-    m = M::Mindset.new(name: "m", toolsets: [M::EVENTS, M::SESSION])
+    m = M::Mindset.new(name: "m", tools: %w[fetch_events join_previous_session])
     db = Mio::DB.new(":memory:")
     tools = Mio::Tools.new(db: db, sessions: Mio::Sessions.new(db: db))
     assert_equal "Error: events are only for the chat", tools.call("fetch_events", {}, { mindset: m, session: 1 })
@@ -42,7 +43,7 @@ class MindsetsTest < Minitest::Test
   # any toolsets may sit together.
   def test_what_its_calls_do
     mail = M::Toolset.new(name: "mail", tools: %w[read_mail], ops: %i[internal_read external_fetch])
-    m = M::Mindset.new(name: "m", toolsets: [M::RECORDS, M::TASKS, mail, TAVILY.toolset])
+    m = M::Mindset.new(name: "m", tools: %w[status create_task], toolsets: [mail, TAVILY.toolset])
     assert_equal %i[internal_read], m.ops_for("status")
     assert_equal %i[internal_read external_fetch], m.ops_for("read_mail", { "any" => 1 })
     assert_equal %i[external_query], m.ops_for("web_search")
@@ -54,7 +55,7 @@ class MindsetsTest < Minitest::Test
   def test_a_tool_it_does_not_have_cannot_be_called
     db = Mio::DB.new(":memory:")
     tools = Mio::Tools.new(db: db)
-    m = M::Mindset.new(name: "m", toolsets: [M::RECORDS])
+    m = M::Mindset.new(name: "m", tools: %w[status])
     assert_equal "Error: create_task cannot be used now", tools.call("create_task", { "question" => "x" }, { mindset: m })
   end
 end

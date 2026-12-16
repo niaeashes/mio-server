@@ -6,11 +6,10 @@ class RecipesTest < Minitest::Test
   def setup
     @db = Mio::DB.new(":memory:")
     @dir = Dir.mktmpdir
-    @toolsets = Mio::HTTPToolset::Store.new(File.join(@dir, "toolsets"), reserved: Mio::Mindsets::TOOLSETS.map(&:name),
-                                            builtin_tools: Mio::Mindsets.catalog.map { _1.dig(:function, :name) })
+    @toolsets = Mio::HTTPToolset::Store.new(File.join(@dir, "toolsets"), builtin_tools: Mio::Tool.names)
     @mindsets = Mio::Mindsets::Store.new(File.join(@dir, "mindsets"), llms: { "local" => "private", "cloud" => "public" },
                                          default_llm: "local",
-                                         definable: -> { Mio::Mindsets.by_name.merge(@toolsets.active_all.to_h { [_1.name, _1.toolset] }) })
+                                         toolsets: -> { @toolsets.active_all.to_h { [_1.name, _1.toolset] } })
     @mindsets.seed
     @credentials = Mio::Credentials::Store.new(db: @db, cipher: Mio::Credentials::Cipher.new("k" * 32),
                                                slots: -> { @toolsets.active_all.filter_map(&:slot) })
@@ -26,7 +25,7 @@ class RecipesTest < Minitest::Test
 
   def web_research(**kw)
     { "name" => "web-research", "description" => "Looks things up on the Web", "prompt" => "Answer from the Web.",
-      "toolsets" => %w[tavily fetch] }.merge(kw)
+      "tools" => %w[web_fetch], "toolsets" => %w[tavily] }.merge(kw)
   end
 
   def test_the_recipes_are_listed_and_read
@@ -102,7 +101,7 @@ class RecipesTest < Minitest::Test
     assert_includes results[1], "save_toolset"
     assert_includes results[2], "Saved toolset tavily (https://mcp.tavily.com; tools: none yet; does: external_query; needs the credential tavily"
     assert_includes results[2], "Its tools are listed from the server once the user enters the credential tavily."
-    assert_includes results[3], "Saved Mindset web-research (toolsets: tavily, fetch)"
+    assert_includes results[3], "Saved Mindset web-research (tools: web_fetch; toolsets: tavily)"
     assert_includes results[4], "Asked the user for tavily"
 
     # Until the key is entered, the toolset has no tools: only reading pages.
@@ -125,7 +124,7 @@ class RecipesTest < Minitest::Test
     assert_includes @tools.save_mindset(web_research("description" => "Searches the Web")), "Saved Mindset web-research"
     assert_equal "Searches the Web", @mindsets.read("web-research")["description"]
     # The checks are the Store's: the user's data on an endpoint not marked private is refused.
-    out = @tools.save_mindset(web_research("name" => "bad", "toolsets" => %w[records tavily], "llm" => "cloud"))
+    out = @tools.save_mindset(web_research("name" => "bad", "tools" => %w[read_messages], "llm" => "cloud"))
     assert_includes out, "Error: llm: its tools may do internal_read"
     assert_includes @tools.save_mindset(web_research("name" => "chat")), "Error: name: chat is built in"
     assert_nil @mindsets.read("bad")

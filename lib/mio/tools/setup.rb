@@ -42,7 +42,7 @@ module Mio
     end
 
     Tool.define "save_mindset", status: "Saving a Mindset", ops: %i[meta_write],
-      description: "Saves a Mindset: what a task's job runs as (its prompt, its toolsets). A task goes to the Mindset whose description fits it. " \
+      description: "Saves a Mindset: what a task's job runs as (its prompt, its tools). A task goes to the Mindset whose description fits it. " \
                    "Saving the same name again updates it.",
       parameters: {
         type: "object",
@@ -50,10 +50,11 @@ module Mio
           name: { type: "string", description: "Lowercase letters, digits and -" },
           description: { type: "string", description: "What it can do, in one or two sentences, and when to use it: tasks are matched against it, and the chat reads it to know what Mio can do" },
           prompt: { type: "string", description: "What its job is to do" },
-          toolsets: { type: "array", items: { type: "string" }, description: "The toolsets it uses, by name" },
+          tools: { type: "array", items: { type: "string" }, description: "The built-in tools it uses, by name, as the recipe gives them" },
+          toolsets: { type: "array", items: { type: "string" }, description: "The toolsets it uses (ones saved with save_toolset), by name" },
           llm: { type: "string", description: "The endpoint it runs on, a name in mio.yml's llms (optional; leave it out for the default)" },
         },
-        required: %w[name description prompt toolsets],
+        required: %w[name description prompt],
       } do |args, _context|
       save_mindset(args)
     end
@@ -119,10 +120,11 @@ module Mio
     def save_mindset(args)
       return "Error: mindsets are not available" unless @mindsets
       name = args["name"].to_s.strip
-      fields = { "description" => args["description"], "prompt" => args["prompt"], "toolsets" => list_arg(args["toolsets"]).map(&:strip),
-                 "llm" => args["llm"] }
+      fields = { "description" => args["description"], "prompt" => args["prompt"], "tools" => list_arg(args["tools"]).map(&:strip),
+                 "toolsets" => list_arg(args["toolsets"]).map(&:strip), "llm" => args["llm"] }
       e = @mindsets.update(name, fields) || @mindsets.create(name, fields)
-      "Saved Mindset #{e["name"]} (toolsets: #{Array(e["toolsets"]).join(", ").then { _1.empty? ? "none" : _1 }}). " \
+      none = ->(list) { Array(list).join(", ").then { _1.empty? ? "none" : _1 } }
+      "Saved Mindset #{e["name"]} (tools: #{none.(e["tools"])}; toolsets: #{none.(e["toolsets"])}). " \
         "A task whose question fits its description goes to it from now on."
     rescue ArgumentError => e
       "Error: #{e.message}"

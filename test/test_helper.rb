@@ -51,13 +51,13 @@ module TestHelpers
   WEB_SEARCH_DESCRIPTION = "Looks into a question on the Web and writes what it found"
   # A Mindset with web search and page reading.
   WEB_SEARCH = Mio::Mindsets::Mindset.new(name: "web-search", prompt: WEB_SEARCH_PROMPT, description: WEB_SEARCH_DESCRIPTION,
-                                          toolsets: [TAVILY.toolset, Mio::Mindsets::FETCH])
+                                          tools: %w[web_fetch], toolsets: [TAVILY.toolset])
   # The same without web search: page reading only.
   WEB_READING = Mio::Mindsets::Mindset.new(name: "web-reading", prompt: WEB_SEARCH_PROMPT, description: WEB_SEARCH_DESCRIPTION,
-                                           toolsets: [Mio::Mindsets::FETCH])
+                                           tools: %w[web_fetch])
 
   # A Mindset that may ask for a credential.
-  KEYS = Mio::Mindsets::Mindset.new(name: "keys", toolsets: [Mio::Mindsets::VAULT])
+  KEYS = Mio::Mindsets::Mindset.new(name: "keys", tools: %w[request_credential])
 
   # The Mindsets as a Worker sees them (Mindsets::Store#all, #get).
   StoreOf = Struct.new(:all) do

@@ -36,8 +36,9 @@ module Mio
 
     # Whether the tool is one of these in this Mindset.
     def handles?(name, mindset)
+      return mindset.tools.include?(name) if name == "web_fetch"
       set = mindset.toolset(name) or return false
-      name == "web_fetch" || @http.key?(set.name)
+      @http.key?(set.name)
     end
 
     # Runs a tool the Mindset allows; state is changed in place (what may be
@@ -45,8 +46,8 @@ module Mio
     def call(name, args, mindset:, state:)
       args = (JSON.parse(args) rescue {}) if args.is_a?(String)
       args = {} unless args.is_a?(Hash)
+      return web_fetch(args["url"].to_s, state) if name == "web_fetch" && mindset.tools.include?(name)
       set = mindset.toolset(name) or return "Error: unknown tool #{name}"
-      return web_fetch(args["url"].to_s, state) if name == "web_fetch"
       client = @http[set.name] or return "Error: #{name} is not available"
       return mcp_tool(client, name, args, state) if client.is_a?(MCPToolset::Client)
       http_tool(client, name, args, state)
