@@ -1,5 +1,5 @@
 ---
-description: When the user asks for something and you are not sure Mio can do it (look something up, use a service, and the like), before you answer whether it can; and when a task failed because Mio is not set up to carry it out, before you tell the user.
+description: Before registering a task with create_task, and before answering whether Mio can do something the user asks for (look something up on the Web, use a service, and the like). Also when a task failed because Mio is not set up to carry it out.
 ---
 Find out whether Mio can do it, and answer from what you found; never from a guess.
 
