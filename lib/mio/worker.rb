@@ -138,9 +138,10 @@ module Mio
     # Runs the job with its Mindset. A chat waits for its next input when
     # done; a failed one is failed (the user sees it in the status) until
     # new input wakes it. A task's job, done, ends its task (finish); when
-    # it fails, the task fails with it. What fails in ending it fails
-    # neither: the job is left running, and runs again (from its records)
-    # after a restart.
+    # it fails, the task fails with it; when it asked the users (ask_user),
+    # it waits for their answer, its task still running (await). What fails
+    # in ending it fails neither: the job is left running, and runs again
+    # (from its records) after a restart.
     def run_job(job)
       chat = chat?(job)
       task_id = DB.task_id(job["payload"])
@@ -177,7 +178,18 @@ module Mio
         @current = nil
         publish_status
       end
-      finish(job, task) unless chat
+      return if chat
+      call = Records.awaited_call(@db.session_records([job["session"]]))
+      call ? await(job, call) : finish(job, task)
+    end
+
+    # A task's job that asked the users: it waits until the chat gives their
+    # answer as the call's result (Tools#answer_task), then runs on from
+    # its records.
+    def await(job, call)
+      status = @db.rest_awaiting(job["id"], job["session"], call)
+      @logger.info("job #{job["id"]} #{status == "queued" ? "has its answer already" : "waits for the users' answer"}")
+      (@pool || self).wake if status == "queued"
     end
 
     # The user's chat: its job runs with the chat Mindset (Chats).

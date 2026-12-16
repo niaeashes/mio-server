@@ -23,8 +23,9 @@ module Mio
     def self.said_in_chat?(r) = %w[user assistant].include?(r["role"]) && !r["content"].to_s.strip.empty?
 
     # Calls whose result is the users' answer, so they wait for it: the
-    # chat's ask_choice (Chats#choose gives the choice).
-    AWAITING = %w[ask_choice].freeze
+    # chat's ask_choice (Chats#choose gives the choice), a task's ask_user
+    # (the chat gives the answer: Tools#answer_task).
+    AWAITING = %w[ask_choice ask_user].freeze
 
     # The call the users are to answer (AWAITING): one with no result yet
     # and no user message after it, else nil. A user message instead of a
@@ -116,8 +117,9 @@ module Mio
 
     # Something that happened in the house, for the chat to hear of: kept
     # until the chat running then (a new one if none is alive) fetches it.
-    # Callable from anywhere. kind: task_finished / credential_requested /
-    # credential_set / credential_revoked; body: a JSON object.
+    # Callable from anywhere. kind: task_finished / task_question /
+    # credential_requested / credential_set / credential_revoked; body: a
+    # JSON object.
     def post_event(kind, body)
       event = @db.add_event(kind, body)
       @mutex.synchronize { @db.wake_job(open["id"]) }

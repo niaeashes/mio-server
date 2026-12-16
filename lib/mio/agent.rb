@@ -211,8 +211,8 @@ module Mio
       loop do
         # The chain's: a session joined may have been cut off too.
         chain(session).each { close_cut_calls(job, _1) }
-        # Waiting for the users' choice: nothing goes on until it comes
-        # (its result), not even events.
+        # Waiting for the users' answer (ask_choice, ask_user): nothing goes
+        # on until it comes (its result), not even events.
         break if Records.awaited_call(@db.session_records([session]))
         deliver_events(job, session) if chat?(job)
         last = @db.last_record(session)
@@ -293,9 +293,9 @@ module Mio
     end
 
     # Calls of the session's last answer that have no result: cut off by a
-    # crash. They get an error, not a second run. An ask_choice has none
-    # while the users have not answered; when they wrote instead of
-    # choosing, it gets NOT_CHOSEN.
+    # crash. They get an error, not a second run. An ask_choice or ask_user
+    # has none while the users have not answered; when they wrote instead
+    # of choosing, an ask_choice gets NOT_CHOSEN.
     def close_cut_calls(job, session)
       records = @db.session_records([session])
       pending = {}
@@ -309,7 +309,9 @@ module Mio
       end
       pending.each do |id, name|
         content = CUT_CALL
-        if name == "ask_choice"
+        if name == "ask_user"
+          next # the chat gives its answer (Tools#answer_task)
+        elsif name == "ask_choice"
           next unless records.any? { _1["role"] == "user" && _1["id"] > at }
           content = NOT_CHOSEN
         else
@@ -400,13 +402,14 @@ module Mio
                else
                  input = latest_input(session)
                  asker = latest_user(session)
-                 context = { before: first, speaker: asker&.dig("speaker_name"), mindset: @mindset, job_id: job["id"],
+                 context = { before: first, speaker: asker&.dig("speaker_name"), mindset: @mindset, job_id: job["id"], call_id: call["id"],
                              message_id: asker ? asker["id"] : 0, session: session,
                              tainted: tainted, input_at: input&.dig("created_at") }
                  Inferences.with(job_id: job["id"]) { @tools.call(name, fn["arguments"], context) }
                end
-      # Its result is the users' choice, when it comes (Chats#choose).
-      return @logger&.info("tool #{name}: waiting for the users' choice") if result.equal?(Tools::AWAIT)
+      # Its result is the users' answer, when it comes (Chats#choose,
+      # Tools#answer_task).
+      return @logger&.info("tool #{name}: waiting for the users' answer") if result.equal?(Tools::AWAIT)
       @logger&.info("tool #{name} #{fn["arguments"].inspect} -> #{result.length} chars")
       add(job, session, role: "tool", content: result, tool_call_id: call["id"], name: name)
     end

@@ -60,7 +60,7 @@ class AgentTest < Minitest::Test
     # Same system prompt and tools in every request.
     assert_equal 1, llm.requests.map { _1[:messages].first }.uniq.size
     assert llm.requests.all? { _1[:tools] == Mio::Mindsets::CHAT.definitions }
-    assert_equal %w[status read_mindsets search_history read_messages fetch_events join_previous_session create_task get_task reply ask_choice load_skill],
+    assert_equal %w[status read_mindsets search_history read_messages fetch_events join_previous_session create_task get_task answer_task reply ask_choice load_skill],
                  Mio::Mindsets::CHAT.tool_names
     system = llm.requests.first[:messages].first["content"]
     assert_includes system, "Reply in your own voice, as yourself. About 80 characters; at most 160."
