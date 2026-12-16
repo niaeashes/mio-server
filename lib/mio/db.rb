@@ -14,9 +14,6 @@ module Mio
   class DB
     # A job's priority, the highest first (see Worker).
     PRIORITIES = Jobs::PRIORITIES
-    # The schema's version (PRAGMA user_version). A DB of an older one is
-    # not carried over: it is set aside and a new one started.
-    SCHEMA_VERSION = 1
 
     SCHEMA = <<~SQL
       -- The record: what each LLM session is made of, one entry at a time, as
@@ -189,22 +186,18 @@ module Mio
       CREATE INDEX IF NOT EXISTS tasks_session ON tasks(session);
     SQL
 
-    # Where an older DB was set aside (its files, renamed), or nil.
-    attr_reader :set_aside
     # What runs now (Jobs): in memory, one per DB.
     attr_reader :jobs
 
+    # A DB made by an earlier schema is not carried over: nothing has been
+    # released, so such a DB is removed by hand.
     def initialize(path)
       FileUtils.mkdir_p(File.dirname(path)) unless path == ":memory:"
-      @db = connect(path)
-      if older?
-        @db.close
-        @set_aside = "#{path}.old-#{Time.now.strftime("%Y%m%d%H%M%S")}"
-        ["", "-wal", "-shm"].each { |s| File.rename(path + s, @set_aside + s) if File.exist?(path + s) }
-        @db = connect(path)
-      end
+      @db = SQLite3::Database.new(path)
+      @db.results_as_hash = true
+      @db.busy_timeout = 5000
+      @db.execute("PRAGMA journal_mode=WAL") unless path == ":memory:"
       @db.execute_batch(SCHEMA)
-      @db.execute("PRAGMA user_version = #{SCHEMA_VERSION}")
       @mutex = Mutex.new
       @jobs = Jobs.new(self)
     end
@@ -878,21 +871,6 @@ module Mio
       result = nil
       @db.transaction { result = yield }
       result
-    end
-
-    def connect(path)
-      db = SQLite3::Database.new(path)
-      db.results_as_hash = true
-      db.busy_timeout = 5000
-      db.execute("PRAGMA journal_mode=WAL") unless path == ":memory:"
-      db
-    end
-
-    # Whether the DB was made by an older schema: it has tables, and a
-    # version before this one (none at all before versions were kept).
-    def older?
-      @db.get_first_value("PRAGMA user_version").to_i < SCHEMA_VERSION &&
-        !@db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1").empty?
     end
 
     # Call inside sync. A session number past every one in use and every
