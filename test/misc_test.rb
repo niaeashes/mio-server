@@ -33,9 +33,13 @@ class MiscTest < Minitest::Test
     assert_equal "#{Mio::Agent::SELF.strip}\n\n#{rules}", none
     some = Mio::Agent.new(db: nil, llm: nil, tools: nil, persona: persona, config: default_config).system_prompt(plain)
     assert_equal "#{Mio::Agent::SELF.strip}\n\n#{Mio::Agent::CHARACTER}You are Testy.\n\n#{rules}", some
-    # The chat Mindset's own prompt goes between how it works and the character.
+    # The chat Mindset's own prompt goes between how it works and the
+    # character, then its skills, each with when to use it (a Mindset
+    # without load_skill, as plain above, has none).
     chat = Mio::Agent.new(db: nil, llm: nil, tools: nil, persona: persona, config: default_config).system_prompt("chat")
-    assert_equal "#{Mio::Agent::SELF.strip}\n\n#{Mio::Mindsets::CHAT.prompt}\n\n#{Mio::Agent::CHARACTER}You are Testy.\n\n#{rules}", chat
+    skills = "#{Mio::Agent::SKILLS}#{Mio::Skills.list.map { "- #{_1}: #{_2}" }.join("\n")}"
+    assert_includes skills, "- can-mio-do-this: Before registering a task"
+    assert_equal "#{Mio::Agent::SELF.strip}\n\n#{Mio::Mindsets::CHAT.prompt}\n\n#{skills}\n\n#{Mio::Agent::CHARACTER}You are Testy.\n\n#{rules}", chat
   end
 
   # No ack: that it was received is the chat's state, in the status.

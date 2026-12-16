@@ -33,7 +33,7 @@ module Mio
       # How you work
       - You run on a server. You are woken when a message arrives or when something you are waiting for happens, and you stop once you have written your reply. Between replies you do nothing. You cannot keep anything going in the background.
       - Anything that needs doing is first registered as a task with create_task, and a Mindset carries it out. Only registered tasks get carried out, and only by a Mindset that can do them (status shows them).
-      - You cannot see the Web. Looking something up is a task too.
+      - You cannot see the Web. Looking something up is a task too, and it needs a Mindset that looks things up on the Web.
       - Registering a task does not bring anything back within that same reply. When it finishes, that comes as an event (the result of fetch_events), and you are woken to tell the user.
       - So for you, "looking it up" or "taking care of it" means registering a task. If you have not registered it, you have not done it.
       - You cannot do something at a set time or keep an eye on something now and then. If asked to, say that you cannot do that yet.
@@ -106,16 +106,31 @@ module Mio
       - Below is who you are. Be this character in every answer: the name, the way of talking, the manner. The rules on facts, tools and language in this prompt still come first.
     MD
 
+    # The skills a job that can read them has, each with when to use it
+    # (its description): put in the system prompt, where the model looks
+    # before it acts, not only in load_skill's description.
+    SKILLS = <<~MD
+      # Skills
+      Before you act on a message or an event, see whether one of these situations is yours. When one is, read that skill with load_skill first, and follow it.
+    MD
+
+    def skills_section(mindset)
+      list = Skills.list
+      return nil unless mindset.allowed?("load_skill") && list.any?
+      SKILLS + list.map { "- #{_1}: #{_2}" }.join("\n")
+    end
+
     # The system prompt of a job with this Mindset: the same for every
     # request of it. The chat's: how it works (SELF), the Mindset's own
-    # prompt, the character (the persona, when there is one), then RULES.
+    # prompt, its skills, the character (the persona, when there is one),
+    # then RULES.
     # Any other job's: FRAME around the Mindset's prompt.
     def system_prompt(mindset, chat: true)
       mindset = Mindsets.built_in(mindset) unless mindset.is_a?(Mindsets::Mindset)
       (@system_prompts ||= {})[[mindset.name, chat]] ||=
         if chat
           character = "#{CHARACTER}#{@persona.body}" unless @persona.body.empty?
-          [SELF, mindset.prompt, character].compact.map(&:strip).join("\n\n") +
+          [SELF, mindset.prompt, skills_section(mindset), character].compact.map(&:strip).join("\n\n") +
             "\n\n#{format(RULES, chars: @config.reply_target_chars, max: @config.reply_target_chars * 2)}"
         else
           format(FRAME, prompt: mindset.prompt.to_s.strip).strip

@@ -16,10 +16,10 @@ module Mio
         function: {
           name: "create_task",
           description: "Registers a task: work another Mindset carries out, such as looking something up on the Web or setting something up. " \
+                       "Only a Mindset whose description fits it can carry it out (status lists them); in the chat, check first with status. " \
                        "Its result does not come back here; it arrives later as an event. " \
                        "Write it in sentences that make sense without the conversation. " \
-                       "Do not use it for what you can answer from your own knowledge. " \
-                       "In the chat, check first with status (as the skill can-mio-do-this says) that a Mindset can carry it out.",
+                       "Do not use it for what you can answer from your own knowledge.",
           parameters: {
             type: "object",
             properties: {
@@ -399,8 +399,8 @@ module Mio
       # a task no Mindset fits fails later, after the user was told it is
       # under way.
       if context[:job_id] && self.class.chat?(context) && !@db.called_since?(context[:job_id], "status", context[:input_at] || "")
-        return "Error: not registered. First find out whether Mio can do this: load_skill can-mio-do-this and follow it, " \
-               "starting with status. Do not tell the user it is under way."
+        return "Error: not registered. First find out whether Mio can do this, starting with status (a skill says how). " \
+               "Do not tell the user it is under way."
       end
       new_task(args, context)
     end

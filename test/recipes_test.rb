@@ -43,7 +43,7 @@ class RecipesTest < Minitest::Test
   def test_the_skills_are_listed_and_read
     assert_equal ["can-mio-do-this"], Mio::Skills.list.map(&:first)
     listed = Mio::Tools::DEFINITIONS.find { _1.dig(:function, :name) == "load_skill" }.dig(:function, :description)
-    assert_match(/^- can-mio-do-this: When the user asks for something and you are not sure Mio can do it/, listed)
+    assert_match(/^- can-mio-do-this: Before registering a task with create_task/, listed)
     out = @tools.call("load_skill", { "name" => "can-mio-do-this" }, { mindset: "chat" })
     assert out.start_with?("Find out whether Mio can do it")
     refute_includes out, "description:" # without its front matter

@@ -249,7 +249,7 @@ class TasksTest < Minitest::Test
     run_inside(tool_call("create_task", { "question" => "q" }), tool_call("status", {}),
                tool_call("create_task", { "question" => "q" }), answer("On it"))
     results = @db.session_records([@chats.current["session"]]).select { _1["role"] == "tool" }.map { _1["content"] }
-    assert_match(/\AError: not registered.*load_skill can-mio-do-this.*status/, results[0])
+    assert_match(/\AError: not registered.*starting with status/, results[0])
     assert_includes results[2], "Created task #1"
     assert_equal 1, @db.tasks.size
     # A later reply checks again: what Mio can do may have changed.
