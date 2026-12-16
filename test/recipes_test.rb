@@ -33,7 +33,7 @@ class RecipesTest < Minitest::Test
     assert_includes Mio::Recipes.list.map(&:first), "web-research"
     assert_equal "Recipes (read one with read_recipe(name)):\n" \
                  "- web-research: Looking things up on the Web (search, read the pages found, answer with where it was found; " \
-                 "the user needs to get a Tavily API key)", @tools.read_recipe("")
+                 "the user needs to get an API key for the web search service)", @tools.read_recipe("")
     assert_equal recipe, @tools.read_recipe("web-research")
     assert_includes @tools.read_recipe("nope"), "there is no recipe named nope"
     assert_includes @tools.read_recipe("../mindsets/router"), "there is no recipe"
@@ -41,6 +41,27 @@ class RecipesTest < Minitest::Test
     assert_nil Mio::Recipes.get("../web-research")
     # Only the router and the assistant read them: not the chat.
     assert_includes @tools.call("read_recipe", {}, { mindset: "chat" }), "cannot be used now"
+  end
+
+  # What the users choose is a step like any other: the recipe says to ask
+  # them, with what each option is, costs, and which is recommended.
+  def test_the_recipe_asks_which_service_in_its_steps
+    step = recipe[/^2\. Ask the users.*?(?=^3\. )/m]
+    assert_includes step, "with ask_user"
+    assert_includes step, "recommend Tavily"
+    %w[Tavily Exa Brave].each { assert_includes step, "- #{_1}" }
+    assert_includes step, "needs a credit card"
+  end
+
+  # Each service's definition saves as it is, with a credential named
+  # after it; their tools do not clash, so any of them can be added later.
+  def test_every_search_service_of_the_recipe_saves
+    defs = recipe.scan(/```yaml\n(.*?)```/m).flatten
+    assert_equal %w[tavily exa brave], defs.map { _1[/\Aname: (\S+)/, 1] }
+    defs.each { assert_includes @tools.save_toolset(_1), "Saved toolset #{_1[/\Aname: (\S+)/, 1]}" }
+    assert_equal({ "brave" => %w[brave_search], "exa" => %w[exa_search], "tavily" => [] },
+                 @toolsets.active_all.to_h { [_1.name, _1.tools.keys] })
+    assert_equal %w[brave exa tavily], @toolsets.active_all.map { _1.slot.name }
   end
 
   # The chat is told of the skills in load_skill's description, and reads
