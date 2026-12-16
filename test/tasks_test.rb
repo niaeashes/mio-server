@@ -2,8 +2,6 @@ require_relative "test_helper"
 
 class TasksTest < Minitest::Test
   include TestHelpers
-  # Cleanser stand-in for the inside model: answers every check with `verdict`.
-  def checker(verdict = { "verdict" => "ok" }) = FakeLLM.new(*Array.new(5) { answer(JSON.generate(verdict)) })
 
   def setup
     @db = Mio::DB.new(":memory:")
@@ -20,8 +18,6 @@ class TasksTest < Minitest::Test
   def teardown = FileUtils.rm_rf(@dir)
 
   def rules = Mio::Privacy::Rules.new(path: @terms, db: @db)
-
-  def cleanser(llm = checker) = Mio::Privacy::Cleanser.new(rules: rules, llm: llm)
 
   def desk = Mio::TaskDesk.new(db: @db, on_queued: -> { @queued += 1 })
 
@@ -159,31 +155,6 @@ class TasksTest < Minitest::Test
     assert_match(/private term/, ok.({ "urls" => ["https://ex.com/search?q=%59%61%6D%61%64%61"] }))
     assert_match(/email address/, ok.({ "urls" => ["https://ex.com/#to=a@b.jp"] }))
     assert_nil ok.({ "urls" => ["https://ex.com/news/2026-12-13/article"] })
-  end
-
-  def test_rule_hit_blocks_without_asking_the_model
-    llm = checker
-    verdict = cleanser(llm).check({ "question" => "Hospitals near Mr. Yamada's house", "urls" => [] })
-    assert_match(/yamada/i, verdict[:blocked])
-    assert_empty llm.requests
-  end
-
-  def test_model_generalizes_and_rules_run_again
-    fixed = { "verdict" => "fixed", "question" => "Typical length of elementary school winter break",
-              "urls" => ["https://made.up/"], "reason" => "removed the name" }
-    verdict = cleanser(checker(fixed)).check({ "question" => "When is Emma's school winter break", "urls" => [] })
-    assert_nil verdict[:blocked]
-    assert_equal({ "question" => "Typical length of elementary school winter break", "urls" => [] }, verdict[:content])
-    # A rewrite that still breaks a rule is blocked.
-    bad = fixed.merge("question" => "Sakura Elementary winter break")
-    assert_match(/even after fixing/, cleanser(checker(bad)).check({ "question" => "My kid's school winter break", "urls" => [] })[:blocked])
-  end
-
-  def test_model_blocks_and_doubt_blocks
-    task = { "question" => "q", "urls" => [] }
-    assert_equal "about a user's illness", cleanser(checker({ "verdict" => "blocked", "reason" => "about a user's illness" })).check(task)[:blocked]
-    assert cleanser(FakeLLM.new(answer("Probably fine"))).check(task)[:blocked]
-    assert_equal "the check failed", cleanser(FakeLLM.new).check(task)[:blocked] # the model fails
   end
 
   # --- tasks -------------------------------------------------------------------

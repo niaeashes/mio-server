@@ -43,7 +43,8 @@ class OpenAICompatibleTest < Minitest::Test
       oa_answer("<think>Sounds sunny</think>It will be sunny tomorrow."),
       reasoning_effort: "medium", rewrite_reasoning_effort: "low",
     )
-    agent = Mio::Agent.new(db: db, llm: llm, tools: tools, persona: persona, config: default_config)
+    agent = Mio::Agent.new(db: db, llm: Mio::Inferences::Meter.new(llm, db: db, name: "together"), tools: tools, persona: persona,
+                           config: default_config)
     # Thinking is stripped from the answer.
     assert_equal "It will be sunny tomorrow.", agent.run(db.claim_job)
     assert_includes llm.bodies[1]["messages"].last["content"], old["content"]

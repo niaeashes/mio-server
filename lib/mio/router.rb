@@ -27,7 +27,7 @@ module Mio
       list = candidates.map { "- #{_1.name}: #{_1.description}" }.join("\n")
       messages = [{ "role" => "system", "content" => mindset.prompt },
                   { "role" => "user", "content" => "#{Tasks.lines(task).join("\n")}\n\n# Candidates\n#{list}" }]
-      res = Inferences.with(stage: "route") { llm.chat(messages: messages, tools: nil, think: false) }
+      res = Inferences.with(stage: "route") { llm.chat(mindset: mindset, messages: messages, tools: nil, think: false) }
       text = OpenAICompatible.strip_thinking(res.dig("message", "content").to_s)
       name = text.scan(/[a-z][a-z0-9-]*/).find { names.include?(_1) }
       @logger&.info("route: #{name || "none"} among #{names.join(", ")}")
