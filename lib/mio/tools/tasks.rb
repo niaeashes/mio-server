@@ -125,8 +125,7 @@ module Mio
       return "Error: the chat is not available" unless @chats
       question = args["question"].to_s.strip
       return "Error: question is empty" if question.empty?
-      @chats.post_event("task_question", { "task" => task["id"], "question" => question, "requested_by" => Prompts.who(task),
-                                           "call" => context[:call_id] }.compact)
+      @chats.post_event("task_question", { "task" => task["id"], "asks_the_users" => question })
       AWAIT
     end
 

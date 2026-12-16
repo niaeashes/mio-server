@@ -27,7 +27,7 @@ module Mio
     end
 
     Tool.define "fetch_events", status: "Checking what happened", ops: %i[internal_read], chat_only: true,
-      description: "Fetches what has happened in the house since it was last fetched (a task finished, a credential was entered, and the like), " \
+      description: "Fetches what has happened in the house since it was last fetched (a task finished, a task asks the users something, a credential was entered, and the like), " \
                    "as a JSON list; [] when nothing has. Events are also fetched for you when they happen." do |_args, context|
       fetch_events(context)
     end
