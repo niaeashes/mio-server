@@ -170,6 +170,22 @@ class TasksTest < Minitest::Test
     assert_equal 1, @queued
   end
 
+  # The result says how soon the task begins, from the workers that run
+  # tasks and the tasks ahead of it, and the users are told to match.
+  def test_a_task_says_how_soon_it_begins
+    t = tools(Mio::TaskDesk.new(db: @db, lanes: 1))
+    now = t.create_task({ "question" => "a" }, {})
+    assert_includes now, "Task #1 started: a\n"
+    later = t.create_task({ "question" => "b" }, {}) # #1 is ahead, one runs at a time
+    assert_includes later, "Task #2 queued: b\n1 task is ahead of it, and 1 runs at a time"
+    assert_includes later, "For the users: say what you will look up or do, in their words, and that it may take a while"
+    @db.claim_job # #1 runs: still ahead
+    assert_includes t.create_task({ "question" => "c" }, {}), "2 tasks are ahead of it"
+    never = tools(Mio::TaskDesk.new(db: @db, lanes: 0)).create_task({ "question" => "d" }, {})
+    assert_includes never, "will not begin: no worker runs tasks"
+    assert_includes never, "For the users: say you cannot look into it or do it now"
+  end
+
   def test_tasks_only_move_forward
     task = @db.add_task(scope: "internal", proposed: { "question" => "q" })
     assert_equal "proposed", task["status"]

@@ -64,9 +64,11 @@ module Mio
     attr_writer :on_queued
 
     # rules: Privacy::Rules (the private terms too); without, the fixed
-    # patterns only.
-    def initialize(db:, logger: nil, on_queued: -> {}, rules: Privacy::Rules.new)
+    # patterns only. lanes: how many workers run tasks' jobs (take middle);
+    # nil when not known.
+    def initialize(db:, logger: nil, on_queued: -> {}, rules: Privacy::Rules.new, lanes: nil)
       @db = db
+      @lanes = lanes
       @logger = logger
       @on_queued = on_queued
       @rules = rules
@@ -86,6 +88,18 @@ module Mio
       @logger&.info("task #{task["id"]} queued#{" holding the user's data (#{why})" if why}")
       @on_queued.call
       @db.task(task["id"])
+    end
+
+    # How soon the task just queued begins (ask right after create): [:now]
+    # when fewer tasks are ahead of it than workers run them, [:later,
+    # ahead, lanes] when not, [:never] when no worker runs tasks, nil when
+    # it is not known. A worker that runs the chat too begins it once the
+    # chat's turn is done.
+    def outlook
+      return nil unless @lanes
+      return [:never] if @lanes.zero?
+      ahead = @db.task_job_count - 1
+      ahead < @lanes ? [:now] : [:later, ahead, @lanes]
     end
   end
 end
