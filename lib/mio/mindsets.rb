@@ -61,11 +61,11 @@ module Mio
       def allowed?(name) = tool_names.include?(name)
 
       # What a call of one of its tools with these arguments does (Flow);
-      # nil for a tool it does not have.
-      def ops_for(name, args = {})
+      # nil for a tool it does not have. context: as Tool#ops_for.
+      def ops_for(name, args = {}, context = {})
         return nil unless allowed?(name)
         tool = Tool.find(name)
-        tool ? tool.ops_for(args.is_a?(Hash) ? args : {}) : toolset(name).ops
+        tool ? tool.ops_for(args.is_a?(Hash) ? args : {}, context) : toolset(name).ops
       end
 
       # Every operation its tools may do.

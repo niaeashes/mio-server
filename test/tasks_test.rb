@@ -377,7 +377,7 @@ class TasksTest < Minitest::Test
   # Mio's, whatever its Mindset; it may still write inside.
   def test_a_task_that_read_pages_changes_nothing_of_mios
     m = Mio::Mindsets::Mindset.new(name: "m", toolsets: [Mio::Mindsets::FETCH, Mio::Mindsets::MINDSET, Mio::Mindsets::TASKS])
-    read = m.ops_for("web_fetch", { "url" => "https://w.example/" })
+    read = m.ops_for("web_fetch", { "url" => "https://w.example/" }, { given: ["https://w.example/"] })
     assert_match "meta_write cannot be done after external_fetch", Mio::Flow.denial(read, m.ops_for("save_mindset"), llm: :internal)
     assert_nil Mio::Flow.denial(read, m.ops_for("create_task"), llm: :internal)
   end

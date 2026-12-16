@@ -15,9 +15,10 @@ module Mio
     # What the model is shown of it.
     def definition = { type: "function", function: { name:, description:, parameters: } }
 
-    # The operations a call with these arguments does.
-    def ops_for(args)
-      list = ops.respond_to?(:call) ? ops.call(args || {}) : ops
+    # The operations a call with these arguments does. context: what the
+    # call is made in (given: the URLs the user gave the task).
+    def ops_for(args, context = {})
+      list = ops.respond_to?(:call) ? ops.call(args || {}, context) : ops
       extra = list - may
       raise ArgumentError, "tool #{name}: #{extra.join(", ")} is not among what it may do" unless extra.empty?
       list
@@ -31,8 +32,8 @@ module Mio
 
     class << self
       # Registers a built-in tool; they are sent in the order they are
-      # defined. ops: a list, or a callable taking the call's arguments
-      # (then may lists every operation it can give).
+      # defined. ops: a list, or a callable taking the call's arguments and
+      # context (then may lists every operation it can give).
       def define(name, status:, description:, parameters: NO_PARAMETERS, ops: [], may: nil, &handler)
         raise ArgumentError, "tool #{name} is defined twice" if find(name)
         may ||= ops.respond_to?(:call) ? (raise ArgumentError, "tool #{name}: may is required with ops worked out per call") : ops

@@ -92,7 +92,7 @@ class MindsetStoreTest < Minitest::Test
     assert_equal %w[internal_read], @store.create("recall", fields)["may"] # agent.llm: local
     public_default = Mio::Mindsets::Store.new(File.join(@dir, "m2"), llms: { "local" => "private", "cloud" => "public" }, default_llm: "cloud")
     assert_raises(ArgumentError) { public_default.create("recall", fields) }
-    assert_equal %w[internal_read external_fetch], @store.create("recall2", fields.merge("toolsets" => %w[records fetch]))["may"]
+    assert_equal %w[internal_read external_fetch external_query], @store.create("recall2", fields.merge("toolsets" => %w[records fetch]))["may"]
   end
 
   def test_names_that_cannot_be_opened

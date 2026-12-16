@@ -51,6 +51,13 @@ module Mio
       nil
     end
 
+    # Why a task with this history may not run on an LLM of this kind at
+    # all (what it holds already may not be given to it), or nil.
+    def self.llm_denial(history, llm:)
+      op = check!(history).find { LLMS.key?(_1) && !LLMS[_1].include?(llm) } or return nil
+      "this task holds what #{op} brings, which may only be given to an #{LLMS[op].join(" or ")} LLM, and its Mindset runs on an #{llm} one"
+    end
+
     # The history with ops added, each once, in the order first done.
     def self.after(history, ops) = (history + check!(ops)).uniq
 

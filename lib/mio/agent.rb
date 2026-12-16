@@ -206,6 +206,7 @@ module Mio
       @mindset = mindset || Mindsets.built_in(job["mindset"]) or raise ArgumentError, "mindset #{job["mindset"]} is unknown"
       session = job.fetch("session")
       @state = job["state"]
+      check_llm(job)
       seed(job, session) unless chat?(job)
       answer = nil
       loop do
@@ -422,12 +423,26 @@ module Mio
     # would run.
     def authorize(job, name, args)
       task_id = DB.task_id(job["payload"]) or return nil
-      ops = @mindset.ops_for(name, args) or return nil
+      ops = @mindset.ops_for(name, args, { given: given_urls(task_id) }) or return nil
       history = @db.task_history(task_id)
       why = Flow.denial(history, ops, llm: llm_kind)
       return "Error: not authorized: #{why}." if why
       @db.set_task_history(task_id, Flow.after(history, ops))
       nil
+    end
+
+    # A task's job runs only on an LLM that may be given what the task
+    # holds already (its input, when it holds the user's data).
+    def check_llm(job)
+      task_id = DB.task_id(job["payload"]) or return
+      why = Flow.llm_denial(@db.task_history(task_id), llm: llm_kind)
+      raise "not authorized: #{why}" if why
+    end
+
+    # The URLs the user gave the task (create_task's urls), normalized.
+    def given_urls(task_id)
+      task = @db.task(task_id)
+      Array(task && Tasks.content(task)["urls"]).filter_map { URLs.normalize(_1) }
     end
 
     # internal: the endpoint the job runs on is marked data: private in
