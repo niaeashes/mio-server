@@ -142,6 +142,30 @@ class MiscTest < Minitest::Test
     assert_equal Mio::App::RECENT_TASK_KEYS, status["tasks"].first.keys
   end
 
+  # A DB made by an older schema is set aside, kept as it was, and a new
+  # one started; one of this schema is opened as it is.
+  def test_an_older_db_is_set_aside
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, "mio.db")
+      old = SQLite3::Database.new(path)
+      old.execute("CREATE TABLE tasks (id INTEGER PRIMARY KEY, content TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL)")
+      old.execute("CREATE TABLE inferences (id INTEGER PRIMARY KEY, job_id INTEGER, llm TEXT NOT NULL, started_at TEXT NOT NULL)")
+      old.execute("INSERT INTO tasks (content, status, created_at) VALUES ('{}', 'done', 'x')")
+      old.close
+
+      db = Mio::DB.new(path)
+      assert db.set_aside
+      assert_equal [[1]], SQLite3::Database.new(db.set_aside).execute("SELECT COUNT(*) FROM tasks") # kept as it was
+      assert_empty db.tasks
+      task = db.add_task(content: { "question" => "q" })
+      assert task["session"]
+
+      again = Mio::DB.new(path)
+      assert_nil again.set_aside
+      assert_equal [task["id"]], again.tasks.map { _1["id"] }
+    end
+  end
+
   def test_duration
     assert_equal "0m", Mio::Agent.duration(0)
     assert_equal "59m", Mio::Agent.duration(59)
