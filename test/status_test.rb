@@ -24,12 +24,12 @@ class StatusTest < Minitest::Test
     id
   end
 
+  # A task as it stands, without a job (the jobs above are counted apart).
   def task(question, status:, **values)
-    t = @db.add_task(scope: "external", proposed: { "question" => "#{question} (proposed)" })
-    content = status == "blocked" ? nil : JSON.generate({ "question" => question, "urls" => [] })
-    raw.execute("UPDATE tasks SET status = ?, content = ?, blocked_reason = ?, document = ?, error = ?, finished_at = ? WHERE id = ?",
-                [status, content, values[:blocked_reason], values[:document], values[:error], values[:finished_at], t["id"]])
-    t["id"]
+    raw.execute("INSERT INTO tasks (content, status, document, error, finished_at, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                [JSON.generate({ "question" => question, "urls" => [] }), status, values[:document], values[:error], values[:finished_at],
+                 Time.now.iso8601(3)])
+    raw.last_insert_row_id
   end
 
   def test_everything_in_one_call
@@ -41,7 +41,7 @@ class StatusTest < Minitest::Test
     @db.enqueue(mindset: "check", input: "x") # still queued
     task("Tomorrow's weather in Tokyo", status: "queued")
     task("Elementary school winter break", status: "done", document: "2026-12-13-0002.md", finished_at: (@now - 3600).iso8601(3))
-    task("Sakura Elementary School event", status: "blocked", blocked_reason: "it contains the private term \"sakura elementary school\"", finished_at: (@now - 60).iso8601(3))
+    task("Sakura Elementary School event", status: "failed", error: "no Mindset can do it", finished_at: (@now - 60).iso8601(3))
     task("Last year's thing", status: "done", finished_at: (@now - 2 * 86_400).iso8601(3)) # more than 24 hours ago
     name = @documents.write(task_id: 2, question: "Elementary school winter break", markdown: "# Length of winter break\n## Conclusion\nThe body text", sources: [])
 
@@ -53,10 +53,10 @@ class StatusTest < Minitest::Test
     assert_equal "# Jobs\n1 running, 1 queued, 1 failed in the last 24 hours", jobs
     refute_includes out, "secret detail"
 
-    assert_includes tasks, "In progress (1):\n- #1 external queued \"Tomorrow's weather in Tokyo\""
-    assert_includes tasks, "Finished in the last 24 hours (newest first):\n- #3 external blocked from going outside \"Sakura Elementary School event (proposed) (still a proposal; not sent outside)\""
-    assert_includes tasks, "reason: it contains the private term \"sakura elementary school\""
-    assert_match(/- #2 external done "Elementary school winter break" \(requested at [^)]*\)$/, tasks)
+    assert_includes tasks, "In progress (1):\n- #1 queued \"Tomorrow's weather in Tokyo\""
+    assert_includes tasks, "Finished in the last 24 hours (newest first):\n- #3 failed \"Sakura Elementary School event\""
+    assert_includes tasks, "error: no Mindset can do it"
+    assert_match(/- #2 done "Elementary school winter break" \(requested at [^)]*\)$/, tasks)
     refute_includes tasks, "document:"
     refute_includes tasks, "Last year's thing"
 

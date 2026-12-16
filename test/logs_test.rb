@@ -107,9 +107,7 @@ class LogsTest < Minitest::Test
     say(chats_for(@db, sessions: sessions), "Hello")
     chat = @db.claim_job
     chat_session = sessions.for_job(chat)
-    task = @db.add_task(scope: "external", proposed: { "question" => "Take an umbrella" },
-                        content: { "question" => "Take an umbrella" })
-    @db.enqueue(mindset: "web-reading", input: "x", payload: { "task_id" => task["id"] })
+    @db.add_task(content: { "question" => "Take an umbrella" }, input: "x", mindset: "web-reading")
     scheduled = @db.claim_job
     task_session = sessions.for_job(scheduled)
     @log.info("boot")

@@ -36,7 +36,7 @@ module Mio
 
     TASKS = 100
     JOBS = 30
-    TASK_KEYS = %w[id scope status blocked_reason error document mindset created_at finished_at].freeze
+    TASK_KEYS = %w[id status error document mindset created_at finished_at].freeze
     JOB_KEYS = %w[id mindset priority status error created_at started_at finished_at session inferences input_tokens output_tokens
                   generation_ms].freeze
     LOGS = 200
@@ -222,13 +222,12 @@ module Mio
       { login: "user:#{user["id"]}", name: user["name"], user_id: user["id"] }
     end
 
-    # What the app shows of a task: what it works on (or what was proposed,
-    # when it never got that far), and its document's title. url_sources
-    # stays inside.
+    # What the app shows of a task: what it works on, and its document's
+    # title. url_sources stays inside.
     def self.task_json(t, document_titles = {})
       content = Tasks.content(t)
       t.slice(*TASK_KEYS).merge("question" => Tasks.question(t),
-                                "urls" => Array(content["urls"]), "cleansed" => !t["content"].nil?,
+                                "urls" => Array(content["urls"]),
                                 "document_title" => document_titles[t["document"]])
     end
 

@@ -163,8 +163,7 @@ class CredentialsTest < Minitest::Test
   # task, and the app shows a card for it; the call waits for the key
   # (Setup gives its result). The value never goes by a model.
   def test_a_job_asks_and_the_chat_hears_of_it
-    task = @db.add_task(scope: "internal", proposed: {}, content: { "question" => "Set up search" }, status: "cleansed")
-    @db.queue_task(task["id"], input: "Set up search")
+    task = @db.add_task(content: { "question" => "Set up search" }, input: "Set up search")
     job = @db.claim_job
     assert_same Mio::Tools::AWAIT, tools.call("request_credential", ABOUT, { mindset: KEYS, job_id: job["id"], message_id: 0 })
     listed = @store.list.first

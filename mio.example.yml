@@ -17,7 +17,7 @@ llms:
     data: public                 # tasks' outside jobs only (a mindset's llm)
     timeout: 180
     reasoning_effort: medium     # calls with thinking (jobs); empty means do not send
-    rewrite_reasoning_effort:   # calls without thinking (cleansing, routing)
+    rewrite_reasoning_effort:   # calls without thinking (routing)
     prices: { input: 0.35, cached_input: 0.04, output: 1.50 } # USD / 1M tokens
     usage: https://example.com/billing # the service's own usage page (put yours here); a link in the app's Status, http(s) only
 

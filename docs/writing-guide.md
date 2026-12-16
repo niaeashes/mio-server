@@ -62,7 +62,7 @@ These words are how Mio works inside. The users do not know them, and the chat m
 | toolset, MCP, recipe | the service by its name: "the Tavily search service" |
 | credential, slot, request_credential | "an API key for …", "the key" |
 | tool names (reply, get_task …) | nothing |
-| status words (queued, running, cleansed, blocked) | "still working on it", "done", "couldn't be done" |
+| status words (queued, running, done, failed) | "still working on it", "done", "couldn't be done" |
 | "paused", "waiting" for a task that has ended | never: an ended task does not wait. Say what the users can do and what Mio will do then. |
 
 ## Errors

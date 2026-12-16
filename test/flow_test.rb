@@ -61,11 +61,9 @@ class FlowTest < Minitest::Test
 
   def setup = @db = Mio::DB.new(":memory:")
 
-  def run_as(mindset, *responses, urls: [], history: nil)
-    @db.add_task(scope: "internal", proposed: {}, content: { "question" => "q", "urls" => urls }, status: "cleansed")
-    id = @db.tasks(limit: 1).first["id"]
-    @db.set_task_history(id, history) if history
-    @db.queue_task(id, input: Mio::Prompts.task_input({ "question" => "q", "urls" => urls }))
+  def run_as(mindset, *responses, urls: [], history: [])
+    content = { "question" => "q", "urls" => urls }
+    id = @db.add_task(content: content, input: Mio::Prompts.task_input(content), history: history)["id"]
     llm = FakeLLM.new(*responses)
     outside_worker(db: @db, llm: llm, mindsets: StoreOf.new([mindset])).run(@db.claim_job)
     [llm, id]
@@ -135,20 +133,5 @@ class FlowTest < Minitest::Test
     refute_match "not authorized", second
     assert_equal "Error: not authorized: external_query cannot be done after internal_read, which this task has done.", third
     assert_equal %i[external_query internal_read], @db.task_history(id)
-  end
-
-  def test_an_older_db_gets_the_history_column
-    Dir.mktmpdir do |dir|
-      path = File.join(dir, "old.sqlite3")
-      db = SQLite3::Database.new(path)
-      db.execute("CREATE TABLE tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, proposed TEXT NOT NULL, content TEXT, " \
-                 "requested_by TEXT, origin_job_id INTEGER, reply_to INTEGER, url_sources TEXT, status TEXT NOT NULL, " \
-                 "blocked_reason TEXT, document TEXT, mindset TEXT, error TEXT, created_at TEXT NOT NULL, finished_at TEXT)")
-      db.close
-      mio = Mio::DB.new(path)
-      task = mio.add_task(scope: "internal", proposed: {})
-      mio.set_task_history(task["id"], %i[external_fetch])
-      assert_equal %i[external_fetch], mio.task_history(task["id"])
-    end
   end
 end
