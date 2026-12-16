@@ -64,14 +64,14 @@ module Mio
     def parent(task) = task&.dig("origin_session")
 
     # For the log: each session among `ids` that is known, newest first,
-    # with what ran in it (kind: chat, or job: a task's), what started it
+    # with what ran in it (kind: chat, or task), what started it
     # (title: the chat's first user message; a task's: what the task is
     # about), the session it belongs under, and when it started and when
     # its last record was written (a task's: or when it ended).
     def summaries(ids)
       @db.session_summaries(ids).map do |s|
         task = s["task"]
-        { "id" => s["id"], "kind" => task ? "job" : "chat", "started_at" => s["started_at"], "ended_at" => s["ended_at"],
+        { "id" => s["id"], "kind" => task ? "task" : "chat", "started_at" => s["started_at"], "ended_at" => s["ended_at"],
           "parent_id" => parent(task), "title" => title(s["id"], task)&.slice(0, TITLE_CHARS) }
       end
     end
