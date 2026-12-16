@@ -193,8 +193,11 @@ module Mio
       (@pool || self).wake
     end
 
-    # No Mindset can carry the job out: it fails with this message.
+    # No Mindset can carry the job out: it fails with this message. Said as
+    # what it means to the user (Mio is not set up for it), in the words
+    # of the skill that handles it (skills/can-mio-do-this.md).
     class NoMindset < StandardError; end
+    NOT_SET_UP = "Mio is not set up to carry out this task yet"
 
     # The Mindset the job runs with: the chat's, named; any other job's, the
     # one it was given when it started (a job resumed after a crash keeps
@@ -206,14 +209,14 @@ module Mio
       name = job["mindset"].to_s
       name = task["mindset"].to_s if name.empty? && task
       return choose(job, task) if name.empty?
-      @mindsets&.get(name) or raise NoMindset, "its Mindset #{name} is no longer there or cannot be used"
+      @mindsets&.get(name) or raise NoMindset, "Mio is no longer set up to carry out this task (its Mindset #{name} is gone or cannot be used)"
     end
 
     def choose(job, task)
       raise "job #{job["id"]} has no task to choose a Mindset for" unless task
       candidates = Array(@mindsets&.all)
       m = @router ? @router.choose(Tasks.content(task), candidates) : candidates.first
-      raise NoMindset, "no Mindset can carry it out" unless m
+      raise NoMindset, NOT_SET_UP unless m
       @db.set_task_mindset(task["id"], m.name)
       @db.set_job_mindset(job["id"], m.name)
       m

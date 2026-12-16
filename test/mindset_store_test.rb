@@ -172,11 +172,11 @@ class MindsetStoreTest < Minitest::Test
     id = queue_task
     task_worker(router: Mio::Router.new(llm: FakeLLM.new)) { raise "not run" }.run(@db.claim_job)
     task = @db.task(id)
-    assert_equal ["failed", "no Mindset can carry it out", nil], task.values_at("status", "error", "mindset")
+    assert_equal ["failed", "Mio is not set up to carry out this task yet", nil], task.values_at("status", "error", "mindset")
     create
     id = queue_task("again")
     task_worker(router: Mio::Router.new(llm: FakeLLM.new(answer("none")))) { raise "not run" }.run(@db.claim_job)
-    assert_equal ["failed", "no Mindset can carry it out"], @db.task(id).values_at("status", "error")
+    assert_equal ["failed", "Mio is not set up to carry out this task yet"], @db.task(id).values_at("status", "error")
   end
 
   def test_a_job_runs_with_the_mindset_the_router_picked_and_keeps_it
@@ -212,7 +212,7 @@ class MindsetStoreTest < Minitest::Test
     used.clear
     task_worker { |m| used << m; raise "not reached" }.run(@db.claim_job)
     assert_empty used
-    assert_equal ["failed", "its Mindset price-compare is no longer there or cannot be used"], @db.task(id).values_at("status", "error")
+    assert_equal ["failed", "Mio is no longer set up to carry out this task (its Mindset price-compare is gone or cannot be used)"], @db.task(id).values_at("status", "error")
   end
 
   # --- running one ---
