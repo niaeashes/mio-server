@@ -22,7 +22,9 @@ module Mio
     # 3: Mindsets are made, changed and removed by the user
     # (/api/mindsets/<name>); there are no proposals of them any more. A
     # record has no origin nor silent (see records_json), a task no origin.
-    API_VERSION = 3
+    # 4: the chat may ask the users to choose (an ask_choice call with no
+    # result yet); POST /api/choices answers it.
+    API_VERSION = 4
     MIN_APP_API = 3
 
     MAX_MESSAGE_CHARS = 4000
@@ -117,6 +119,11 @@ module Mio
       # content.
       in ["GET", "/api/records"] then json(records_json(req.params))
       in ["POST", "/api/messages"] then post_message(req, me)
+      # The chat's ask_choice (a call whose record has no result yet) is
+      # answered: {tool_call_id, choice: an option's name} becomes its
+      # result, and the chat goes on. 409 when the chat is not waiting for
+      # it, 422 for an option it does not have.
+      in ["POST", "/api/choices"] then post_choice(req, me)
       in ["GET", "/api/events"] then events
       in ["GET", "/api/tasks"] then tasks_json
       in ["GET", "/api/status"] then json(status_json)
@@ -387,6 +394,16 @@ module Mio
       rec = @chats.post_message(content, speaker: me[:login], speaker_name: me[:name], user_id: me[:user_id])
       @worker.publish_status
       json({ record: Records.json(rec) }, 201)
+    end
+
+    def post_choice(req, me)
+      body = (JSON.parse(req.body.read) rescue nil)
+      return json({ error: "bad request" }, 400) unless body.is_a?(Hash)
+      rec = @chats.choose(body["tool_call_id"], body["choice"], speaker_name: me[:name])
+      @worker.publish_status
+      json({ record: Records.json(rec) }, 201)
+    rescue Chats::Error => e
+      json({ error: e.message }, e.is_a?(Chats::NoOption) ? 422 : 409)
     end
 
     def events

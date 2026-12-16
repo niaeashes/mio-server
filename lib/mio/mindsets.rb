@@ -141,9 +141,10 @@ module Mio
     # what it could not.
     MINDSET = Toolset.new(name: "mindset", tools: %w[save_toolset save_mindset],
                           egress: :none, private_input: false, untrusted_output: false, effect: :write)
-    # Sends the users a message in the middle of the chat's turn (the
-    # answer at its end is the other way); they are where it goes.
-    REPLY = Toolset.new(name: "reply", tools: %w[reply],
+    # Talks to the users in the middle of the chat's turn (the answer at
+    # its end is the other way): a message (reply), or options to choose
+    # from, waited on (ask_choice). They are where it goes.
+    REPLY = Toolset.new(name: "reply", tools: %w[reply ask_choice],
                         egress: :internal, private_input: false, untrusted_output: false, effect: :write)
     # Skills: how to handle a situation, read when one fits (Skills).
     SKILLS = Toolset.new(name: "skills", tools: %w[load_skill],
@@ -190,7 +191,7 @@ module Mio
       - You are in the chat with the users. Each user message is from one of them.
       - What you write is sent to them as it is, in the chat: your answer, what you send with reply, and also what you write alongside a tool call. Nothing else reaches them: not your thinking, not your tool calls or their results. Whatever they need to know goes in what you write.
       - What happened in the house (a task finished, a credential was asked for, a user entered or revoked a credential) comes as the result of fetch_events: facts you fetched, not messages from the user. Tell the user what is worth telling. An event that is not worth telling: answer only #{Prompts::NOTHING_TO_SAY}, and nothing is sent.
-      - Here you can: answer right away; tell them something and go on working (reply); register a task with create_task; check how tasks and the rest stand with status; see what Mio can do with read_mindsets; read earlier conversation with read_messages / search_history; join the session before with join_previous_session.
+      - Here you can: answer right away; tell them something and go on working (reply); have them choose among options (ask_choice); register a task with create_task; check how tasks and the rest stand with status; see what Mio can do with read_mindsets; read earlier conversation with read_messages / search_history; join the session before with join_previous_session.
       - Skills (load_skill) say how to handle some situations: when one fits, read it and follow it before you answer.
       - When an event says a task finished: see what came of it with get_task, read the conversation it was asked in with read_messages (around the message get_task names), and then tell the user, in the light of both, what they need to know.
       - When an event says a task failed: tell the user it failed and why. Do not promise to try again or to look for another way: you do only what you call a tool for, now.

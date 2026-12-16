@@ -239,8 +239,9 @@ module Mio
         @chats&.nudge
         return @logger.info("job #{job["id"]} ends: chat #{latest["id"]} has taken over")
       end
-      status = @db.rest_chat(job["id"], job["session"])
-      @logger.info("job #{job["id"]} #{status == "queued" ? "has input left" : "waits"}")
+      awaiting = Records.awaited_call(@db.session_records([job["session"]]))
+      status = @db.rest_chat(job["id"], job["session"], awaiting: awaiting)
+      @logger.info("job #{job["id"]} #{status == "queued" ? "has input left" : awaiting ? "waits for the users' choice" : "waits"}")
     end
 
     # Ends the task (with job_id, its job too), and tells the chat.

@@ -22,6 +22,28 @@ module Mio
     # already read).
     def self.said_in_chat?(r) = %w[user assistant].include?(r["role"]) && !r["content"].to_s.strip.empty?
 
+    # Calls whose result is the users' answer, so they wait for it: the
+    # chat's ask_choice (Chats#choose gives the choice).
+    AWAITING = %w[ask_choice].freeze
+
+    # The call the users are to answer (AWAITING): one with no result yet
+    # and no user message after it, else nil. A user message instead of a
+    # choice closes it (Agent#close_cut_calls). records: a session's, in id
+    # order. => the call ({id, function}) with the id of its record
+    # (record_id).
+    def self.awaited_call(records)
+      answered = records.filter_map { _1["tool_call_id"] if _1["role"] == "tool" }
+      found = nil
+      records.each do |r|
+        next unless r["role"] == "assistant"
+        Array(r["tool_calls"]).each do |c|
+          found = c.merge("record_id" => r["id"]) if AWAITING.include?(c.dig("function", "name")) && !answered.include?(c["id"])
+        end
+      end
+      return nil unless found
+      records.any? { _1["role"] == "user" && _1["id"] > found["record_id"] } ? nil : found
+    end
+
     KEYS = %w[id session_id seq role content tool_calls tool_call_id name speaker_name user_id job_id created_at].freeze
 
     # A record as the API gives it.
@@ -44,6 +66,10 @@ module Mio
   # recorded) and is taken in at once; an event waits for the next break
   # (Agent#deliver_events) and is given as the result of fetch_events.
   class Chats
+    class Error < StandardError; end
+    # A choice that is not one of the options.
+    class NoOption < Error; end
+
     attr_writer :on_input
 
     # on_input: called after input was given (wakes the worker).
@@ -100,10 +126,36 @@ module Mio
       event
     end
 
+    # The users' answer to the chat's ask_choice (Records.awaited_call):
+    # the call's result, and the chat goes on from it. choice: the name of
+    # one of its options. Returns the result's record; Error when the chat
+    # is not waiting for this call, or there is no such option.
+    def choose(tool_call_id, choice, speaker_name: nil)
+      rec = @mutex.synchronize do
+        job = current or raise Error, "the chat is not waiting for a choice"
+        call = Records.awaited_call(@db.session_records([job["session"]]))
+        unless call && call["id"] == tool_call_id.to_s && call.dig("function", "name") == "ask_choice"
+          raise Error, "the chat is not waiting for this choice"
+        end
+        names = Array(call.dig("function", "arguments", "options")).filter_map { _1["name"] if _1.is_a?(Hash) }
+        raise NoOption, "there is no option #{choice.to_s.inspect}" unless names.include?(choice.to_s)
+        r = @db.add_record(session_id: job["session"], job_id: job["id"], role: "tool", tool_call_id: call["id"], name: "ask_choice",
+                           content: "#{speaker_name || "The user"} chose #{choice}.")
+        @db.wake_job(job["id"])
+        r
+      end
+      @logger&.info("choice #{tool_call_id}: #{choice} by #{speaker_name}")
+      publish(rec)
+      @on_input.call
+      rec
+    end
+
     # Whether the chat job has input it has not answered: its session ends
     # with a user message or a tool result, or (if it is the chat alive
-    # now) there are events not delivered yet.
+    # now) there are events not delivered yet. Not while it waits for the
+    # users' choice: nothing goes on until they choose or write.
     def pending?(job)
+      return false if Records.awaited_call(@db.session_records([job["session"]]))
       last = @db.last_record(job["session"])
       return true if last && %w[user tool].include?(last["role"])
       current&.dig("id") == job["id"] && @db.pending_events?

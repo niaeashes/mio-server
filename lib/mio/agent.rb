@@ -68,6 +68,9 @@ module Mio
     WEEKDAYS = %w[Sun Mon Tue Wed Thu Fri Sat].freeze
 
     CUT_CALL = "Error: this call was cut off before its result was recorded; it is not known whether it ran."
+    # The result of an ask_choice the users answered by writing instead
+    # of choosing (their message follows it).
+    NOT_CHOSEN = "Not chosen: the user wrote a message instead (it follows)."
 
     # The frame of a job that is not the chat, around its Mindset's prompt.
     FRAME = <<~MD
@@ -208,6 +211,9 @@ module Mio
       loop do
         # The chain's: a session joined may have been cut off too.
         chain(session).each { close_cut_calls(job, _1) }
+        # Waiting for the users' choice: nothing goes on until it comes
+        # (its result), not even events.
+        break if Records.awaited_call(@db.session_records([session]))
         deliver_events(job, session) if chat?(job)
         last = @db.last_record(session)
         break unless last && %w[user tool].include?(last["role"])
@@ -287,17 +293,29 @@ module Mio
     end
 
     # Calls of the session's last answer that have no result: cut off by a
-    # crash. They get an error, not a second run.
+    # crash. They get an error, not a second run. An ask_choice has none
+    # while the users have not answered; when they wrote instead of
+    # choosing, it gets NOT_CHOSEN.
     def close_cut_calls(job, session)
+      records = @db.session_records([session])
       pending = {}
-      @db.session_records([session]).each do |r|
-        pending = r["tool_calls"].to_h { [_1["id"], _1.dig("function", "name")] } if r["role"] == "assistant" && r["tool_calls"]
+      at = nil
+      records.each do |r|
+        if r["role"] == "assistant" && r["tool_calls"]
+          pending = r["tool_calls"].to_h { [_1["id"], _1.dig("function", "name")] }
+          at = r["id"]
+        end
         pending.delete(r["tool_call_id"]) if r["role"] == "tool"
       end
       pending.each do |id, name|
-        @logger&.warn("job #{job["id"]}: #{name} was cut off in session #{session}; recorded as such")
-        rec = @db.add_record(session_id: session, job_id: job["id"], role: "tool", content: CUT_CALL,
-                             tool_call_id: id, name: name)
+        content = CUT_CALL
+        if name == "ask_choice"
+          next unless records.any? { _1["role"] == "user" && _1["id"] > at }
+          content = NOT_CHOSEN
+        else
+          @logger&.warn("job #{job["id"]}: #{name} was cut off in session #{session}; recorded as such")
+        end
+        rec = @db.add_record(session_id: session, job_id: job["id"], role: "tool", content: content, tool_call_id: id, name: name)
         @on_record.call(rec) if chat?(job)
       end
     end
@@ -387,6 +405,8 @@ module Mio
                              tainted: tainted, input_at: input&.dig("created_at") }
                  Inferences.with(job_id: job["id"]) { @tools.call(name, fn["arguments"], context) }
                end
+      # Its result is the users' choice, when it comes (Chats#choose).
+      return @logger&.info("tool #{name}: waiting for the users' choice") if result.equal?(Tools::AWAIT)
       @logger&.info("tool #{name} #{fn["arguments"].inspect} -> #{result.length} chars")
       add(job, session, role: "tool", content: result, tool_call_id: call["id"], name: name)
     end
