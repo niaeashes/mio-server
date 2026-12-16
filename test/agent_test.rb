@@ -206,7 +206,7 @@ class AgentTest < Minitest::Test
     agent(llm).run(claim)
     # How it works comes first, before the persona.
     assert llm.requests.first[:messages].first["content"].start_with?("# How you work\n")
-    assert_includes Mio::Agent::SELF, '"looking it up" or "taking care of it" means registering a task'
+    assert_includes Mio::Agent::SELF, '"looking it up" or "taking care of it" means starting a task'
   end
 
   def test_how_things_stand_is_asked_with_status_not_told_in_the_message

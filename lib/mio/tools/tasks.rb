@@ -1,6 +1,6 @@
 module Mio
   class Tools
-    # Tasks: registering one (create_task), showing one and what came of it
+    # Tasks: starting one (create_task), showing one and what came of it
     # (get_task), and a task's question to the users and their answer
     # (ask_user, answer_task).
 
@@ -9,7 +9,7 @@ module Mio
     TASK_RESULT_CHARS = 3000
 
     Tool.define "create_task", status: "Registering a task", ops: %i[internal_write],
-      description: "Registers a task: work another Mindset carries out, such as looking something up on the Web or setting something up. " \
+      description: "Starts a task: work another Mindset carries out as soon as it can, such as looking something up on the Web or setting something up. " \
                    "A Mindset whose description fits it carries it out; when none does, the task fails saying Mio is not set up for it, " \
                    "and you hear so: until it finishes, whether it can be done is not known. " \
                    "Its result does not come back here; it arrives later as an event. " \

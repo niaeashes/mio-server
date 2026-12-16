@@ -16,7 +16,7 @@ module Mio
       description: "Shows the current state in one go (read only): how many jobs are running, queued and failed in the last 24 hours, " \
                    "tasks (in progress, and those finished in the last 24 hours), how many checked documents there are, " \
                    "how many mindsets there are, toolsets (with the credential each uses) and how many credentials are set. " \
-                   "Use it before saying whether a task is registered, under way or finished." do |_args, _context|
+                   "Use it before saying whether a task has started, is under way or has finished." do |_args, _context|
       status
     end
 
