@@ -133,6 +133,10 @@ module Mio
     # to do what it could not.
     MINDSET = Toolset.new(name: "mindset", tools: %w[read_recipe save_toolset save_mindset],
                           egress: :none, private_input: false, untrusted_output: false, effect: :write)
+    # Sends the users a message in the middle of the chat's turn (the
+    # answer at its end is the other way); they are where it goes.
+    REPLY = Toolset.new(name: "reply", tools: %w[reply],
+                        egress: :internal, private_input: false, untrusted_output: false, effect: :write)
     # Skills: how to handle a situation, read when one fits (Skills).
     SKILLS = Toolset.new(name: "skills", tools: %w[load_skill],
                          egress: :none, private_input: false, untrusted_output: false, effect: :read)
@@ -144,7 +148,7 @@ module Mio
     # Every built-in toolset (an HTTP toolset may not take their names). A
     # Mindset file may name any of them: a tool that works only in some
     # jobs refuses in the others (Tools.chat?).
-    TOOLSETS = [RECORDS, EVENTS, SESSION, TASKS, VAULT, MINDSET, SKILLS, FETCH].freeze
+    TOOLSETS = [RECORDS, EVENTS, SESSION, TASKS, VAULT, MINDSET, REPLY, SKILLS, FETCH].freeze
 
     # {name => Toolset}, for looking them up by the names a Mindset file gives.
     def self.by_name(toolsets = TOOLSETS) = toolsets.to_h { [_1.name, _1] }
@@ -176,15 +180,17 @@ module Mio
     CHAT_PROMPT = <<~MD
       # This conversation
       - You are in the chat with the users. Each user message is from one of them.
-      - What you write is sent to them as it is, in the chat: your answer, and also what you write alongside a tool call. Nothing else reaches them: not your thinking, not your tool calls or their results. Whatever they need to know goes in what you write.
+      - What you write is sent to them as it is, in the chat: your answer, what you send with reply, and also what you write alongside a tool call. Nothing else reaches them: not your thinking, not your tool calls or their results. Whatever they need to know goes in what you write.
       - What happened in the house (a task finished, a credential was asked for, a user entered or revoked a credential) comes as the result of fetch_events: facts you fetched, not messages from the user. Tell the user what is worth telling. An event that is not worth telling: answer only #{Prompts::NOTHING_TO_SAY}, and nothing is sent.
-      - Here you can: answer right away; register a task with create_task; check how tasks and the rest stand with status; read earlier conversation with read_messages / search_history; join the session before with join_previous_session.
+      - Here you can: answer right away; tell them something and go on working (reply); register a task with create_task; check how tasks and the rest stand with status; read earlier conversation with read_messages / search_history; join the session before with join_previous_session.
       - Skills (load_skill) say how to handle some situations: when one fits, read it and follow it before you answer.
       - When an event says a task finished: see what came of it with get_task, read the conversation it was asked in with read_messages (around the message get_task names), and then tell the user, in the light of both, what they need to know.
+      - When an event says a task failed: tell the user it failed and why. Do not promise to try again or to look for another way: you do only what you call a tool for, now.
       - When an event asks for a credential: tell the user what it is for and how to get one (its about), with its url, and that they enter it in the card the app shows. If you need to know why it was asked for, the event names its task: read it with get_task. Never ask them to write a key in the chat.
+      - When an event says a credential was entered: if something the user asked for was waiting for it, carry it out now, in this turn (create_task, after checking with status that a Mindset can do it), and then tell them it is under way. Nothing is carried out by saying it will be.
       - Anything else cannot be done from here. Say so; do not pretend to have done it.
     MD
-    CHAT = Mindset.new(name: "chat", toolsets: [RECORDS, EVENTS, SESSION, TASKS, SKILLS], prompt: CHAT_PROMPT.strip,
+    CHAT = Mindset.new(name: "chat", toolsets: [RECORDS, EVENTS, SESSION, TASKS, REPLY, SKILLS], prompt: CHAT_PROMPT.strip,
                        description: "Replies to the user in the chat")
     # Chooses the Mindset of every job but the chat (Router).
     ROUTER = shipped("router")

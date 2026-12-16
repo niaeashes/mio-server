@@ -60,7 +60,7 @@ class AgentTest < Minitest::Test
     # Same system prompt and tools in every request.
     assert_equal 1, llm.requests.map { _1[:messages].first }.uniq.size
     assert llm.requests.all? { _1[:tools] == Mio::Mindsets::CHAT.definitions }
-    assert_equal %w[status search_history read_messages fetch_events join_previous_session create_task get_task load_skill],
+    assert_equal %w[status search_history read_messages fetch_events join_previous_session create_task get_task reply load_skill],
                  Mio::Mindsets::CHAT.tool_names
     system = llm.requests.first[:messages].first["content"]
     assert_includes system, "Reply in your own voice, as yourself. About 80 characters; at most 160."
@@ -72,6 +72,35 @@ class AgentTest < Minitest::Test
     # The second request is the first plus what came of it: the same bytes up front.
     first, second = llm.requests[0][:messages], llm.requests[1][:messages]
     assert_equal JSON.generate(first), JSON.generate(second[0, first.size])
+  end
+
+  # reply says something in the middle of the turn, and the turn goes on:
+  # its text is the content of the call's record, so it is shown and read
+  # back as anything said; the answer at the end is said too.
+  def test_reply_is_said_and_the_turn_goes_on
+    say(@chats, "Is it in the records?")
+    llm = FakeLLM.new(tool_call("reply", { "text" => "Checking the records now." }), tool_call("status", {}), answer("Nothing there."))
+    assert_equal "Nothing there.", agent(llm).run(claim)
+    records = @db.session_records([session])
+    assert_equal %w[user assistant tool assistant tool assistant], records.map { _1["role"] }
+    assert_equal "Checking the records now.", records[1]["content"]
+    assert_equal "reply", records[1]["tool_calls"][0]["function"]["name"]
+    assert_includes records[2]["content"], "Your turn goes on"
+    assert_equal [true, true, false, false, false, true], records.map { Mio::Records.said_in_chat?(_1) }
+    # Only the chat replies; nothing empty is sent.
+    assert_includes @tools.call("reply", { "text" => " " }, { mindset: "chat" }), "Error"
+    other = Mio::Mindsets::Mindset.new(name: "other", toolsets: [Mio::Mindsets::REPLY])
+    assert_includes @tools.call("reply", { "text" => "hi" }, { mindset: other }), "only in the chat"
+  end
+
+  # After a reply, a user message has been answered: ending with nothing
+  # more to say is not a failure (without one it is:
+  # test_an_empty_answer_to_the_user_fails).
+  def test_nothing_more_after_a_reply
+    say(@chats, "Hi")
+    llm = FakeLLM.new(tool_call("reply", { "text" => "Hello!" }), answer(Mio::Prompts::NOTHING_TO_SAY))
+    assert_equal "", agent(llm).run(claim)
+    assert_equal ["Hi", "Hello!"], @db.session_records([session]).select { Mio::Records.said_in_chat?(_1) }.map { _1["content"] }
   end
 
   def test_inside_has_no_web_tools

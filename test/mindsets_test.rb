@@ -15,7 +15,7 @@ class MindsetsTest < Minitest::Test
   # Built in: chat (replies to the user) and the router (chooses every
   # other job's Mindset). Every other Mindset is the Store's.
   def test_the_built_in_mindsets
-    assert_equal %w[create_task status fetch_events search_history get_task read_messages join_previous_session load_skill],
+    assert_equal %w[reply create_task status fetch_events search_history get_task read_messages join_previous_session load_skill],
                  names(M::CHAT.definitions)
     assert_equal %w[status fetch_events search_history read_messages load_skill], names(M::CHAT.definitions(tainted: true))
     assert_equal "inside", M::CHAT.side

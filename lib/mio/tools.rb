@@ -14,6 +14,20 @@ module Mio
       {
         type: "function",
         function: {
+          name: "reply",
+          description: "Sends a message to the users now, and your turn goes on. Use it only for a few words before something you go on to do " \
+                       "in this turn (\"I'll register it now\"), then call the tool that does it. A question to them, or anything that closes " \
+                       "what you have to say, goes in your answer at the end, not here. Your answer is sent too; do not repeat in it what you sent.",
+          parameters: {
+            type: "object",
+            properties: { text: { type: "string", description: "The message, as it is to be shown to them" } },
+            required: %w[text],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
           name: "create_task",
           description: "Registers a task: work another Mindset carries out, such as looking something up on the Web or setting something up. " \
                        "Only a Mindset whose description fits it can carry it out (status lists them); in the chat, check first with status. " \
@@ -189,6 +203,7 @@ module Mio
       "fetch_events" => "Checking what happened",
       "read_recipe" => "Reading a recipe", "save_toolset" => "Saving a toolset",
       "save_mindset" => "Saving a Mindset", "load_skill" => "Reading a skill",
+      "reply" => "Replying",
     }.freeze
 
     MAX_QUESTION_CHARS = 200
@@ -269,6 +284,7 @@ module Mio
       when "save_toolset" then save_toolset(args["definition"].to_s)
       when "save_mindset" then save_mindset(args)
       when "load_skill" then load_skill(args["name"].to_s.strip)
+      when "reply" then reply(args["text"].to_s, context)
       end
     rescue JSON::ParserError
       "Error: the arguments cannot be read as JSON"
@@ -445,6 +461,15 @@ module Mio
                                                    "task" => task&.dig("id"), "requested_by" => by }.compact)
       "Asked the user for #{name}: the chat tells them, and they enter it in the app. " \
         "Its value is sent only to #{slot.origin}, and you will never see it."
+    end
+
+    # The text itself reaches the users as the content of the call's record
+    # (Agent#step), so it is drawn and read back as anything else said.
+    def reply(text, context)
+      return "Error: reply works only in the chat" unless self.class.chat?(context)
+      return "Error: text is empty" if text.strip.empty? || Records.silent?(text)
+      "Sent to the users. Your turn goes on: call the tool for what you told them you would do. When nothing is left to do or say, " \
+        "answer only #{Prompts::NOTHING_TO_SAY} (nothing more is sent)."
     end
 
     def load_skill(name)

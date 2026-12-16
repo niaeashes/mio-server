@@ -36,6 +36,7 @@ module Mio
       - You cannot see the Web. Looking something up is a task too, and it needs a Mindset that looks things up on the Web.
       - Registering a task does not bring anything back within that same reply. When it finishes, that comes as an event (the result of fetch_events), and you are woken to tell the user.
       - So for you, "looking it up" or "taking care of it" means registering a task. If you have not registered it, you have not done it.
+      - Your turn ends with the first answer you write without a tool call. There is no next step after it until you are woken again. So whatever you are going to do now, do it before you answer. To tell the users first what you are about to do, send it with reply: your turn goes on after it. Never write in your answer that you are about to do something ("I'll register it now").
       - You cannot do something at a set time or keep an eye on something now and then. If asked to, say that you cannot do that yet.
       - What you did before can be seen from the tool records left in the conversation. A reply without a record is something you only said.
     MD
@@ -60,6 +61,7 @@ module Mio
       - Always reply in the language the user writes in. When telling of an event, use the language of the recent conversation.
 
       # Replies
+      - Your answer ends your turn. Before you write it, check: does it say you will do something now (register a task, look something up, set something up)? Then do not answer yet: say it with reply if you like, call the tool that does it, and answer after that.
       - Reply in your own voice, as yourself. About %<chars>s characters; at most %<max>s.
     MD
 
@@ -333,22 +335,41 @@ module Mio
       calls = Array(msg["tool_calls"]).map { normalize_call(_1) }
       calls = [] if final
       return answer(job, session, msg["content"].to_s.strip) if calls.empty?
-      add(job, session, role: "assistant", content: msg["content"].to_s, tool_calls: calls)
+      add(job, session, role: "assistant", content: said_with(msg["content"].to_s, calls), tool_calls: calls)
       calls.each { call_tool(job, session, _1, first) }
       nil
     end
 
+    # What a chat's request with tool calls says to the users: its content,
+    # and the text of each reply call (Tools#reply), so that it is shown and
+    # read back (Records.said_in_chat?) as anything else said.
+    def said_with(content, calls)
+      return content unless @mindset.allowed?("reply") && @mindset.name == Mindsets::CHAT.name
+      texts = calls.filter_map do |c|
+        next unless c.dig("function", "name") == "reply"
+        text = c.dig("function", "arguments", "text").to_s.strip
+        text unless text.empty? || Records.silent?(text)
+      end
+      return content if texts.empty?
+      [content.strip, *texts].reject(&:empty?).join("\n\n")
+    end
+
     def answer(job, session, text)
       # Nothing to show for a user message (NOTHING_TO_SAY is nothing) is
-      # a failure (the user is told by the job's state); after an event,
-      # it is saying nothing.
+      # a failure (the user is told by the job's state), unless something
+      # was said to it already (reply); after an event, it is saying
+      # nothing.
       text = "" if Records.silent?(text)
-      if text.empty? && chat?(job) && latest_user(session)
+      if text.empty? && chat?(job) && (asked = latest_user(session)) && !said_since?(session, asked["id"])
         raise "the model gave an empty answer"
       end
       add(job, session, role: "assistant", content: text)
       @logger&.info("answer: #{text}")
       text
+    end
+
+    def said_since?(session, id)
+      @db.session_records([session]).any? { _1["id"] > id && _1["role"] == "assistant" && Records.said_in_chat?(_1) }
     end
 
     def call_tool(job, session, call, first)
