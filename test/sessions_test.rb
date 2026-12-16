@@ -184,65 +184,6 @@ class SessionsTest < Minitest::Test
     assert_equal({ "running" => 0, "queued" => 2 }, @db.jobs.counts)
   end
 
-  # A DB from when jobs were kept: what the tasks and inferences need is
-  # carried over from the jobs once, and what had not ended goes on.
-  def test_an_older_db_is_carried_over
-    Dir.mktmpdir do |dir|
-      path = File.join(dir, "mio.db")
-      old = SQLite3::Database.new(path)
-      old.execute_batch(<<~SQL)
-        CREATE TABLE records (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL, seq INTEGER NOT NULL, role TEXT NOT NULL,
-          content TEXT, tool_calls TEXT, tool_call_id TEXT, name TEXT, speaker TEXT, speaker_name TEXT, user_id INTEGER, job_id INTEGER,
-          created_at TEXT NOT NULL, UNIQUE (session_id, seq));
-        CREATE TABLE jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, message_id INTEGER NOT NULL, mindset TEXT NOT NULL, input TEXT,
-          priority TEXT NOT NULL DEFAULT 'middle', tell TEXT NOT NULL DEFAULT 'tell', reply_to INTEGER, status TEXT NOT NULL, state TEXT,
-          payload TEXT, session INTEGER, continues INTEGER, window_start INTEGER, error TEXT, created_at TEXT NOT NULL, started_at TEXT,
-          finished_at TEXT);
-        CREATE TABLE inferences (id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER, stage TEXT, llm TEXT NOT NULL, started_at TEXT NOT NULL,
-          duration_ms INTEGER, input_tokens INTEGER, output_tokens INTEGER, generation_ms INTEGER, tokens_per_second REAL, model TEXT,
-          cached_tokens INTEGER, cost_usd REAL);
-        CREATE TABLE logs (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, level TEXT NOT NULL, job_id INTEGER, session INTEGER,
-          text TEXT NOT NULL);
-        CREATE TABLE tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, content TEXT NOT NULL, origin_job_id INTEGER, reply_to INTEGER,
-          url_sources TEXT, status TEXT NOT NULL, document TEXT, mindset TEXT, history TEXT, error TEXT, created_at TEXT NOT NULL,
-          finished_at TEXT);
-        CREATE TABLE credential_uses (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, toolset TEXT NOT NULL, tool TEXT NOT NULL,
-          origin TEXT NOT NULL, job_id INTEGER, at TEXT NOT NULL);
-        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
-        INSERT INTO meta VALUES ('last_session', '9');
-        -- The chat (job 1, session 3), and tasks 1 (running in session 5, by job 2) and 2 (queued, job 3 never started).
-        INSERT INTO jobs (id, message_id, mindset, status, session, created_at) VALUES (1, 0, 'chat', 'waiting', 3, '2026-12-01T10:00:00.000+09:00');
-        INSERT INTO jobs (id, message_id, mindset, status, session, payload, state, created_at, started_at)
-          VALUES (2, 0, 'web-reading', 'running', 5, '{"task_id":1}', '{"allowed":["https://a.example/"]}', 'x', '2026-12-01T10:01:00.000+09:00');
-        INSERT INTO jobs (id, message_id, mindset, status, payload, input, created_at) VALUES (3, 0, '', 'queued', '{"task_id":2}', 'in', 'x');
-        INSERT INTO tasks (id, content, origin_job_id, status, mindset, history, created_at)
-          VALUES (1, '{"question":"a"}', 1, 'running', 'web-reading', '[]', '2026-12-01T10:00:30.000+09:00');
-        INSERT INTO tasks (id, content, origin_job_id, status, history, created_at) VALUES (2, '{"question":"b"}', 1, 'queued', '[]', 'x');
-        INSERT INTO records (session_id, seq, role, content, job_id, created_at) VALUES (3, 1, 'user', 'Look it up', NULL, '2026-12-01T10:00:00.000+09:00');
-        INSERT INTO records (session_id, seq, role, content, job_id, created_at) VALUES (5, 1, 'user', 'a', 2, '2026-12-01T10:01:00.000+09:00');
-        INSERT INTO inferences (job_id, llm, started_at) VALUES (2, 'local', 'x');
-        INSERT INTO credential_uses (name, toolset, tool, origin, job_id, at) VALUES ('tavily', 'tavily', 'search', 'o', 2, 'x');
-      SQL
-      old.close
-
-      db = Mio::DB.new(path)
-      a, b = db.task(1), db.task(2)
-      assert_equal [5, 3, "2026-12-01T10:01:00.000+09:00", { "allowed" => ["https://a.example/"] }],
-                   a.values_at("session", "origin_session", "started_at", "state")
-      assert_equal [10, 3], b.values_at("session", "origin_session") # given one past every one given out before
-      assert_equal [5], db.inferences.map { _1["session"] }
-      assert_equal 11, db.new_session
-      assert_equal 3, db.latest_chat_session # the tasks' sessions are not the chat's
-      assert_equal %w[Look\ it\ up], db.records(chat_only: true).map { _1["content"] }
-
-      # What had not ended goes on: both tasks, and the chat's message left unanswered.
-      chats = Mio::Chats.new(db: db, sessions: Mio::Sessions.new(db: db))
-      Mio::Workers.new([], db: db, hub: Mio::Hub.new, chats: chats).start
-      assert_equal [3, 5, 10], [3, 5, 10].select { db.jobs.status(_1) == "queued" }
-      assert_equal 1, Mio::DB.new(path).task(1)["id"] # opened again: nothing more to carry over
-    end
-  end
-
   # A session joined that was cut off in a tool call is closed too, or every
   # request would carry a call with no result.
   def test_a_call_cut_off_in_the_session_joined_is_closed

@@ -183,9 +183,6 @@ module Mio
       CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit BEGIN
         SELECT RAISE(ABORT, 'audit is append-only');
       END;
-    SQL
-    # Indexes on columns an older DB gets in migrate, so made after it.
-    INDEXES = <<~SQL
       CREATE INDEX IF NOT EXISTS inferences_session ON inferences(session);
       CREATE INDEX IF NOT EXISTS tasks_session ON tasks(session);
     SQL
@@ -196,10 +193,9 @@ module Mio
       @db.results_as_hash = true
       @db.busy_timeout = 5000
       @db.execute("PRAGMA journal_mode=WAL") unless path == ":memory:"
+      # A DB made by an older schema is not carried over: start a new one.
       @db.execute_batch(SCHEMA)
       @mutex = Mutex.new
-      migrate
-      @db.execute_batch(INDEXES)
     end
 
     def now = Time.now.iso8601(3)
@@ -876,8 +872,8 @@ module Mio
       result
     end
 
-    # Call inside sync (or before the DB is shared). A session number past
-    # every one in use and every one given out.
+    # Call inside sync. A session number past every one in use and every
+    # one given out.
     def next_session
       used = @db.get_first_value(<<~SQL).to_i
         SELECT MAX(n) FROM (
@@ -900,55 +896,6 @@ module Mio
     def joined?(id)
       !@db.execute("SELECT 1 FROM records WHERE session_id = ? AND role = 'tool' AND name = 'join_previous_session' " \
                    "AND content LIKE ? LIMIT 1", [id, "#{Sessions::JOINED}%"]).empty?
-    end
-
-    # A DB made before: the columns it lacks are added. One that kept jobs
-    # (the jobs table) has what its tasks and inferences need carried over
-    # from them once; the jobs table is left as it was and no longer read.
-    # Its tasks that had not ended are queued again at startup
-    # (Jobs#restore), and its chat goes on from its records (Chats#nudge).
-    def migrate
-      added = add_column("tasks", "session", "INTEGER")
-      add_column("tasks", "origin_session", "INTEGER")
-      add_column("tasks", "origin_call", "TEXT")
-      add_column("tasks", "state", "TEXT")
-      add_column("tasks", "started_at", "TEXT")
-      add_column("inferences", "session", "INTEGER")
-      # Session numbers were given out from meta once.
-      @last_session = @db.get_first_value("SELECT value FROM meta WHERE key = 'last_session'").to_i if table?("meta")
-      return unless added
-      if table?("jobs")
-        of_task = "FROM jobs j WHERE json_extract(j.payload, '$.task_id') = tasks.id"
-        @db.transaction do
-          @db.execute(<<~SQL)
-            UPDATE tasks SET
-              session = (SELECT j.session #{of_task} AND j.session IS NOT NULL ORDER BY j.id DESC LIMIT 1),
-              started_at = (SELECT MIN(j.started_at) #{of_task}),
-              state = CASE WHEN status IN ('queued', 'running') THEN (SELECT j.state #{of_task} ORDER BY j.id DESC LIMIT 1) END
-          SQL
-          if column?("tasks", "origin_job_id")
-            @db.execute("UPDATE tasks SET origin_session = (SELECT j.session FROM jobs j WHERE j.id = tasks.origin_job_id)")
-          end
-          if column?("inferences", "job_id")
-            @db.execute("UPDATE inferences SET session = (SELECT j.session FROM jobs j WHERE j.id = inferences.job_id) WHERE session IS NULL")
-          end
-        end
-      end
-      # A task whose job never started had no session: it gets one now.
-      @db.execute("SELECT id FROM tasks WHERE session IS NULL ORDER BY id").each do |r|
-        @db.execute("UPDATE tasks SET session = ? WHERE id = ?", [next_session, r["id"]])
-      end
-    end
-
-    def table?(name) = !@db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", [name]).empty?
-
-    def column?(table, column) = @db.execute("PRAGMA table_info(#{table})").any? { _1["name"] == column }
-
-    # Adds the column unless the table has it; whether it was added.
-    def add_column(table, column, type)
-      return false if column?(table, column)
-      @db.execute("ALTER TABLE #{table} ADD COLUMN #{column} #{type}")
-      true
     end
 
     def task_row(h)

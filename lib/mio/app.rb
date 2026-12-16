@@ -30,9 +30,10 @@ module Mio
     # 6: there are no jobs to show any more (they are in memory only):
     # GET /api/status gives tasks (the latest, each with what its session's
     # inferences add up to) instead of jobs, and its chat no job; a record
-    # and a log line have no job_id.
+    # and a log line have no job_id; a session in /api/logs is of kind chat
+    # or task.
     API_VERSION = 6
-    MIN_APP_API = 3
+    MIN_APP_API = 6
 
     MAX_MESSAGE_CHARS = 4000
     RECORDS = 100

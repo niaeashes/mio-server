@@ -112,7 +112,7 @@ class LogsTest < Minitest::Test
     all = get.("/api/logs")
     assert_equal ["task", "chat 2", "chat 1", "boot"], all["logs"].map { _1["text"] }
     assert_equal %w[id at level session text], all["logs"].first.keys
-    assert_equal [[task_session, "job", "Take an umbrella", chat_session], [chat_session, "chat", "Hello", nil]],
+    assert_equal [[task_session, "task", "Take an umbrella", chat_session], [chat_session, "chat", "Hello", nil]],
                  all["sessions"].map { _1.values_at("id", "kind", "title", "parent_id") }
     assert_equal %w[id kind started_at ended_at parent_id title], all["sessions"].first.keys
 
