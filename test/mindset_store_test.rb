@@ -262,7 +262,7 @@ class MindsetStoreTest < Minitest::Test
   def test_the_user_makes_changes_and_removes_them_in_the_app
     a = app
     status, body = request(a, "/api/mindsets")
-    assert_equal [200, [], %w[records events session tasks vault mindset skills fetch tavily], %w[local cloud]],
+    assert_equal [200, [], %w[records events session tasks vault mindset reply skills fetch tavily], %w[local cloud]],
                  [status, *body.values_at("mindsets", "toolsets", "llms")]
 
     status, body = request(a, "/api/mindsets", "POST", PRICE.merge("name" => "price-compare"))
