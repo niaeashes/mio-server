@@ -15,10 +15,8 @@ class WorkerTest < Minitest::Test
   end
 
   def queue_task(question = "Weather in Tokyo")
-    task = @db.add_task(scope: "external", proposed: { "question" => question })
-    @db.cleanse_task(task["id"], { "question" => question, "urls" => [] })
-    @db.queue_task(task["id"], input: Mio::Prompts.task_input({ "question" => question }))
-    task["id"]
+    content = { "question" => question, "urls" => [] }
+    @db.add_task(content: content, input: Mio::Prompts.task_input(content))["id"]
   end
 
   # Runs the chat as a stand-in (it answers and takes its events) and any

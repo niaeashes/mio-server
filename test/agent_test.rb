@@ -18,7 +18,7 @@ class AgentTest < Minitest::Test
   end
 
   # The chat job, claimed as the worker does.
-  def claim = @db.claim_job
+  def claim = @db.claim_job(priorities: %w[high])
 
   def session = @chats.current["session"]
 
@@ -210,14 +210,14 @@ class AgentTest < Minitest::Test
   end
 
   def test_how_things_stand_is_asked_with_status_not_told_in_the_message
-    @db.add_task(scope: "external", proposed: { "question" => "Tomorrow's weather in Tokyo" })
+    @db.add_task(content: { "question" => "Tomorrow's weather in Tokyo" }, input: "x")
     assert_includes Mio::Agent::RULES, "check with status before saying"
     say(@chats, "Is any task under way?")
     llm = FakeLLM.new(tool_call("status", {}), answer("There's 1!"))
     agent(llm).run(claim)
     refute_includes llm.requests.first[:messages].last["content"], "Tomorrow's weather in Tokyo"
     # Asked, it is told.
-    assert_includes llm.requests[1][:messages].last["content"], "\"Tomorrow's weather in Tokyo (still a proposal; not sent outside)\""
+    assert_includes llm.requests[1][:messages].last["content"], "queued \"Tomorrow's weather in Tokyo\""
     assert_includes @statuses, "Checking the records"
   end
 

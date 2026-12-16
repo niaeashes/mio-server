@@ -83,14 +83,12 @@ module Mio
       id = id.to_s[/\A\s*#?(\d+)\s*\z/, 1]&.to_i or return "Error: id must be a task's number"
       task = @db.task(id) or return "Error: there is no task ##{id}"
       content = Tasks.content(task)
-      lines = ["Task ##{task["id"]}: #{Tasks::STATUS_WORDS.fetch(task["status"], task["status"])}",
+      lines = ["Task ##{task["id"]}: #{task["status"]}",
                "Question: #{content["question"]}"]
       lines << "URL: #{Array(content["urls"]).join(" ")}" unless Array(content["urls"]).empty?
-      lines << "(still a proposal; not sent outside)" unless task["content"]
       lines << "Requested at #{Agent.stamp(task["created_at"])}"
       lines << "Asked in message ##{task["reply_to"]} (read around it with read_messages)" if task["reply_to"]
       lines << "Finished at #{Agent.stamp(task["finished_at"])}" if task["finished_at"]
-      lines << "Not sent outside: #{task["blocked_reason"]}" if task["blocked_reason"]
       lines << "Why it failed: #{task["error"]}" if task["error"]
       lines << "Mindset: #{task["mindset"]}" if task["mindset"]
       if (asked = awaited_question(task["id"]))
@@ -118,7 +116,7 @@ module Mio
           "what they asked (read the conversation it was asked in), and only what it says: not that something was looked up, " \
           "found or works now unless it says so. If it says something is still needed from them (a key, a choice), " \
           "tell them what to do, and that you will take up what they asked once it is done. #{inner}"
-      when "failed", "blocked"
+      when "failed"
         "it is over and what they asked was not done: tell them so and why, in plain words. Do not promise another try. #{inner}"
       else
         "it is still being looked into or done: if they ask, say so; the result is not known yet, so do not guess it. #{inner}"

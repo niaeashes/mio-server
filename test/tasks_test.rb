@@ -23,14 +23,11 @@ class TasksTest < Minitest::Test
 
   def tools(desk = self.desk) = Mio::Tools.new(db: @db, task_desk: desk)
 
-  # A task as the desk leaves it (content: what was cleansed), and its job
-  # run with these answers, as the user's web search Mindset. Returns
-  # [the model, the task].
+  # A task as the desk leaves it, and its job run with these answers, as
+  # the user's web search Mindset. Returns [the model, the task].
   def run_task(*answers, question:, urls: [], extra: {}, search: FakeSearch.new([]), fetcher: FakeFetcher.new, mindset: WEB_SEARCH)
-    task = @db.add_task(scope: "external", proposed: {})
     content = { "question" => question, "urls" => urls }.merge(extra)
-    @db.cleanse_task(task["id"], content)
-    @db.queue_task(task["id"], input: Mio::Prompts.task_input(content))
+    task = @db.add_task(content: content, input: Mio::Prompts.task_input(content))
     llm = FakeLLM.new(*answers)
     web = Mio::WebTools.new(http: { "tavily" => search }, fetcher: fetcher)
     outside_worker(db: @db, llm: llm, web: web, mindsets: StoreOf.new([mindset]), chats: @chats)
@@ -76,7 +73,7 @@ class TasksTest < Minitest::Test
     assert_nil Mio::Tool.find("web_fetch").handler # run by WebTools; web search is a toolset
     # Built-in tools first, then the ones a toolset brings.
     assert_equal %w[web_fetch web_search], names(WEB_SEARCH.definitions)
-    # A job's task carries only what was cleansed; anything else on it does not go.
+    # A job's task carries only its question and urls; anything else on it does not go.
     llm, task = run_task(answer("Sunny."), question: "Weather in Tokyo on December 14, 2026",
                          extra: { "queries" => ["Tokyo weather"], "requested_by" => "Emma", "result" => "earlier result" })
     req = llm.requests.first
@@ -159,12 +156,12 @@ class TasksTest < Minitest::Test
 
   # --- tasks -------------------------------------------------------------------
 
-  # Every task is internal for now: what the model wrote is what it works on.
-  def test_a_task_is_internal_and_queued_as_written
+  # What the chat wrote is what the task works on.
+  def test_a_task_is_queued_as_written
     out = tools.start_task({ "question" => "When is Emma's school winter break" }, { message_id: 7 })
     assert_includes out, "Task #1 started: When is Emma's school winter break\n"
     task = @db.task(1)
-    assert_equal ["queued", "internal", 7], task.values_at("status", "scope", "reply_to")
+    assert_equal ["queued", 7], task.values_at("status", "reply_to")
     assert_equal({ "question" => "When is Emma's school winter break", "urls" => [] }, task["content"])
     assert_equal({ "task_id" => 1 }, @db.claim_job["payload"])
     assert_equal 1, @queued
@@ -186,15 +183,13 @@ class TasksTest < Minitest::Test
     assert_includes never, "For the users: say you cannot look into it or do it now"
   end
 
-  def test_tasks_only_move_forward
-    task = @db.add_task(scope: "internal", proposed: { "question" => "q" })
-    assert_equal "proposed", task["status"]
-    assert_raises(ArgumentError) { @db.queue_task(task["id"], input: "q") } # not cleansed yet
-    @db.cleanse_task(task["id"], { "question" => "q" })
-    @db.block_task(task["id"], "x") # too late to block
-    assert_equal "cleansed", @db.task(task["id"])["status"]
-    @db.queue_task(task["id"], input: "q")
-    assert_equal ["queued", "internal"], @db.task(task["id"]).values_at("status", "scope")
+  # A task is queued with its job, and what it has done is kept from the start.
+  def test_a_task_is_queued_with_its_job
+    task = @db.add_task(content: { "question" => "q" }, input: "the input", history: %i[declassified_read])
+    assert_equal "queued", task["status"]
+    assert_equal %i[declassified_read], @db.task_history(task["id"])
+    job = @db.claim_job
+    assert_equal [{ "task_id" => task["id"] }, "the input"], job.values_at("payload", "input")
   end
 
   def test_task_urls_must_be_pasted_by_the_user_in_view
@@ -374,12 +369,11 @@ class TasksTest < Minitest::Test
     assert_includes t.get_task("x"), "Error"
     assert_equal "There is no conversation around #5.", t.read_messages(5, nil, nil)
     assert_includes t.read_messages("x", nil, nil), "Error"
-    # A task that failed, or never went out: no result, and why.
-    task = @db.add_task(scope: "external", proposed: { "question" => "Emma's school" }, status: "proposed")
-    @db.block_task(task["id"], "a private term")
+    # A task that failed: no result, and why.
+    task = @db.add_task(content: { "question" => "Emma's school" }, input: "x")
+    @db.end_task(task["id"], status: "failed", error: "no Mindset can do it", job_id: @db.task_job(task["id"])["id"])
     out = t.get_task(task["id"])
-    assert_includes out, "(still a proposal; not sent outside)"
-    assert_includes out, "Not sent outside: a private term"
+    assert_includes out, "Why it failed: no Mindset can do it"
     refute_includes out, "What came of it"
     assert_includes out, "For the users: it is over and what they asked was not done"
     # A finished task whose job said nothing.
@@ -434,8 +428,8 @@ class TasksTest < Minitest::Test
   # in what words): the chat decides, and may answer that it has nothing
   # to say, which is the same as nothing.
   def test_the_chat_may_leave_a_task_untold
-    task = @db.add_task(scope: "external", proposed: { "question" => "Rain tomorrow?" })
-    @db.end_task(task["id"], status: "done")
+    task = @db.add_task(content: { "question" => "Rain tomorrow?" }, input: "x")
+    @db.end_task(task["id"], status: "done", job_id: @db.task_job(task["id"])["id"])
     @chats.post_event(*Mio::Prompts.task_event(@db.task(task["id"])))
     refute told.first.key?("tell")
     run_inside(answer(Mio::Prompts::NOTHING_TO_SAY))

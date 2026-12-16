@@ -3,32 +3,24 @@ require "time"
 module Mio
   # Tasks: work the user asked for, kept in the tasks table.
   #
-  #   proposed (the model wrote it; not checked)
-  #     -> cleansed (external: cleansed, may go out / internal: as proposed)
-  #          -> queued -> running -> done / failed
-  #     -> blocked (may not go out)
+  #   queued -> running -> done / failed
   #
   # A task only records what was asked and what came of it. When it ends,
   # the chat hears of it (an event); what to tell the user, and whether
   # to, is the chat's to decide.
   #
-  # What the model wrote (proposed) and what the task works on (content)
-  # are kept apart. Its result is a document (Documents, unchecked/), whose
-  # name the task keeps.
+  # What the task works on (content) is what the chat wrote. Its result is
+  # a document (Documents, unchecked/), whose name the task keeps.
   #
   # Two rules belong to tasks:
-  # - external: cleansed before anything goes out (to be written again;
-  #   every task is internal for now: Declassify).
+  # - what it is given holds the user's data unless Declassify lets it
+  #   cross (TaskDesk).
   # - what a task's job may do follows from what it has done (Flow): once
   #   it has brought in what was written outside, it changes nothing of
   #   Mio's nor anything outside. What it writes is an unchecked document.
   module Tasks
-    SCOPES = %w[external internal].freeze
-    STATUS_WORDS = { "proposed" => "proposed", "cleansed" => "checked", "queued" => "queued", "running" => "running",
-                     "done" => "done", "failed" => "failed", "blocked" => "blocked from going outside" }.freeze
-
-    # What the task works on, or what was proposed when it never got that far.
-    def self.content(task) = task["content"] || task["proposed"] || {}
+    # What the task works on.
+    def self.content(task) = task["content"] || {}
 
     # What it is about: its question.
     def self.question(task) = content(task)["question"].to_s
@@ -51,10 +43,10 @@ module Mio
     end
   end
 
-  # Where start_task lands. Every task is internal for now: what the model
-  # wrote is what the task works on, and it is queued as a job (middle
-  # priority; a Worker runs it) whose input is the task. Its Mindset is
-  # chosen when its job starts (Worker, Router).
+  # Where start_task lands. What the chat wrote is what the task works on,
+  # and it is queued as a job (middle priority; a Worker runs it) whose
+  # input is the task. Its Mindset is chosen when its job starts (Worker,
+  # Router).
   #
   # What it is given was written by the chat, which holds the user's data:
   # the task starts having read it (internal_read), unless Declassify lets
@@ -80,15 +72,14 @@ module Mio
     # content: {question, urls}. url_sources: {url => message id}. Returns
     # the saved task.
     def create(content, origin_job_id: nil, reply_to: nil, url_sources: nil)
-      task = @db.add_task(scope: "internal", proposed: content, content: content, status: "cleansed", origin_job_id: origin_job_id,
-                          reply_to: reply_to, url_sources: url_sources)
       out = Tasks.outgoing(content)
       why = Declassify.denial([out["question"], *Array(out["urls"])], privacy: @privacy)
-      @db.set_task_history(task["id"], [why ? :internal_read : Flow.declassify(:internal_read)])
-      @db.queue_task(task["id"], input: Prompts.task_input(content))
+      task = @db.add_task(content: content, input: Prompts.task_input(content),
+                          history: [why ? :internal_read : Flow.declassify(:internal_read)],
+                          origin_job_id: origin_job_id, reply_to: reply_to, url_sources: url_sources)
       @logger&.info("task #{task["id"]} queued#{" holding the user's data (#{why})" if why}")
       @on_queued.call
-      @db.task(task["id"])
+      task
     end
 
     # How soon the task just queued begins (ask right after create): [:now]

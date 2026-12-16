@@ -146,11 +146,8 @@ class MindsetStoreTest < Minitest::Test
   # --- routing a job ---
 
   def queue_task(question = "Price of a 2L kettle")
-    @db.add_task(scope: "external", proposed: {})
-    id = @db.tasks(limit: 1).first["id"]
-    @db.cleanse_task(id, { "question" => question, "urls" => [] })
-    @db.queue_task(id, input: Mio::Prompts.task_input({ "question" => question }))
-    id
+    content = { "question" => question, "urls" => [] }
+    @db.add_task(content: content, input: Mio::Prompts.task_input(content))["id"]
   end
 
   # factory: call(mindset), handed the Mindset the job runs with.

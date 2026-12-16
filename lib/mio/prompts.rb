@@ -16,7 +16,7 @@ module Mio
       If you could not find out, say so. Do not fill gaps with guesses.
     MD
 
-    # The input of a task's job: the task (what was cleansed, nothing
+    # The input of a task's job: the task (its question and urls, nothing
     # else), the time, and what to do.
     def self.task_input(content, now: Time.now)
       lines = Tasks.lines(content)

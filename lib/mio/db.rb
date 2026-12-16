@@ -108,20 +108,15 @@ module Mio
       );
       CREATE INDEX IF NOT EXISTS logs_session ON logs(session, id);
       CREATE INDEX IF NOT EXISTS logs_at ON logs(at);
-      -- Work the user asked for (see Tasks). scope: external (its content
-      -- goes out; cleansed first) / internal (stays in the house).
-      -- proposed is what the model wrote; content is what the task works
-      -- on (external: after cleansing), NULL until then and when blocked.
+      -- Work the user asked for (see Tasks). content is what the task
+      -- works on.
       CREATE TABLE IF NOT EXISTS tasks (
         id             INTEGER PRIMARY KEY AUTOINCREMENT,
-        scope          TEXT NOT NULL,
-        proposed       TEXT NOT NULL,         -- JSON
-        content        TEXT,                  -- JSON
+        content        TEXT NOT NULL,         -- JSON {question, urls}
         origin_job_id  INTEGER,               -- the chat job it was asked in
         reply_to       INTEGER,               -- the user message (records.id) it was asked after
         url_sources    TEXT,                  -- JSON {url => records.id of the user message it was pasted in}; stays inside
-        status         TEXT NOT NULL,         -- proposed / cleansed / queued / running / done / failed / blocked
-        blocked_reason TEXT,
+        status         TEXT NOT NULL,         -- queued / running / done / failed
         document       TEXT,                  -- the result's file name (see Documents)
         mindset        TEXT,                  -- the Mindset it ran with, chosen when it starts (Router)
         history        TEXT,                  -- JSON: the operations it has done, each once (Flow)
@@ -207,23 +202,9 @@ module Mio
       @db.busy_timeout = 5000
       @db.execute("PRAGMA journal_mode=WAL") unless path == ":memory:"
       # A DB made by an older schema is not carried over: start a new one.
-      # Columns added since are the exception (ADDED).
       @db.execute_batch(SCHEMA)
-      add_columns
       @mutex = Mutex.new
     end
-
-    # Columns added to a table after it was first made: {table => {column
-    # => type}}. A DB made before gets them added, empty.
-    ADDED = { "tasks" => { "history" => "TEXT" } }.freeze
-
-    def add_columns
-      ADDED.each do |table, columns|
-        have = @db.execute("PRAGMA table_info(#{table})").map { _1["name"] }
-        columns.each { |name, type| @db.execute("ALTER TABLE #{table} ADD COLUMN #{name} #{type}") unless have.include?(name) }
-      end
-    end
-    private :add_columns
 
     def now = Time.now.iso8601(3)
 
@@ -718,42 +699,28 @@ module Mio
     # --- tasks --------------------------------------------------------------
     # A task moves on through Tasks; see there.
 
-    # url_sources: {url => message id}, where each URL of the task was pasted.
-    def add_task(scope:, proposed:, origin_job_id: nil, reply_to: nil, url_sources: nil, content: nil, status: "proposed")
+    # A task, queued with its job in the same transaction: input says what
+    # it is to do; its Mindset is chosen when it starts (mindset ''). history:
+    # what it has done already (Flow). url_sources: {url => message id},
+    # where each URL of the task was pasted. Returns the task.
+    def add_task(content:, input:, history: [], mindset: "", origin_job_id: nil, reply_to: nil, url_sources: nil)
       sources = url_sources && !url_sources.empty? ? JSON.generate(url_sources) : nil
-      values = [scope, JSON.generate(proposed), content && JSON.generate(content), origin_job_id, reply_to, sources, status, now]
+      values = [JSON.generate(content), origin_job_id, reply_to, sources, JSON.generate(history.map(&:to_s)), now]
       sync do
-        @db.execute(<<~SQL, values)
-          INSERT INTO tasks (scope, proposed, content, origin_job_id, reply_to, url_sources, status, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        SQL
-        task_row(@db.execute("SELECT * FROM tasks WHERE id = ?", [@db.last_insert_row_id]).first)
+        id = nil
+        @db.transaction do
+          @db.execute(<<~SQL, values)
+            INSERT INTO tasks (content, origin_job_id, reply_to, url_sources, history, status, created_at)
+            VALUES (?, ?, ?, ?, ?, 'queued', ?)
+          SQL
+          id = @db.last_insert_row_id
+          insert_job(mindset, { "task_id" => id }, input: input)
+        end
+        task_row(@db.execute("SELECT * FROM tasks WHERE id = ?", [id]).first)
       end
     end
 
     def task(id) = sync { task_row(@db.execute("SELECT * FROM tasks WHERE id = ?", [id]).first) }
-
-    # proposed -> cleansed, with what the task will work on.
-    def cleanse_task(id, content)
-      sync { @db.execute("UPDATE tasks SET status = 'cleansed', content = ? WHERE id = ? AND status = 'proposed'", [JSON.generate(content), id]) }
-    end
-
-    # proposed -> blocked: nothing of it goes anywhere.
-    def block_task(id, reason)
-      sync { @db.execute("UPDATE tasks SET status = 'blocked', blocked_reason = ?, finished_at = ? WHERE id = ? AND status = 'proposed'", [reason, now, id]) }
-    end
-
-    # cleansed -> queued, with its job in the same transaction: input says
-    # what it is to do; its Mindset is chosen when it starts (mindset '').
-    def queue_task(id, input:, mindset: "")
-      sync do
-        @db.transaction do
-          @db.execute("UPDATE tasks SET status = 'queued' WHERE id = ? AND status = 'cleansed'", [id])
-          raise ArgumentError, "task #{id} is not cleansed" unless @db.changes == 1
-          insert_job(mindset, { "task_id" => id }, input: input)
-        end
-      end
-    end
 
     def start_task(id) = sync { @db.execute("UPDATE tasks SET status = 'running' WHERE id = ?", [id]) }
 
@@ -790,8 +757,8 @@ module Mio
       end
     end
 
-    ACTIVE_TASK = %w[proposed cleansed queued running].freeze
-    ENDED_TASK = %w[done failed blocked].freeze
+    ACTIVE_TASK = %w[queued running].freeze
+    ENDED_TASK = %w[done failed].freeze
 
     # Tasks not ended yet, oldest first.
     def active_tasks(limit: 10)
@@ -1036,7 +1003,7 @@ module Mio
     def task_row(h)
       r = row(h)
       return nil unless r
-      %w[proposed content url_sources history].each { r[_1] = r[_1] && JSON.parse(r[_1]) }
+      %w[content url_sources history].each { r[_1] = r[_1] && JSON.parse(r[_1]) }
       r
     end
 
