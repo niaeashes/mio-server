@@ -174,7 +174,7 @@ class SessionsTest < Minitest::Test
     done = @db.add_task(content: { "question" => "Done" })
     @db.end_task(done["id"], status: "done")
 
-    @db.instance_variable_set(:@jobs, nil) # a new process: no jobs
+    @db.instance_variable_set(:@jobs, Mio::Jobs.new(@db)) # a new process: no jobs
     hours_pass(3) # even when the chat's life is over by then
     Mio::Workers.new([], db: @db, hub: @hub, chats: @chats).start
     assert_equal [@db.latest_chat_session, queued["session"]].sort,
