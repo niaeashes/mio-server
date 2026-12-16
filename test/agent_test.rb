@@ -86,6 +86,8 @@ class AgentTest < Minitest::Test
     assert_equal "Checking the records now.", records[1]["content"]
     assert_equal "reply", records[1]["tool_calls"][0]["function"]["name"]
     assert_includes records[2]["content"], "Your turn goes on"
+    # What it sent is before the users now: the result says not to say it again (cooo-17).
+    assert_includes records[2]["content"], "For the users: they already have this message; do not say it again"
     assert_equal [true, true, false, false, false, true], records.map { Mio::Records.said_in_chat?(_1) }
     # Only the chat replies; nothing empty is sent.
     assert_includes @tools.call("reply", { "text" => " " }, { mindset: "chat" }), "Error"
@@ -329,7 +331,8 @@ class AgentTest < Minitest::Test
     assert_equal "fetch_events", call["tool_calls"][0]["function"]["name"]
     assert_equal [call["tool_calls"][0]["id"], "fetch_events"], result.values_at("tool_call_id", "name")
     assert_equal [{ "event" => 1, "kind" => "task_finished", "task" => 1, "status" => "done" }],
-                 JSON.parse(result["content"]).map { _1.except("at") }
+                 JSON.parse(result["content"]).map { _1.except("at", "for_the_users") }
+    assert_match(/get_task.*Do not speak of tasks or events/, JSON.parse(result["content"]).first["for_the_users"])
     assert_equal %w[system user assistant assistant tool], llm.requests[1][:messages].map { _1["role"] }
     refute Mio::Records.said_in_chat?(records[2]) # the call that brought the events
     refute Mio::Records.said_in_chat?(records[4])
@@ -364,7 +367,8 @@ class AgentTest < Minitest::Test
     assert_raises(Mio::Chats::NoOption) { @chats.choose(call["id"], "brave", speaker_name: "Emma") }
     assert_raises(Mio::Chats::Error) { @chats.choose("other", "exa", speaker_name: "Emma") }
     rec = @chats.choose(call["id"], "exa", speaker_name: "Emma")
-    assert_equal ["tool", call["id"], "ask_choice", "Emma chose exa."], rec.values_at("role", "tool_call_id", "name", "content")
+    assert_equal ["tool", call["id"], "ask_choice", "Emma chose exa."], [*rec.values_at("role", "tool_call_id", "name"), rec["content"].lines.first.chomp]
+    assert_includes rec["content"], "For the users: they chose it themselves"
     assert_equal "queued", @db.job(job["id"])["status"] # woken
     assert_nil Mio::Records.awaited_call(@db.session_records([session]))
     assert_raises(Mio::Chats::Error) { @chats.choose(call["id"], "tavily", speaker_name: "Ken") } # once
@@ -372,7 +376,7 @@ class AgentTest < Minitest::Test
     goes_on = FakeLLM.new(answer("Exa it is."))
     assert_equal "Exa it is.", agent(goes_on).run(claim)
     assert_equal %w[system user assistant tool], goes_on.requests.first[:messages].map { _1["role"] }
-    assert_equal "Emma chose exa.", goes_on.requests.first[:messages].last["content"]
+    assert_equal "Emma chose exa.", goes_on.requests.first[:messages].last["content"].lines.first.chomp
   end
 
   # Writing instead of choosing answers it too: the call gets NOT_CHOSEN

@@ -124,7 +124,7 @@ class MindsetStoreTest < Minitest::Test
 
   # read_mindsets lists them, each with its description; status only counts them.
   def test_read_mindsets_lists_them_and_status_counts_them
-    assert_equal "There are no Mindsets: no task can be carried out until one is added.", tools.call("read_mindsets", {})
+    assert_equal "There are no Mindsets: no task can be carried out until one is added.", tools.call("read_mindsets", {}).lines.first.chomp
     assert_includes tools.status, "# Mindsets\nnone: no task can be carried out until one is added"
     create
     assert_includes tools.call("read_mindsets", {}), "- price-compare (usable): Compares prices"

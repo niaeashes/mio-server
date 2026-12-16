@@ -70,7 +70,9 @@ module Mio
       # Per reply: since the input being answered came (a long-lived chat
       # answers many).
       if context[:job_id] && @db.tasks_since(context[:job_id], context[:input_at] || "") >= MAX_TASKS_PER_JOB
-        return "Error: at most #{MAX_TASKS_PER_JOB} tasks can be created in one reply"
+        return "Error: at most #{MAX_TASKS_PER_JOB} tasks can be created in one reply; this one was not.\n" +
+               Tools.for_users("tell them what you are looking into now, and that the rest can be taken up after; " \
+                               "do not say it is under way. Do not speak of tasks or limits.")
       end
       new_task(args, context)
     end
@@ -102,7 +104,24 @@ module Mio
                    "What came of it: nothing was written"
                  end
       end
+      lines << Tools.for_users(task_telling(task, asked))
       lines.join("\n")
+    end
+
+    # How a task stands, as the users are to hear it (get_task).
+    def task_telling(task, asked)
+      return "put the question above to them as your own, with what they need to answer it." if asked
+      inner = "Do not speak of tasks, events, Mindsets or toolsets."
+      case task["status"]
+      when "done"
+        "it is over: nothing of it is paused or waiting, and it does not go on by itself. Tell them what came of it as it bears on " \
+          "what they asked (read the conversation it was asked in). If it says something is still needed from them (a key, a choice), " \
+          "tell them what to do, and that you will take up what they asked once it is done. #{inner}"
+      when "failed", "blocked"
+        "it is over and what they asked was not done: tell them so and why, in plain words. Do not promise another try. #{inner}"
+      else
+        "it is still being looked into or done: if they ask, say so; the result is not known yet, so do not guess it. #{inner}"
+      end
     end
 
     # The last answer of the job that ran the task, or nil.
@@ -139,7 +158,11 @@ module Mio
       return "Error: answer is empty" if answer.empty?
       job = @db.task_job(id)
       call = job && awaited_question(id)
-      return "Error: task ##{id} is not waiting for an answer" unless call
+      unless call
+        return "Error: task ##{id} is not waiting for an answer (get_task shows how it stands); the answer went nowhere.\n" +
+               Tools.for_users("what they answered has not been passed on. If what they asked still needs doing, start it anew " \
+                               "(create_task); do not say it was passed on.")
+      end
       cancel = [true, "true"].include?(args["cancel"])
       content = if cancel
                   "The users did not answer (#{answer}). Do not ask again: stop here, and end with what you did and what is left undone."
@@ -150,7 +173,14 @@ module Mio
                      content: content)
       @db.wake_job(job["id"])
       @task_desk&.wake
-      cancel ? "Told task ##{id} to stop." : "Gave task ##{id} the answer; it goes on from it."
+      if cancel
+        "Told task ##{id} to stop; it ends with what it has done.\n" +
+          Tools.for_users("it is stopped as they wished. Say so in a few words if they do not know yet; do not speak of tasks.")
+      else
+        "Gave task ##{id} the answer; it goes on from it, and an event says when it ends.\n" +
+          Tools.for_users("they know what they answered; do not repeat it. Say in a few words that you go on with it now; " \
+                          "the result is not known yet. Do not speak of tasks or events.")
+      end
     end
 
     private
@@ -170,9 +200,12 @@ module Mio
         origin_job_id: context[:job_id],
         reply_to: context[:message_id].to_i.positive? ? context[:message_id] : nil, url_sources: sources,
       )
-      "Created task ##{task["id"]}: #{Tasks.describe(task["content"])}\n" \
-        "The result does not come back here; it comes later as an event. Until then it is not known how it goes " \
-        "(it may turn out Mio is not set up for it)."
+      "Task ##{task["id"]} started: #{Tasks.describe(task["content"])}\n" \
+        "Its result does not come back in this turn: an event says when it ends, and until then it is not known how it goes " \
+        "(it may turn out Mio is not set up for it).\n" +
+        Tools.for_users("say what is being looked up or done, in their words (\"I'll look up when the winter break starts\"), and that you " \
+                        "will tell them when you know; promise no outcome. If you said so with reply already, say nothing more about it. " \
+                        "Do not speak of tasks, events or registering.")
     end
 
     # {normalized url => id of the user message it was pasted in}, or an

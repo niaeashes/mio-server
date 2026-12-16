@@ -9,7 +9,7 @@ module Mio
 
     Tool.define "reply", status: "Replying", ops: %i[internal_write], chat_only: true,
       description: "Sends a message to the users now, and your turn goes on. Use it only for a few words before something you go on to do " \
-                   "in this turn (\"I'll register it now\"), then call the tool that does it. A question to them, or anything that closes " \
+                   "in this turn (\"I'll look that up now\"), then call the tool that does it. A question to them, or anything that closes " \
                    "what you have to say, goes in your answer at the end, not here. Your answer is sent too; do not repeat in it what you sent.",
       parameters: {
         type: "object",
@@ -49,8 +49,9 @@ module Mio
     def reply(text, context)
       return "Error: reply works only in the chat" unless self.class.chat?(context)
       return "Error: text is empty" if text.strip.empty? || Records.silent?(text)
-      "Sent to the users. Your turn goes on: call the tool for what you told them you would do. When nothing is left to do or say, " \
-        "answer only #{Prompts::NOTHING_TO_SAY} (nothing more is sent)."
+      "Sent: it is in the chat, before the users now. Your turn goes on: call the tool for what you told them you would do.\n" +
+        Tools.for_users("they already have this message; do not say it again, in these or other words. When the tools are called " \
+                        "and nothing new is left to tell, answer only #{Prompts::NOTHING_TO_SAY} (nothing more is sent).")
     end
 
     # The call waits for the users (AWAIT) when it is whole; else an error

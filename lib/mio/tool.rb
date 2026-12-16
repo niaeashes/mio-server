@@ -12,6 +12,10 @@ module Mio
   # handler: a block run on the Tools with (args, context); nil for a tool
   # another runs (web_fetch: WebTools). chat_only: it means something only
   # in the user's chat, so no Mindset file may name it.
+  #
+  # What a tool returns follows docs/writing-guide.md: what happened, for
+  # the model, then what to tell the users of it and what not
+  # (Tools::FOR_USERS, Tools::IN_ANSWER).
   Tool = Data.define(:name, :description, :parameters, :status, :handler, :may, :ops, :chat_only) do
     # What the model is shown of it.
     def definition = { type: "function", function: { name:, description:, parameters: } }

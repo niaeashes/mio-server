@@ -46,8 +46,9 @@ class StatusTest < Minitest::Test
     name = @documents.write(task_id: 2, question: "Elementary school winter break", markdown: "# Length of winter break\n## Conclusion\nThe body text", sources: [])
 
     out = @tools.call("status", {})
-    jobs, tasks, docs, rest = out.split("\n\n")
+    jobs, tasks, docs, for_users, rest = out.split("\n\n")
     assert_nil rest
+    assert_match(/\AFor the users: .*not jobs, tasks, Mindsets/, for_users)
     refute_includes out, "Recipes" # the router proposes one when none fits
     assert_equal "# Jobs\n1 running, 1 queued, 1 failed in the last 24 hours", jobs
     refute_includes out, "secret detail"

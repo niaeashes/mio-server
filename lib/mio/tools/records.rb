@@ -66,12 +66,16 @@ module Mio
     end
 
     def status
-      Status.new(db: @db, documents: @documents, mindsets: @mindsets, credentials: @credentials, toolsets: @toolsets).text
+      "#{Status.new(db: @db, documents: @documents, mindsets: @mindsets, credentials: @credentials, toolsets: @toolsets).text}\n\n" +
+        Tools.for_users("this is Mio's own bookkeeping. Tell them only what bears on what they asked, in plain words " \
+                        "(what is being looked into, what is done, what could not be done); not jobs, tasks, Mindsets, toolsets or counts.")
     end
 
     def read_mindsets
       return "Error: mindsets are not available" unless @mindsets
-      Status.mindsets(@mindsets)
+      "#{Status.mindsets(@mindsets)}\n" +
+        Tools.for_users("say what Mio can and cannot do, in plain words (\"I can look things up on the Web\"); " \
+                        "not the Mindsets or their names.")
     end
 
     # The events not fetched yet, delivered to the chat's session. Another
@@ -81,9 +85,44 @@ module Mio
       self.class.events_text(@db.take_events(context[:session]))
     end
 
-    # Events as the model reads them: a JSON list, [] when none.
+    # What the users are to hear of an event, by its kind (and its body):
+    # its for_the_users (docs/writing-guide.md). Every kind has one.
+    EVENT_NOTES = {
+      "task_finished" => lambda do |body|
+        if body["status"] == "done"
+          "something they asked for has been looked into or done. See what came of it with get_task, and tell them that, " \
+            "in their words: the answer itself, not that something finished. Do not speak of tasks or events."
+        else
+          "what they asked for was not done (error says why). Tell them so and why, in plain words; do not promise another try. " \
+            "Do not speak of tasks or events."
+        end
+      end,
+      "task_question" => ->(_) {
+        "put this question to them as your own, with what they need to answer it (ask_choice for a choice among a few options). " \
+          "Do not say a task asks it."
+      },
+      "credential_requested" => ->(_) {
+        "tell them what the key is for and how to get one (about, url), and that they enter it in the card the app shows, " \
+          "never in the chat. Call it an API key for the service; do not speak of credentials, toolsets or tasks."
+      },
+      "credential_set" => ->(_) {
+        "they entered it themselves: do not tell them back. If something they asked for waited for it, take that up now " \
+          "(create_task) and say you are on it; else answer only #{Prompts::NOTHING_TO_SAY}."
+      },
+      "credential_revoked" => ->(_) {
+        "they removed it themselves: do not tell them back. Say what Mio can no longer do without it only if it bears on " \
+          "what they are doing; else answer only #{Prompts::NOTHING_TO_SAY}."
+      },
+    }.freeze
+
+    # Events as the model reads them: a JSON list, [] when none. Each says
+    # what happened, then what to tell the users of it (for_the_users).
     def self.events_text(events)
-      JSON.generate(events.map { { "event" => _1["id"], "at" => Agent.stamp(_1["created_at"]), "kind" => _1["kind"] }.merge(_1["body"]) })
+      JSON.generate(events.map do |e|
+        note = EVENT_NOTES[e["kind"]]&.call(e["body"])
+        { "event" => e["id"], "at" => Agent.stamp(e["created_at"]), "kind" => e["kind"] }.merge(e["body"])
+          .merge(note ? { "for_the_users" => note } : {})
+      end)
     end
 
     def search_history(query, before: nil)
@@ -92,8 +131,13 @@ module Mio
       hits = @db.search_records(terms, before: before || NO_LIMIT, limit: SEARCH_MAX_HITS)
       return "No earlier conversation containing \"#{query}\" was found." if hits.empty?
       lines = hits.map { format_message(_1, max: SEARCH_HIT_CHARS) }
-      truncate(["Found #{hits.size} for \"#{query}\" (best match first, then newest first)", *lines].join("\n"), @history_max_chars)
+      "#{truncate(["Found #{hits.size} for \"#{query}\" (best match first, then newest first)", *lines].join("\n"), @history_max_chars)}\n" +
+        HISTORY_NOTE
     end
+
+    # What read_messages and search_history end with.
+    HISTORY_NOTE = Tools.for_users("they said or saw these themselves. Use what bears on what they asked; do not read it back " \
+                                   "to them, nor say how you found it.")
 
     # What was said around a message, wherever it is; without around_id,
     # just before the visible conversation (visible: its first record id).
@@ -115,7 +159,7 @@ module Mio
       rest = @db.said_summary(before: said.first["id"])[:count]
       head += rest.positive? ? "; #{rest} more exchanges before these" : "; nothing before these"
       lines = said.map { |m| "#{format_message(m)}#{"  <- ##{id}" if id && m["id"] == id}" }
-      truncate(["(#{head}, oldest first)", *lines].join("\n"), @history_max_chars)
+      "#{truncate(["(#{head}, oldest first)", *lines].join("\n"), @history_max_chars)}\n#{HISTORY_NOTE}"
     end
 
     # "#12 2026-12-01(Tue) 14:03 Emma: ..." — speaker, time and ID on every message.
@@ -133,7 +177,8 @@ module Mio
       return "Error: only available when replying in chat" unless self.class.from_user?(context)
       prev = @sessions.join_previous(context[:session])
       return "Error: there is no previous session to join (only the session just before can be joined, and only once). Read earlier conversation with read_messages / search_history" unless prev
-      "Joined the previous session (from #{Agent.stamp(prev["started_at"])}). Its conversation is visible from now on."
+      "Joined the previous session (from #{Agent.stamp(prev["started_at"])}). Its conversation is visible from now on.\n" +
+        Tools.for_users("nothing to tell of this; answer their message with what you can now see.")
     end
   end
 end
