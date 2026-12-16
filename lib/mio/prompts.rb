@@ -28,11 +28,9 @@ module Mio
     # words.
     def self.task_event(task)
       body = { "task" => task["id"], "question" => Tasks.question(task), "requested_at" => Agent.stamp(task["created_at"]),
-               "requested_by" => who(task), "status" => task["status"] }
+               "status" => task["status"] }
       body["error"] = task["error"].to_s.empty? ? "it could not be done" : task["error"] unless task["status"] == "done"
       ["task_finished", body]
     end
-
-    def self.who(task) = task["requested_by"].to_s.empty? ? "the user" : task["requested_by"]
   end
 end

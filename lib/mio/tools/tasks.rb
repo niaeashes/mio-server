@@ -85,7 +85,7 @@ module Mio
                "Question: #{content["question"]}"]
       lines << "URL: #{Array(content["urls"]).join(" ")}" unless Array(content["urls"]).empty?
       lines << "(still a proposal; not sent outside)" unless task["content"]
-      lines << "Requested at #{Agent.stamp(task["created_at"])} by #{Prompts.who(task)}"
+      lines << "Requested at #{Agent.stamp(task["created_at"])}"
       lines << "Asked in message ##{task["reply_to"]} (read around it with read_messages)" if task["reply_to"]
       lines << "Finished at #{Agent.stamp(task["finished_at"])}" if task["finished_at"]
       lines << "Not sent outside: #{task["blocked_reason"]}" if task["blocked_reason"]
@@ -167,7 +167,7 @@ module Mio
       return sources if sources.is_a?(String)
       task = @task_desk.create(
         { "question" => question, "urls" => sources.keys },
-        origin_job_id: context[:job_id], requested_by: context[:speaker].to_s.empty? ? nil : context[:speaker],
+        origin_job_id: context[:job_id],
         reply_to: context[:message_id].to_i.positive? ? context[:message_id] : nil, url_sources: sources,
       )
       "Created task ##{task["id"]}: #{Tasks.describe(task["content"])}\n" \

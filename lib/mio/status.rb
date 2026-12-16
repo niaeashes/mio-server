@@ -68,7 +68,7 @@ module Mio
       lines.join("\n")
     end
 
-    # "- #3 external queued "…" (requested at 12/13 14:03 by Emma)"
+    # "- #3 external queued "…" (requested at 12/13 14:03)"
     def task_line(t)
       what = if t["content"]
                Tasks.describe(t["content"])
@@ -77,7 +77,7 @@ module Mio
              end
       parts = ["##{t["id"]}", t["scope"],
                "#{Tasks::STATUS_WORDS.fetch(t["status"], t["status"])} \"#{self.class.cut(what, QUESTION_CHARS)}\"" \
-               " (requested at #{self.class.at(t["created_at"])}#{" by #{t["requested_by"]}" if t["requested_by"]})"]
+               " (requested at #{self.class.at(t["created_at"])})"]
       parts << "reason: #{self.class.cut(t["blocked_reason"], ERROR_CHARS)}" if t["blocked_reason"]
       parts << "error: #{self.class.cut(t["error"], ERROR_CHARS)}" if t["error"]
       parts << "mindset: #{t["mindset"]}" if t["mindset"]

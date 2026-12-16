@@ -80,7 +80,7 @@ class RecipesTest < Minitest::Test
   # it made is a candidate for the next task, and the chat hears of the key.
   def test_the_assistant_follows_the_recipe
     task = @db.add_task(scope: "internal", proposed: {}, content: { "question" => "Make Mio able to look things up on the Web" },
-                        status: "cleansed", requested_by: "Emma")
+                        status: "cleansed")
     @db.queue_task(task["id"], input: Mio::Prompts.task_input({ "question" => "Make Mio able to look things up on the Web" }))
     key = { "name" => "tavily", "about" => "An API key for Tavily web search.", "url" => "https://app.tavily.com" }
     llm = FakeLLM.new(
@@ -109,7 +109,7 @@ class RecipesTest < Minitest::Test
     assert_equal %w[web_fetch], m.tool_names
     assert_equal %w[assistant web-research], @mindsets.all.map(&:name)
     event = @db.events.find { _1["kind"] == "credential_requested" }
-    assert_equal ["tavily", task["id"], "Emma"], event["body"].values_at("credential", "task", "requested_by")
+    assert_equal ["tavily", task["id"]], event["body"].values_at("credential", "task")
   end
 
   def test_saving_again_updates_and_what_does_not_pass_is_told

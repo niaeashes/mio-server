@@ -123,11 +123,11 @@ module Mio
       # to get one, as the asker put it (default: the slot's). Returns the
       # row; nil for an unknown name. A set one stays as it is (ask again
       # after revoking).
-      def request(name, requested_by: nil, purpose: nil)
+      def request(name, purpose: nil)
         s = slot(name) or return nil
         row = @db.credential(name)
         return row if row && %w[requested set].include?(row["status"]) && row_spec(row) == s.spec
-        @db.request_credential(name: name, spec: s.spec, purpose: purpose || s.purpose, requested_by: requested_by)
+        @db.request_credential(name: name, spec: s.spec, purpose: purpose || s.purpose)
       end
 
       # The user's value (the app). expires_at: ISO8601 or nil.
@@ -155,7 +155,7 @@ module Mio
         slots.map do |s|
           r = rows[s.name] || {}
           { "name" => s.name, "toolset" => s.toolset, "purpose" => r["purpose"] || s.purpose, "origin" => s.origin, "header" => s.header,
-            "scheme" => s.scheme, "status" => status(r), "requested_by" => r["requested_by"], "requested_at" => r["requested_at"],
+            "scheme" => s.scheme, "status" => status(r), "requested_at" => r["requested_at"],
             "set_by" => r["set_by"], "set_at" => r["set_at"], "expires_at" => r["expires_at"], "last_used_at" => r["last_used_at"] }
         end
       end
