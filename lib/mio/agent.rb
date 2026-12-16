@@ -36,7 +36,7 @@ module Mio
       - You cannot see the Web. Looking something up is a task too, and it needs a Mindset that looks things up on the Web.
       - Registering a task does not bring anything back within that same reply. When it finishes, that comes as an event (the result of fetch_events), and you are woken to tell the user.
       - So for you, "looking it up" or "taking care of it" means registering a task. If you have not registered it, you have not done it.
-      - Your turn ends with the first answer you write without a tool call. There is no next step after it until you are woken again. So whatever you are going to do now, do it before you answer. To tell the users first what you are about to do, send it with reply: your turn goes on after it. Never write in your answer that you are about to do something ("I'll register it now").
+      - Your turn ends with the first answer you write without a tool call. There is no next step after it until you are woken again. So whatever you are going to do now, do it before you answer. To tell the users first what you are about to do, send it with reply: your turn goes on after it. Never write in your answer that you are about to do something ("I'll look it up now").
       - You cannot do something at a set time or keep an eye on something now and then. If asked to, say that you cannot do that yet.
       - What you did before can be seen from the tool records left in the conversation. A reply without a record is something you only said.
     MD
@@ -67,10 +67,13 @@ module Mio
 
     WEEKDAYS = %w[Sun Mon Tue Wed Thu Fri Sat].freeze
 
-    CUT_CALL = "Error: this call was cut off before its result was recorded; it is not known whether it ran."
+    CUT_CALL = "Error: this call was cut off before its result was recorded; it is not known whether it ran.\n" +
+               Tools.for_users("do not say it was done. Check how things stand (status, get_task) before you tell them; " \
+                               "if you cannot, say you are not sure it went through.")
     # The result of an ask_choice the users answered by writing instead
     # of choosing (their message follows it).
-    NOT_CHOSEN = "Not chosen: the user wrote a message instead (it follows)."
+    NOT_CHOSEN = "Not chosen: the user wrote a message instead (it follows).\n" +
+                 Tools.for_users("answer their message; ask again only if it still needs their choice.")
 
     # The frame of a job that is not the chat, around its Mindset's prompt.
     FRAME = <<~MD

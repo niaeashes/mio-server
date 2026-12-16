@@ -71,12 +71,17 @@ module Mio
       slot = @credentials.slot(name) or return unknown_credential(name)
       return "Error: about is empty: say what it is for and how the user gets one" if about.empty?
       return "Error: url must be an https URL" unless Credentials.origin(url)
-      return "#{name} is already set. To replace it, a user enters a new value in the app." if @credentials.usable?(name)
+      if @credentials.usable?(name)
+        return "#{name} is already set; nothing was asked. To replace it, a user enters a new value in the app.\n" +
+               Tools.in_answer("say the key is already there; nothing is needed from the users for it.")
+      end
       @credentials.request(name, purpose: about)
       @chats&.post_event("credential_requested", { "credential" => name, "about" => about, "url" => url, "origin" => slot.origin,
                                                    "task" => task_of(context)&.dig("id") }.compact)
       "Asked the user for #{name}: the chat tells them, and they enter it in the app. " \
-        "Its value is sent only to #{slot.origin}, and you will never see it."
+        "Its value is sent only to #{slot.origin}, and you will never see it. This task does not wait for it.\n" +
+        Tools.in_answer("say the key was asked for, and that what needs it can be done once the users have entered it: " \
+                        "the chat takes it up again then. Do not say this task waits or goes on by itself.")
     end
 
     # Without a name, the recipes there are, with what the user chooses
@@ -109,7 +114,8 @@ module Mio
         end
       end
       "Saved toolset #{d.name} (#{d.origin}; tools: #{d.tools.keys.join(", ").then { _1.empty? ? "none yet" : _1 }}; does: #{d.ops.join(", ")}" \
-        "#{"; needs the credential #{d.slot.name}, which the user enters in the app" if d.slot}). A Mindset can name it now.#{note}"
+        "#{"; needs the credential #{d.slot.name}, which the user enters in the app" if d.slot}). A Mindset can name it now.#{note}\n" +
+        Tools.in_answer("name the service it reaches (#{d.origin}), and whether a key is still needed for it.")
     rescue HTTPToolset::Error => e
       "Error: #{e.message}"
     end
@@ -123,7 +129,8 @@ module Mio
       e = @mindsets.update(name, fields) || @mindsets.create(name, fields)
       none = ->(list) { Array(list).join(", ").then { _1.empty? ? "none" : _1 } }
       "Saved Mindset #{e["name"]} (tools: #{none.(e["tools"])}; toolsets: #{none.(e["toolsets"])}). " \
-        "A task whose question fits its description goes to it from now on."
+        "A task whose question fits its description goes to it from now on.\n" +
+        Tools.in_answer("say what Mio can now do (its description), and what is still needed before it can (such as a key).")
     rescue ArgumentError => e
       "Error: #{e.message}"
     end

@@ -142,7 +142,9 @@ module Mio
         names = Array(call.dig("function", "arguments", "options")).filter_map { _1["name"] if _1.is_a?(Hash) }
         raise NoOption, "there is no option #{choice.to_s.inspect}" unless names.include?(choice.to_s)
         r = @db.add_record(session_id: job["session"], job_id: job["id"], role: "tool", tool_call_id: call["id"], name: "ask_choice",
-                           content: "#{speaker_name || "The user"} chose #{choice}.")
+                           content: "#{speaker_name || "The user"} chose #{choice}.\n" +
+                                    Tools.for_users("they chose it themselves with the button: do not tell them back what they chose, " \
+                                                    "nor the question. Go on with it."))
         @db.wake_job(job["id"])
         r
       end

@@ -95,7 +95,7 @@ class MiscTest < Minitest::Test
     assert_equal 409, post.("/api/choices", { tool_call_id: "c2", choice: "exa" })[0]
     status, res = post.("/api/choices", { tool_call_id: "c1", choice: "exa" })
     assert_equal 201, status
-    assert_equal ["tool", "c1", "ask_choice", "Emma chose exa."], res["record"].values_at("role", "tool_call_id", "name", "content")
+    assert_equal ["tool", "c1", "ask_choice", "Emma chose exa."], [*res["record"].values_at("role", "tool_call_id", "name"), res["record"]["content"].lines.first.chomp]
     assert worker.woken
     assert_equal "queued", db.job(job["id"])["status"]
     assert_equal 409, post.("/api/choices", { tool_call_id: "c1", choice: "tavily" })[0] # answered already

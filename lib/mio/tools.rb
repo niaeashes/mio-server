@@ -17,6 +17,17 @@ module Mio
     # answer_task).
     AWAIT = Object.new.freeze
 
+    # The labels of a result's second part (docs/writing-guide.md): what to
+    # tell the users of it and what not. FOR_USERS in a result the chat
+    # reads; IN_ANSWER in one only a task's job reads, whose final answer
+    # the chat passes on.
+    FOR_USERS = "For the users:"
+    IN_ANSWER = "In your final answer:"
+
+    def self.for_users(text) = "#{FOR_USERS} #{text}"
+
+    def self.in_answer(text) = "#{IN_ANSWER} #{text}"
+
     # history_max_chars caps what read_messages / search_history return.
     # task_desk: a TaskDesk, for create_task.
     # documents: a Documents, for status.
