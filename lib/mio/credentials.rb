@@ -104,7 +104,8 @@ module Mio
     end
 
     # The credentials table. States: requested (a slot waiting for a value)
-    # / set / revoked (the value erased).
+    # / set / revoked (the value erased) / declined (the user chose not to
+    # enter one; asking again starts it over).
     class Store
       def initialize(db:, cipher:, slots:, logger: nil, clock: -> { Time.now })
         @db = db
@@ -122,11 +123,13 @@ module Mio
       # Asks the user for a declared slot. purpose: what it is for and how
       # to get one, as the asker put it (default: the slot's). Returns the
       # row; nil for an unknown name. A set one stays as it is (ask again
-      # after revoking).
-      def request(name, purpose: nil)
+      # after revoking), unless again: it did not work, so its value is
+      # erased and a new one asked for.
+      def request(name, purpose: nil, again: false)
         s = slot(name) or return nil
         row = @db.credential(name)
-        return row if row && %w[requested set].include?(row["status"]) && row_spec(row) == s.spec
+        keep = again ? %w[requested] : %w[requested set]
+        return row if row && keep.include?(row["status"]) && row_spec(row) == s.spec
         @db.request_credential(name: name, spec: s.spec, purpose: purpose || s.purpose)
       end
 
@@ -149,6 +152,10 @@ module Mio
 
       def revoke(name) = @db.revoke_credential(name)
 
+      # The user will not enter the one asked for. False when it was not
+      # waiting for a value.
+      def decline(name) = @db.decline_credential(name)
+
       # What may be shown: no value, ever.
       def list
         rows = @db.credentials.to_h { [_1["name"], _1] }
@@ -160,14 +167,17 @@ module Mio
         end
       end
 
-      # none / requested / set / expired / revoked
+      # none / requested / set / expired / revoked / declined
       def status(row)
         return "none" if row.nil? || row.empty?
         return "expired" if row["status"] == "set" && row["expires_at"] && Time.iso8601(row["expires_at"]) <= @clock.call
         row["status"]
       end
 
-      def usable?(name) = status(@db.credential(name)) == "set"
+      # The status of the one of this name (status).
+      def state(name) = status(@db.credential(name))
+
+      def usable?(name) = state(name) == "set"
 
       # [header, value] for a request to url by toolset's tool; raises when
       # it may not be used there. Records the use. For HTTP only.

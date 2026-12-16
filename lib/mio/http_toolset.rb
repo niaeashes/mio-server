@@ -24,6 +24,11 @@ module Mio
   # go to (their own mailbox, say: a loosening the user grants by
   # approving the file). What turning an operation is (declassify,
   # endorse) is not a file's to say.
+  #
+  # check: how to tell that the toolset works with the key the user
+  # entered: one call of one of its tools ({tool, args}), which the server
+  # makes when the key is entered (Setup). Without it, a key is taken as
+  # it is.
   class HTTPToolset
     class Error < StandardError; end
 
@@ -46,7 +51,7 @@ module Mio
       def fields_of(kind) = fields.select { |_, spec| spec.is_a?(Hash) && spec["kind"] == kind }.keys
     end
 
-    attr_reader :name, :description, :origin, :slot, :ops, :tools
+    attr_reader :name, :description, :origin, :slot, :ops, :tools, :check
 
     def initialize(data, source: nil)
       where = source ? "#{source}: " : ""
@@ -61,6 +66,7 @@ module Mio
       raise Error, "#{where}tools: a list" unless list.is_a?(Array) && !list.empty?
       @tools = list.map { tool(_1, where) }.to_h { [_1.name, _1] }
       raise Error, "#{where}tools: names must differ" unless @tools.size == list.size
+      @check = check_of(data["check"], where)
     end
 
     # What an HTTP and an MCP toolset's file share.
@@ -199,6 +205,16 @@ module Mio
     end
 
     private
+
+    # {"tool" => name, "args" => {...}}, or nil when the file gives none.
+    def check_of(c, where)
+      return nil if c.nil?
+      raise Error, "#{where}check: a mapping of tool and args" unless c.is_a?(Hash) && (c.keys - %w[tool args]).empty?
+      raise Error, "#{where}check.tool: one of its tools (#{@tools.keys.join(", ")})" unless @tools.key?(c["tool"].to_s)
+      args = c.fetch("args", {})
+      raise Error, "#{where}check.args: a mapping" unless args.is_a?(Hash)
+      { "tool" => c["tool"].to_s, "args" => args }.freeze
+    end
 
     def tool(t, where)
       raise Error, "#{where}tools: each a mapping" unless t.is_a?(Hash)

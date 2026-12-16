@@ -71,7 +71,7 @@ module MioClient
                    "POST /api/mindsets {name, description, prompt, toolsets?, llm?, max_tool_steps?, timeout_seconds?}, " \
                    "GET / PUT (every field but name) / DELETE /api/mindsets/<name>, GET /api/toolsets, " \
                    "/api/toolsets/<state>/<name>, POST /api/toolsets/proposed/<name>/approve, DELETE /api/toolsets/<state>/<name>, " \
-                   "GET /api/credentials, PUT /api/credentials/<name> {value, expires_at?}, " \
+                   "GET /api/credentials, PUT /api/credentials/<name> {value, expires_at?}, POST /api/credentials/<name>/decline, " \
                    "DELETE /api/credentials/<name>, GET /api/auth/devices, POST /api/invites, GET /api/version. " \
                    "/api/events (SSE) is not available here.",
       inputSchema: {

@@ -20,6 +20,7 @@ require_relative "mio/mindsets"
 require_relative "mio/mindset_store"
 require_relative "mio/recipes"
 require_relative "mio/router"
+require_relative "mio/setup"
 require_relative "mio/documents"
 require_relative "mio/tasks"
 require_relative "mio/status"
@@ -80,12 +81,15 @@ module Mio
     # Made, changed and removed by the user (in the app); the candidates
     # for every job but the chat. The defaults the first time.
     mindsets = Mindsets::Store.new(config.mindsets_dir, llms: config.llms.to_h { [_1.name, _1.data] }, default_llm: config.agent_llm,
-                                   rules: rules,
+                                   rules: rules, credentials: credentials,
                                    toolsets: -> { toolsets.active_all.to_h { [_1.name, _1.toolset] } })
+    # Checks toolsets and moves the Mindsets' status (ready / pending);
+    # gives a setup waiting for a key how it went.
+    setup = Setup.new(db: db, toolsets: toolsets, credentials: credentials, mindsets: mindsets, chats: chats, logger: logger)
     logger.info("mindsets: #{config.mindsets_dir}#{" (started with the defaults)" if mindsets.seed}")
     desk = TaskDesk.new(db: db, logger: logger, rules: rules, lanes: config.workers.count { _1.include?("middle") })
     tools = Tools.new(db: db, assistant_name: persona.name, task_desk: desk, documents: documents,
-                      sessions: sessions, mindsets: mindsets, credentials: credentials, chats: chats, toolsets: toolsets)
+                      sessions: sessions, mindsets: mindsets, credentials: credentials, chats: chats, toolsets: toolsets, setup: setup)
 
     # A fresh Agent per job: nothing carries over. The user's toolsets as
     # they are now.
@@ -109,6 +113,7 @@ module Mio
     end
     chats.on_input = wake
     desk.on_queued = wake
+    setup.on_wake = wake
 
     # The services' own usage pages (llms.<name>.usage): links for the app.
     usage_links = config.llms.filter_map { { "llm" => _1.name, "url" => _1.usage } if _1.usage }
@@ -117,7 +122,7 @@ module Mio
     logger.warn("sign-in: #{Auth::DEBUG_ENV}=1, so client tokens (bin/client) sign in without a passkey") if auth.client_tokens?
     App.new(db: db, hub: hub, worker: worker, persona: persona, documents: documents, chats: chats,
             sessions: sessions, usage_links: usage_links, auth: auth, logger: logger,
-            mindsets: mindsets, credentials: credentials, toolsets: toolsets)
+            mindsets: mindsets, credentials: credentials, toolsets: toolsets, setup: setup)
   end
 
   # Build one inference client from a named Config::LLM. It answers

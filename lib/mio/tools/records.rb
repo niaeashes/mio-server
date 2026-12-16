@@ -92,7 +92,8 @@ module Mio
       "task_finished" => lambda do |body|
         if body["status"] == "done"
           "something they asked for has been looked into or done. See what came of it with get_task, and tell them that, " \
-            "in their words: the answer itself, not that something finished. Do not speak of tasks or events."
+            "in their words: the answer itself, not that something finished. If it set something up that what they asked " \
+            "for earlier waited for, and it says it works now, start that now (start_task). Do not speak of tasks or events."
         else
           "what they asked for was not done (error says why). Tell them so and why, in plain words; do not promise another try. " \
             "Do not speak of tasks or events."
@@ -104,12 +105,20 @@ module Mio
       },
       "credential_requested" => ->(_) {
         "tell them what the key is for and how to get one (about, url), and that they enter it in the card the app shows, " \
-          "never in the chat. Call it an API key for the service; do not speak of credentials, toolsets or tasks."
+          "never in the chat (or press its button if they do not want to). Call it an API key for the service; " \
+          "do not speak of credentials, toolsets or tasks."
       },
-      "credential_set" => ->(_) {
-        "they entered it themselves: do not tell them back. If something they asked for waited for it, take that up now " \
-          "(start_task) and say you are on it; else answer only #{Prompts::NOTHING_TO_SAY}."
-      },
+      "credential_set" => lambda do |body|
+        if body["task"]
+          "they entered it themselves: do not tell them back, and start nothing for it. What asked for it (task) goes on with it " \
+            "by itself, and an event says when it ends; tell them then. Answer only #{Prompts::NOTHING_TO_SAY}."
+        elsif body["works"] == false
+          "they entered it themselves, but it does not work (why_not): tell them so in plain words, and that they can enter " \
+            "another in the app. Start nothing for it."
+        else
+          "they entered it themselves: do not tell them back, and start nothing for it. Answer only #{Prompts::NOTHING_TO_SAY}."
+        end
+      end,
       "credential_revoked" => ->(_) {
         "they removed it themselves: do not tell them back. Say what Mio can no longer do without it only if it bears on " \
           "what they are doing; else answer only #{Prompts::NOTHING_TO_SAY}."

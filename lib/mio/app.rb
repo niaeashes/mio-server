@@ -24,7 +24,10 @@ module Mio
     # record has no origin nor silent (see records_json), a task no origin.
     # 4: the chat may ask the users to choose (an ask_choice call with no
     # result yet); POST /api/choices answers it.
-    API_VERSION = 4
+    # 5: a Mindset has a status (ready / pending, and why: pending); a key
+    # asked for can be declined (POST /api/credentials/<name>/decline), and
+    # its state may be declined.
+    API_VERSION = 5
     MIN_APP_API = 3
 
     MAX_MESSAGE_CHARS = 4000
@@ -58,15 +61,19 @@ module Mio
     # usage_links: [{"llm", "url"}], each endpoint's own usage page
     # (llms.<name>.usage, checked to be http(s) by Config).
     # auth: an Auth (required). mindsets: a Mindsets::Store. credentials: a
-    # Credentials::Store. toolsets: an HTTPToolset::Store.
+    # Credentials::Store. toolsets: an HTTPToolset::Store. setup: a Setup,
+    # which tries a key as it is entered (one is made from the stores when
+    # not given).
     def initialize(db:, hub:, worker:, persona:, auth:, chats: nil, documents: nil, sessions: nil,
-                   clock: -> { Time.now }, usage_links: [], logger: nil, mindsets: nil, credentials: nil, toolsets: nil)
+                   clock: -> { Time.now }, usage_links: [], logger: nil, mindsets: nil, credentials: nil, toolsets: nil, setup: nil)
       @db = db
       @sessions = sessions || Sessions.new(db: db)
       @chats = chats || Chats.new(db: db, sessions: @sessions, hub: hub, on_input: -> { worker&.wake })
       @toolsets = toolsets
       @mindsets = mindsets
       @credentials = credentials
+      @setup = setup || (credentials && Setup.new(db: db, toolsets: toolsets, credentials: credentials, mindsets: mindsets,
+                                                   chats: @chats, logger: logger, on_wake: -> { worker&.wake }))
       @clock = clock
       @usage_links = usage_links
       @auth = auth
@@ -179,16 +186,28 @@ module Mio
           json({ error: "not found" }, 404)
         end
       # Credentials: write only. A user enters the value that was asked for
-      # (request_credential; the chat hears of it as an event); nothing
-      # returns it.
+      # (request_credential; the chat hears of it as an event), and the
+      # server tries it (Setup): the reply's check says how it went. Nothing
+      # returns the value. A user who will not enter one declines it: what
+      # asked for it is told so. 409 when it was not waiting for a value.
       in ["GET", "/api/credentials"] then no_store(json(credentials: @credentials ? @credentials.list : []))
       in ["PUT", %r{\A/api/credentials/([a-z0-9-]+)\z}]
         set_credential(req, credential_name(req), me)
+      in ["POST", %r{\A/api/credentials/([a-z0-9-]+)/decline\z}]
+        name = req.path_info[%r{\A/api/credentials/([a-z0-9-]+)/decline\z}, 1].dup.force_encoding(Encoding::UTF_8)
+        if !@credentials&.slot(name)
+          json({ error: "not found" }, 404)
+        elsif @setup.key_declined(name, by: me[:name])
+          @logger&.info("credential #{name} declined by user #{me[:user_id]}")
+          no_store(json(credential: @credentials.list.find { _1["name"] == name }))
+        else
+          json({ error: "#{name} is not waiting for a value" }, 409)
+        end
       in ["DELETE", %r{\A/api/credentials/([a-z0-9-]+)\z}]
         name = credential_name(req)
         if @credentials&.revoke(name)
           @logger&.info("credential #{name} revoked by user #{me[:user_id]}")
-          @chats.post_event("credential_revoked", { "credential" => name, "by" => me[:name] })
+          @setup.key_removed(name, by: me[:name])
           [204, {}, []]
         else
           json({ error: "not found" }, 404)
@@ -318,30 +337,22 @@ module Mio
       return json({ error: "bad request" }, 400) unless body.is_a?(Hash)
       @credentials.set(name, body["value"], by: me[:name], expires_at: body["expires_at"])
       @logger&.info("credential #{name} set by user #{me[:user_id]}")
-      pin_tools_for(name)
-      # The chat hears of it (it may have asked for it); never the value.
-      @chats.post_event("credential_set", { "credential" => name, "by" => me[:name] })
-      no_store(json(credential: @credentials.list.find { _1["name"] == name }))
+      # Tried now: the Mindsets that need it follow, a setup waiting for it
+      # goes on, and the chat hears of it; never the value. Whatever came
+      # of it, the value stays set.
+      result = @setup.key_entered(name, by: me[:name])
+      check = result && { works: result.ok?, why_not: result.error }
+      no_store(json(credential: @credentials.list.find { _1["name"] == name }, check: check))
     rescue Credentials::Error => e
       json({ error: e.message }, 422)
     end
 
-    # The MCP toolsets that use this credential list their tools now that
-    # it is set (HTTPToolset::Store#pin_tools). A failure is logged; the
-    # value stays set.
-    def pin_tools_for(name)
-      Array(@toolsets&.active_all).select { _1.is_a?(MCPToolset) && _1.slot&.name == name }.each do |d|
-        pinned = @toolsets.pin_tools(d.name, credentials: @credentials)
-        @logger&.info("toolset #{d.name}: tools pinned (#{pinned.tools.keys.join(", ")})")
-      rescue HTTPToolset::Error => e
-        @logger&.warn("toolset #{d.name}: listing its tools failed: #{e.message}")
-      end
-    end
-
     # Checked again as it is moved; 422 with why, when it does not pass.
+    # Then it is tried as when it is saved (Setup#toolset_saved).
     def approve_toolset(name, me)
       return json({ error: "not found" }, 404) unless @toolsets&.read("proposed", name)
       @toolsets.approve(name, by: me[:name])
+      @setup&.toolset_saved(name)
       @logger&.info("toolset #{name} approved by user #{me[:user_id]}")
       json(toolset: @toolsets.read("active", name))
     rescue HTTPToolset::Error => e

@@ -33,10 +33,14 @@ module Mio
       list = store.list
       return "There are no Mindsets: no task can be carried out until one is added." if list.empty?
       lines = list.map do |m|
-        state = m["error"] ? "cannot be used: #{cut(m["error"], ERROR_CHARS)}" : "usable"
+        state = if m["error"] then "cannot be used: #{cut(m["error"], ERROR_CHARS)}"
+                elsif m["pending"] then "not usable yet: #{cut(m["pending"], ERROR_CHARS)}"
+                else "usable"
+                end
         "- #{m["name"]} (#{state}): #{cut(m["description"], Mindsets::Store::MAX_DESCRIPTION_CHARS)}"
       end
-      "Mindsets (what tasks can do now: when a task starts, a usable one it fits is chosen for it):\n#{lines.join("\n")}"
+      "Mindsets (what tasks can do now: when a task starts, a usable one it fits is chosen for it; " \
+        "one not usable yet can do nothing until what it waits for is done):\n#{lines.join("\n")}"
     end
 
     def self.at(iso) = iso ? Time.iso8601(iso).localtime.strftime("%-m/%-d %H:%M") : "?"
@@ -96,7 +100,9 @@ module Mio
       list = @mindsets.list
       return "# Mindsets\nnone: no task can be carried out until one is added" if list.empty?
       broken = list.count { _1["error"] }
-      "# Mindsets (read them with read_mindsets)\n#{list.size - broken} usable#{", #{broken} cannot be used" if broken.positive?}"
+      pending = list.count { !_1["error"] && _1["pending"] }
+      "# Mindsets (read them with read_mindsets)\n#{list.size - broken - pending} usable" \
+        "#{", #{pending} not usable yet" if pending.positive?}#{", #{broken} cannot be used" if broken.positive?}"
     end
 
     # The user's HTTP toolsets (HTTPToolset::Store); nothing when there is no store.
@@ -107,6 +113,8 @@ module Mio
       lines = list.map do |t|
         state = if t["error"] then "cannot be used: #{self.class.cut(t["error"], ERROR_CHARS)}"
                 elsif t["state"] == "proposed" then "waiting for a user's approval"
+                elsif t["check_error"] then "active; does not work: #{self.class.cut(t["check_error"], ERROR_CHARS)}"
+                elsif t["checked_at"] then "active; works"
                 else "active"
                 end
         "- #{t["name"]} (#{state}#{"; tools: #{t["tools"].join(", ")}" if t["tools"]}#{credential_of(t)}): #{self.class.cut(t["description"], QUESTION_CHARS)}"
@@ -115,7 +123,7 @@ module Mio
     end
 
     CREDENTIAL_WORDS = { "none" => "not set", "requested" => "asked for", "set" => "set", "expired" => "expired",
-                         "revoked" => "revoked" }.freeze
+                         "revoked" => "revoked", "declined" => "the user chose not to enter it" }.freeze
 
     # "; credential: tavily (not set)": the name request_credential takes.
     def credential_of(t)
