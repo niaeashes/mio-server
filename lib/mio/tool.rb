@@ -26,10 +26,17 @@ module Mio
   # another runs (web_fetch: WebTools). chat_only: it means something only
   # in the user's chat, so no Mindset file may name it.
   #
+  # resume: what a call of it that has no result comes to when its job
+  # runs again (Agent): a callable run on the Tools with (args, context)
+  # (Tools#resume), giving its result, AWAIT (it still waits: for the
+  # users, say), or nil: it will not go on, so it was cut off where it ran
+  # (a crash) and is told so, not run again. nil (the default): every such
+  # call is one cut off. Whether a call waits is its tool's to say alone.
+  #
   # What a tool returns follows docs/writing-guide.md: what happened, for
   # the model, then what to tell the users of it and what not
   # (Tools::FOR_USERS, Tools::IN_ANSWER).
-  Tool = Data.define(:name, :description, :parameters, :status, :handler, :may, :ops, :chat_only, :prepare) do
+  Tool = Data.define(:name, :description, :parameters, :status, :handler, :may, :ops, :chat_only, :prepare, :resume) do
     # What the model is shown of it.
     def definition = { type: "function", function: { name:, description:, parameters: } }
 
@@ -65,12 +72,13 @@ module Mio
       # Registers a built-in tool; they are sent in the order they are
       # defined. ops: a list, or a callable taking the call's arguments and
       # context (then may lists every operation it can give).
-      def define(name, status:, description:, parameters: NO_PARAMETERS, ops: [], may: nil, chat_only: false, prepare: nil, &handler)
+      def define(name, status:, description:, parameters: NO_PARAMETERS, ops: [], may: nil, chat_only: false, prepare: nil, resume: nil,
+                 &handler)
         raise ArgumentError, "tool #{name} is defined twice" if find(name)
         may ||= ops.respond_to?(:call) ? (raise ArgumentError, "tool #{name}: may is required with ops worked out per call") : ops
         Flow.check!(may)
         @all << new(name:, description:, parameters:, status:, handler:, may: may.freeze, ops: ops.respond_to?(:call) ? ops : ops.freeze,
-                    chat_only:, prepare:)
+                    chat_only:, prepare:, resume:)
       end
 
       # Every built-in tool, in the order they are sent.

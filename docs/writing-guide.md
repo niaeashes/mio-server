@@ -13,7 +13,7 @@ Follow this guide whenever you add or change a tool, and also for any other text
 - The result of every built-in tool, errors included.
 - Results that are written somewhere else:
   - `Chats#choose`: the result of `ask_choice`.
-  - `Agent::NOT_CHOSEN` and `Agent::CUT_CALL`.
+  - `Tools::NOT_CHOSEN` (what `ask_choice`'s resume gives) and `Agent::CUT_CALL`.
   - What `answer_task` gives the task's `ask_user`.
 - Events, which reach the chat as the result of `fetch_events` (`Tools.events_text`).
 - What `get_task` says about a task and what came of it.

@@ -12,8 +12,10 @@ module Mio
   # record is where a job stands: a job is run by answering what its
   # session ends with (a user message, a job's input, a tool result) until
   # it ends with an answer, so a crashed job resumes by running it again.
-  # A tool call whose result was never recorded is not run again (it may
-  # have changed something): it is given an error saying so.
+  # A tool call whose result was never recorded is its tool's to resume
+  # (Tool's resume): it gives the result, or still waits (for the users,
+  # say), or else the call was cut off and is not run again (it may have
+  # changed something): it is given an error saying so.
   #
   # The chat also takes in events at each break (before each request): they
   # are put in as a call of fetch_events and its result. A user message
@@ -70,10 +72,6 @@ module Mio
     CUT_CALL = "Error: this call was cut off before its result was recorded; it is not known whether it ran.\n" +
                Tools.for_users("do not say it was done. Check how things stand (status, get_task) before you tell them; " \
                                "if you cannot, say you are not sure it went through.")
-    # The result of an ask_choice the users answered by writing instead
-    # of choosing (their message follows it).
-    NOT_CHOSEN = "Not chosen: the user wrote a message instead (it follows).\n" +
-                 Tools.for_users("answer their message; ask again only if it still needs their choice.")
 
     # The frame of a job that is not the chat, around its Mindset's prompt.
     FRAME = <<~MD
@@ -215,11 +213,11 @@ module Mio
       seed(job, session) unless chat?(job)
       answer = nil
       loop do
-        # The chain's: a session joined may have been cut off too.
-        chain(session).each { close_cut_calls(job, _1) }
-        # Waiting for the users' answer (ask_choice, ask_user): nothing goes
-        # on until it comes (its result), not even events.
-        break if Records.awaited_call(@db.session_records([session]))
+        # The chain's: a session joined may have been cut off too. While a
+        # call of this one waits (for the users' answer, say), nothing goes
+        # on until its result comes, not even events.
+        waits = chain(session).map { resume_calls(job, _1) }.last
+        break if waits
         deliver_events(job, session) if chat?(job)
         last = @db.last_record(session)
         break unless last && %w[user tool].include?(last["role"])
@@ -304,34 +302,27 @@ module Mio
       add(job, session, role: "user", content: job["input"])
     end
 
-    # Calls of the session's last answer that have no result: cut off by a
-    # crash. They get an error, not a second run. An ask_choice, ask_user
-    # or request_credential has none while the users have not answered;
-    # when they wrote instead of choosing, an ask_choice gets NOT_CHOSEN.
-    def close_cut_calls(job, session)
+    # The session's calls that have no result (Records.open_calls), each
+    # as its tool resumes it (Tools#resume): its result is recorded; one
+    # that waits (AWAIT) is left as it is; one its tool will not go on
+    # with was cut off (a crash) and gets an error, not a second run.
+    # => whether one waits.
+    def resume_calls(job, session)
       records = @db.session_records([session])
-      pending = {}
-      at = nil
-      records.each do |r|
-        if r["role"] == "assistant" && r["tool_calls"]
-          pending = r["tool_calls"].to_h { [_1["id"], _1.dig("function", "name")] }
-          at = r["id"]
-        end
-        pending.delete(r["tool_call_id"]) if r["role"] == "tool"
-      end
-      pending.each do |id, name|
-        content = CUT_CALL
-        if %w[ask_user request_credential].include?(name)
-          next # the chat gives its answer (Tools#answer_task); the server, the key's (Setup)
-        elsif name == "ask_choice"
-          next unless records.any? { _1["role"] == "user" && _1["id"] > at }
-          content = NOT_CHOSEN
-        else
+      Records.open_calls(records).map do |call|
+        name = call.dig("function", "name")
+        context = { mindset: @mindset, task_id: job["task_id"], session: session, call_id: call["id"], records: records,
+                    record_id: call["record_id"] }
+        result = @tools.resume(name, call.dig("function", "arguments"), context)
+        next true if result.equal?(Tools::AWAIT)
+        unless result
           @logger&.warn("#{name} was cut off in session #{session}; recorded as such")
+          result = CUT_CALL
         end
-        rec = @db.add_record(session_id: session, role: "tool", content: content, tool_call_id: id, name: name)
+        rec = @db.add_record(session_id: session, role: "tool", content: result, tool_call_id: call["id"], name: name)
         @on_record.call(rec) if chat?(job)
-      end
+        false
+      end.any?
     end
 
     # The events not delivered yet, as a call of fetch_events and its result.

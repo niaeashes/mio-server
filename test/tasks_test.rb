@@ -303,6 +303,43 @@ class TasksTest < Minitest::Test
     assert_equal "The users answered: Exa, please", goes_on.requests.first[:messages].last["content"]
   end
 
+  # After a restart, a task whose ask_user has no answer runs again, and
+  # its tool says it still waits: no request, no second question, the task
+  # still running; the answer that comes later goes to it as before.
+  def test_a_task_that_asked_still_waits_after_a_restart
+    t = asking_tools
+    t.start_task({ "question" => "Set Mio up for web search" }, {})
+    run_task_job(FakeLLM.new(tool_call("ask_user", { "question" => "Which service?" })), t)
+    session = @db.task(1)["session"]
+
+    @db.instance_variable_set(:@jobs, Mio::Jobs.new(@db)) # a new process: no jobs
+    @db.jobs.restore
+    assert_equal "queued", @db.jobs.status(session)
+    idle = FakeLLM.new
+    run_task_job(idle, t)
+    assert_empty idle.requests
+    assert_equal "running", @db.task(1)["status"]
+    assert_nil @db.jobs.get(session) # it waits again
+    assert_equal 1, @db.events.count { _1["kind"] == "task_question" }
+    assert_includes t.get_task(1), "Waiting for the users' answer to: Which service?"
+
+    t.call("answer_task", { "task" => 1, "answer" => "Exa" }, { mindset: "chat" })
+    goes_on = FakeLLM.new(answer("Saved."))
+    run_task_job(goes_on, t)
+    assert_equal "done", @db.task(1)["status"]
+    assert_equal "The users answered: Exa", goes_on.requests.first[:messages].last["content"]
+  end
+
+  # What is left open is the tool's to say, not its name's: ask_user waits
+  # only in a task's job, so one left open in the chat was cut off.
+  def test_only_a_tasks_ask_user_waits_when_resumed
+    t = asking_tools
+    resumed = ->(context) { t.resume("ask_user", { "question" => "?" }, { mindset: ASKER, records: [], record_id: 1, **context }) }
+    assert_same Mio::Tools::AWAIT, resumed.({ task_id: 1 })
+    assert_nil resumed.({})
+    assert_nil t.resume("start_task", {}, { mindset: "chat" }) # no resume: cut off
+  end
+
   # With cancel, the task is told to stop, and ends.
   def test_a_task_the_users_will_not_answer_is_told_to_stop
     t = asking_tools

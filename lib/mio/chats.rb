@@ -22,38 +22,32 @@ module Mio
     # already read).
     def self.said_in_chat?(r) = %w[user assistant].include?(r["role"]) && !r["content"].to_s.strip.empty?
 
-    # Calls whose result is the users' answer, so they wait for it: the
-    # chat's ask_choice (Chats#choose gives the choice), a task's ask_user
-    # (the chat gives the answer: Tools#answer_task), a task's
-    # request_credential (the server gives how the key entered works, or
-    # that the user will not enter one: Setup).
-    AWAITING = %w[ask_choice ask_user request_credential].freeze
-
-    # The call the users are to answer (AWAITING): one with no result yet
-    # and no user message after it, else nil. A user message instead of a
-    # choice closes it (Agent#close_cut_calls). records: a session's, in id
-    # order. => the call ({id, function}) with the id of its record
-    # (record_id).
-    def self.awaited_call(records)
-      answered = records.filter_map { _1["tool_call_id"] if _1["role"] == "tool" }
-      found = nil
+    # The calls of the session's last request with tool calls that have no
+    # result yet, each with the id of its record (record_id). records: a
+    # session's, in id order. Each one's tool says what it comes to when
+    # the job runs (Agent: Tool's resume), so once a job has run, a call
+    # left open is one that waits (for the users, say: ask_choice, ask_user,
+    # request_credential); before, it may be one a crash cut off too.
+    def self.open_calls(records)
+      open = []
       records.each do |r|
-        next unless r["role"] == "assistant"
-        Array(r["tool_calls"]).each do |c|
-          found = c.merge("record_id" => r["id"]) if AWAITING.include?(c.dig("function", "name")) && !answered.include?(c["id"])
-        end
+        open = r["tool_calls"].map { _1.merge("record_id" => r["id"]) } if r["role"] == "assistant" && r["tool_calls"]
+        open.reject! { _1["id"] == r["tool_call_id"] } if r["role"] == "tool"
       end
-      return nil unless found
-      records.any? { _1["role"] == "user" && _1["id"] > found["record_id"] } ? nil : found
+      open
     end
 
     # Whether the session (its records, in id order) has input it has not
-    # answered: it ends with a user message or a tool result. Not while it
-    # waits for the users' answer (awaited_call): only that answer is
-    # input then, and once it is there the call waits no more.
+    # answered: it ends with a user message, or with a tool result while no
+    # call is open (open_calls: while one waits, only its result is input,
+    # and once it is there the call waits no more). A user message is input
+    # even then: the call's tool says what it comes to (ask_choice's closes).
     def self.input_left?(records)
-      return false if awaited_call(records)
-      %w[user tool].include?(records.last&.dig("role"))
+      case records.last&.dig("role")
+      when "user" then true
+      when "tool" then open_calls(records).empty?
+      else false
+      end
     end
 
     KEYS = %w[id session_id seq role content tool_calls tool_call_id name speaker_name user_id created_at].freeze
@@ -146,17 +140,17 @@ module Mio
       event
     end
 
-    # The users' answer to the chat's ask_choice (Records.awaited_call):
-    # the call's result, and the chat goes on from it. choice: the name of
-    # one of its options. Returns the result's record; Error when the chat
-    # is not waiting for this call, or there is no such option.
+    # The users' answer to the chat's ask_choice (an open call:
+    # Records.open_calls, that they have not written after): the call's
+    # result, and the chat goes on from it. choice: the name of one of its
+    # options. Returns the result's record; Error when the chat is not
+    # waiting for this call, or there is no such option.
     def choose(tool_call_id, choice, speaker_name: nil)
       rec = @mutex.synchronize do
         session = current or raise Error, "the chat is not waiting for a choice"
-        call = Records.awaited_call(@db.session_records([session]))
-        unless call && call["id"] == tool_call_id.to_s && call.dig("function", "name") == "ask_choice"
-          raise Error, "the chat is not waiting for this choice"
-        end
+        records = @db.session_records([session])
+        call = Records.open_calls(records).find { _1["id"] == tool_call_id.to_s && _1.dig("function", "name") == "ask_choice" }
+        raise Error, "the chat is not waiting for this choice" unless call && !Tools.written_after?(records, call["record_id"])
         names = Array(call.dig("function", "arguments", "options")).filter_map { _1["name"] if _1.is_a?(Hash) }
         raise NoOption, "there is no option #{choice.to_s.inspect}" unless names.include?(choice.to_s)
         r = @db.add_record(session_id: session, role: "tool", tool_call_id: call["id"], name: "ask_choice",
@@ -174,13 +168,12 @@ module Mio
 
     # Whether the chat session has input it has not answered
     # (Records.input_left?), or (if it is the chat alive now) there are
-    # events not delivered yet. Not while it waits for the users' choice:
-    # nothing goes on until they choose or write.
+    # events not delivered yet. Not events while a call is open (it waits
+    # for the users' choice): nothing goes on until they choose or write.
     def pending?(session)
       records = @db.session_records([session])
-      return false if Records.awaited_call(records)
       return true if Records.input_left?(records)
-      current == session && @db.pending_events?
+      Records.open_calls(records).empty? && current == session && @db.pending_events?
     end
 
     # How the chat stands, for the status the app is sent: its session,
@@ -196,11 +189,13 @@ module Mio
     # at startup, the newest, alive or not: a crash may have cut it off) is
     # queued when it has input left, and events with no chat to take them
     # get one. At startup (a crash may have come between writing input and
-    # waking the chat) and after a chat ended (Worker#rest).
+    # waking the chat) and after a chat ended (Worker#rest). At startup, a
+    # call left open is run too: its tool says whether it still waits or
+    # was cut off (Agent).
     def nudge(startup: false)
       woken = @mutex.synchronize do
         session = startup ? latest : current
-        if session && pending?(session)
+        if session && (pending?(session) || (startup && Records.open_calls(@db.session_records([session])).any?))
           @db.jobs.wake(session, chat: true)
         elsif !current && @db.pending_events?
           @db.jobs.wake(open, chat: true) || true

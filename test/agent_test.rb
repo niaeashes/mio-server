@@ -28,7 +28,7 @@ class AgentTest < Minitest::Test
     s = session
     @db.jobs.rest(s) do
       records = @db.session_records([s])
-      Mio::Records.input_left?(records) || (!Mio::Records.awaited_call(records) && @db.pending_events?)
+      Mio::Records.input_left?(records) || (Mio::Records.open_calls(records).empty? && @db.pending_events?)
     end
   end
 
@@ -466,7 +466,7 @@ class AgentTest < Minitest::Test
     assert_equal %w[user assistant], records.map { _1["role"] } # no result: no step after it
     call = call_of(records[1])
     assert_equal CHOICE, call.dig("function", "arguments") # as the model gave it: the app draws it
-    assert_equal call["id"], Mio::Records.awaited_call(records)["id"]
+    assert_equal [call["id"]], Mio::Records.open_calls(records).map { _1["id"] }
     assert_equal "waiting", rest
     refute @chats.pending?(session)
     assert_nil @db.jobs.get(session) # a waiting chat has no job
@@ -478,7 +478,7 @@ class AgentTest < Minitest::Test
     assert_equal ["tool", call["id"], "ask_choice", "Emma chose exa."], [*rec.values_at("role", "tool_call_id", "name"), rec["content"].lines.first.chomp]
     assert_includes rec["content"], "For the users: they chose it themselves"
     assert_equal "queued", @db.jobs.status(session) # woken
-    assert_nil Mio::Records.awaited_call(@db.session_records([session]))
+    assert_empty Mio::Records.open_calls(@db.session_records([session]))
     assert_raises(Mio::Chats::Error) { @chats.choose(call["id"], "tavily", speaker_name: "Ken") } # once
 
     goes_on = FakeLLM.new(answer("Exa it is."))
@@ -498,7 +498,7 @@ class AgentTest < Minitest::Test
     llm = FakeLLM.new(answer("All right."))
     agent(llm).run(claim)
     roles = @db.session_records([session]).map { [_1["role"], _1["content"]] }
-    assert_equal ["tool", Mio::Agent::NOT_CHOSEN], roles[3]
+    assert_equal ["tool", Mio::Tools::NOT_CHOSEN], roles[3]
     # Sent in the order a model takes it: the call, its result, then the message.
     assert_equal %w[system user assistant tool user], llm.requests.first[:messages].map { _1["role"] }
     assert_raises(Mio::Chats::Error) { @chats.choose(call_of(@db.session_records([session])[1])["id"], "exa") }
@@ -513,7 +513,7 @@ class AgentTest < Minitest::Test
     @chats.post_event("task_finished", { "task" => 1, "status" => "done" })
     assert_nil agent(FakeLLM.new).run(job) # woken by the event: nothing to do yet, no model call
     assert_equal %w[user assistant], @db.session_records([session]).map { _1["role"] }
-    choice = Mio::Records.awaited_call(@db.session_records([session]))
+    choice = Mio::Records.open_calls(@db.session_records([session])).first
     assert_equal "waiting", rest # the event does not queue it
     @chats.choose(choice["id"], "tavily")
     llm = FakeLLM.new(answer("Tavily, then."), answer(Mio::Prompts::NOTHING_TO_SAY))

@@ -106,9 +106,10 @@ module Mio
     def resume(name, text)
       tasks = @db.open_tasks.filter_map do |task|
         session = task["session"] or next
-        call = Records.awaited_call(@db.session_records([session]))
-        next unless call&.dig("function", "name") == "request_credential" &&
-                    call.dig("function", "arguments", "name").to_s.strip == name
+        call = Records.open_calls(@db.session_records([session])).find do |c|
+          c.dig("function", "name") == "request_credential" && c.dig("function", "arguments", "name").to_s.strip == name
+        end
+        next unless call
         @db.add_record(session_id: session, role: "tool", tool_call_id: call["id"],
                        name: "request_credential", content: text, speaker: SPEAKER)
         @db.jobs.wake(session)
