@@ -1,49 +1,48 @@
 module Mio
-  # What a task has done, and what it may do next. Every tool call declares
-  # the operations it does (Tool#ops); a task keeps the ones it has done
-  # (its history, tasks.history), and a call is authorized only when none
-  # of its operations is one that an operation in the history forbids, and
-  # the task's LLM may still be given what the call brings in. A call that
-  # is not authorized is not run: why becomes its result.
+  # What a task holds, and what it may do next. A task has an Attribute
+  # (tasks.attribute): the states it is in, each named after what put it
+  # there. Every tool call declares the operations it does (Tool#ops); a
+  # call is authorized only when no state of its task forbids one of them
+  # and the task's LLM may be given what the call brings in. An authorized
+  # call moves the Attribute on (after); a call that is not authorized is
+  # not run: why becomes its result. What was called with what is in the
+  # records, not here.
   #
-  # declassify and endorse turn one operation into another, for data that
-  # crosses into another task: what that task did with it is recorded as
-  # the turned one. A task's own history is never turned.
+  # Declassify's and Endorse's judgments move the Attribute too: held data
+  # becomes declassified (declassify), what came in from outside becomes
+  # endorsed (endorse). Every change is appended to the audit with what
+  # caused it (Tasks.change_attribute).
   module Flow
-    OPS = %i[
-      internal_read external_fetch external_query
-      internal_write external_write meta_write
-      declassified_read endorsed_fetch endorsed_query
-    ].freeze
+    OPS = %i[internal_read external_fetch external_query internal_write external_write meta_write].freeze
 
-    # Done once, none of these may be done after it. An endorsed query
-    # still sends a query outside: what was read may not go out with it.
+    STATES = %i[internal_read declassified_read external_fetch external_query endorsed_fetch endorsed_query].freeze
+
+    NOTHING = [].freeze
+
+    # In this state, none of these may be done. What was read may not go
+    # out; once what was written outside came in, nothing is changed.
     FORBIDS = {
-      internal_read: %i[external_query endorsed_query external_write],
+      internal_read: %i[external_query external_write],
       external_fetch: %i[external_write meta_write],
       external_query: %i[external_write meta_write],
     }.freeze
 
-    # The LLMs that may be given what the operation brings in; any other
-    # operation, any LLM.
+    # The LLMs that may be given what a task in the state holds; in any
+    # other, any.
     LLM_KINDS = %i[internal external].freeze
     LLMS = { internal_read: %i[internal] }.freeze
 
     DECLASSIFIED = { internal_read: :declassified_read }.freeze
     ENDORSED = { external_fetch: :endorsed_fetch, external_query: :endorsed_query }.freeze
 
-    def self.declassify(op) = DECLASSIFIED.fetch(op, op)
-
-    def self.endorse(op) = ENDORSED.fetch(op, op)
-
-    # Why ops may not be done after history, on an LLM of this kind, or nil
-    # when they may. The ops of one call are done together: they are
-    # checked against the history only.
-    def self.denial(history, ops, llm:)
+    # Why ops may not be done in the Attribute, on an LLM of this kind, or
+    # nil when they may. The ops of one call are done together: they are
+    # checked against the Attribute before them only.
+    def self.denial(attr, ops, llm:)
       check!(ops)
-      history.each do |done|
-        clash = FORBIDS.fetch(done, []) & ops
-        return "#{clash.join(", ")} cannot be done after #{done}, which this task has done" unless clash.empty?
+      attr.each do |state|
+        clash = FORBIDS.fetch(state, []) & ops
+        return "#{clash.join(", ")} cannot be done in #{state}, which this task is in" unless clash.empty?
       end
       ops.each do |op|
         kinds = LLMS[op] or next
@@ -52,15 +51,28 @@ module Mio
       nil
     end
 
-    # Why a task with this history may not run on an LLM of this kind at
-    # all (what it holds already may not be given to it), or nil.
-    def self.llm_denial(history, llm:)
-      op = check!(history).find { LLMS.key?(_1) && !LLMS[_1].include?(llm) } or return nil
-      "this task holds what #{op} brings, which may only be given to an #{LLMS[op].join(" or ")} LLM, and its Mindset runs on an #{llm} one"
+    # Why a task in the Attribute may not run on an LLM of this kind at all
+    # (what it holds already may not be given to it), or nil.
+    def self.llm_denial(attr, llm:)
+      state = attr.find { LLMS.key?(_1) && !LLMS[_1].include?(llm) } or return nil
+      "this task is in #{state}, whose data may only be given to an #{LLMS[state].join(" or ")} LLM, and its Mindset runs on an #{llm} one"
     end
 
-    # The history with ops added, each once, in the order first done.
-    def self.after(history, ops) = (history + check!(ops)).uniq
+    # The Attribute once ops are done.
+    def self.after(attr, ops) = state(attr + (check!(ops) & STATES))
+
+    # Declassify let what the task holds cross.
+    def self.declassify(attr) = state(attr.map { DECLASSIFIED.fetch(_1, _1) })
+
+    # Endorse let in what came from outside.
+    def self.endorse(attr) = state(attr.map { ENDORSED.fetch(_1, _1) })
+
+    # The states as kept: each once, in order.
+    def self.state(list)
+      bad = list - STATES
+      raise ArgumentError, "unknown states: #{bad.join(", ")}" unless bad.empty?
+      list.uniq.sort.freeze
+    end
 
     def self.check!(ops)
       bad = ops - OPS

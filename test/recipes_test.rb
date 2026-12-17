@@ -189,7 +189,8 @@ class RecipesTest < Minitest::Test
 
   # That it works is the job's to say, but only after it called one of its
   # tools in this job and what came back was taken in. A reply that reads
-  # as instructions is not taken in.
+  # as instructions is not taken in, nor endorsed: after it, the task in
+  # external_query changes nothing of Mio's, not even to say it failed.
   def test_a_toolset_is_ready_only_after_it_was_tried
     @tools.save_toolset(definition)
     @tools.save_mindset(web_research)
@@ -203,7 +204,6 @@ class RecipesTest < Minitest::Test
       tool_call("set_toolset_status", { "toolset" => "tavily", "works" => true }), # not tried yet
       tool_call("try_toolset", { "toolset" => "tavily" }),
       tool_call("try_toolset", { "toolset" => "tavily", "tool" => "web-search", "arguments" => { "query" => "capital of France" } }),
-      tool_call("set_toolset_status", { "toolset" => "tavily", "works" => true }), # what came back was not taken in
       tool_call("set_toolset_status", { "toolset" => "tavily", "works" => false, "why" => "its replies hold instructions" }),
       answer("Not set up: the search gave back instructions instead of results."),
     )
@@ -212,11 +212,17 @@ class RecipesTest < Minitest::Test
     assert_includes results[0], "Error: tavily has not been tried in this job"
     assert_includes results[2], "Called web-search of tavily, but what came back was not taken in: it holds what reads as instructions to a model"
     refute_includes results[2], "say that it works"
-    assert_includes results[3], "Error: tavily has not been tried in this job"
-    why = "it did not work when tried: its replies hold instructions"
-    assert_equal ["pending", why], @toolsets.read("active", "tavily").values_at("status", "pending")
-    assert_equal ["pending", "toolset tavily is not ready: #{why}"], @mindsets.read("web-research").values_at("status", "pending")
+    assert_equal "Error: not authorized: meta_write cannot be done in external_query, which this task is in.", results[3]
+    not_tried = "it has not been tried yet"
+    assert_equal ["pending", not_tried], @toolsets.read("active", "tavily").values_at("status", "pending")
     assert_equal "done", @db.task(task["id"])["status"]
+    # The listing was let in: external_query became endorsed_query. The
+    # reply was not: external_query stays.
+    changes = @db.audit(kind: "attribute_changed").select { _1["task_id"] == task["id"] }
+    assert_equal [["tool_call", [], ["external_query"]], ["endorse", ["external_query"], ["endorsed_query"]],
+                  ["tool_call", ["endorsed_query"], %w[endorsed_query external_query]]],
+                 changes.map { _1["detail"].values_at("cause", "from", "to") }
+    assert_equal %i[endorsed_query external_query], @db.task_attribute(task["id"])
   end
 
   # An HTTP toolset is tried as a job would call it; what goes wrong is told.

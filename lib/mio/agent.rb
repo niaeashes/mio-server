@@ -431,36 +431,36 @@ module Mio
       add(job, session, role: "tool", content: result, tool_call_id: call["id"], name: name)
     end
 
-    # A task's call runs only when Flow authorizes what it does, given what
-    # the task has done and the LLM it runs on; else why is its result.
-    # What it does is added to the task's history before it runs (what went
-    # out went out, whatever came of it). A job of no task (the chat) is not
-    # tracked yet; a tool the Mindset does not have is refused where it
-    # would run.
+    # A task's call runs only when Flow authorizes what it does, given the
+    # task's Attribute and the LLM it runs on; else why is its result. The
+    # Attribute moves on before it runs (what went out went out, whatever
+    # came of it), in one step with the check. A job of no task (the chat)
+    # is not tracked yet; a tool the Mindset does not have is refused where
+    # it would run.
     def authorize(job, name, args)
       task_id = job["task_id"] or return nil
       ops = @mindset.ops_for(name, args, { given: given_urls(task_id) }) or return nil
-      history = @db.task_history(task_id)
-      why = Flow.denial(history, ops, llm: llm_kind)
-      if why
+      why = nil
+      Tasks.change_attribute(@db, task_id, "tool_call", { "tool" => name, "ops" => ops.map(&:to_s) }) do |attr|
+        why = Flow.denial(attr, ops, llm: llm_kind)
+        next Flow.after(attr, ops) unless why
         # Flow's reason names operations only; not the arguments.
         Audit.record(@db, "tool_denied", { "tool" => name, "mindset" => @mindset.name, "ops" => ops.map(&:to_s),
-                                           "history" => history.map(&:to_s), "llm" => llm_kind.to_s, "reason" => why },
+                                           "attribute" => attr.map(&:to_s), "llm" => llm_kind.to_s, "reason" => why },
                      task: task_id)
-        return "Error: not authorized: #{why}."
+        attr
       end
-      @db.set_task_history(task_id, Flow.after(history, ops))
-      nil
+      why && "Error: not authorized: #{why}."
     end
 
     # A task's job runs only on an LLM that may be given what the task
     # holds already (its input, when it holds the user's data).
     def check_llm(job)
       task_id = job["task_id"] or return
-      history = @db.task_history(task_id)
-      why = Flow.llm_denial(history, llm: llm_kind) or return
+      attr = @db.task_attribute(task_id)
+      why = Flow.llm_denial(attr, llm: llm_kind) or return
       Audit.record(@db, "llm_denied", { "mindset" => @mindset.name, "llm" => llm_kind.to_s,
-                                        "history" => history.map(&:to_s), "reason" => why }, task: task_id)
+                                        "attribute" => attr.map(&:to_s), "reason" => why }, task: task_id)
       raise "not authorized: #{why}"
     end
 

@@ -15,10 +15,28 @@ module Mio
   # Two rules belong to tasks:
   # - what it is given holds the user's data unless Declassify lets it
   #   cross (TaskDesk).
-  # - what a task's job may do follows from what it has done (Flow): once
-  #   it has brought in what was written outside, it changes nothing of
-  #   Mio's nor anything outside. What it writes is an unchecked document.
+  # - what a task's job may do follows from its Attribute (Flow): once it
+  #   has brought in what was written outside and not endorsed, it changes
+  #   nothing of Mio's nor anything outside. What it writes is an
+  #   unchecked document.
   module Tasks
+    # Moves the task's Attribute on as the block says (given the one it
+    # has, it returns the next), and appends the change to the audit with
+    # its cause (created / tool_call / declassify / endorse) and detail:
+    # read, decided and written as one, so jobs of one task running at
+    # once each see what the other did. => the Attribute it has after.
+    def self.change_attribute(db, task_id, cause, detail = {})
+      db.atomically do
+        from = db.task_attribute(task_id)
+        to = yield(from)
+        next from if to == from
+        db.set_task_attribute(task_id, to)
+        Audit.record(db, "attribute_changed", { "cause" => cause, **detail, "from" => from.map(&:to_s), "to" => to.map(&:to_s) },
+                     task: task_id)
+        to
+      end
+    end
+
     # What the task works on.
     def self.content(task) = task["content"] || {}
 
@@ -49,8 +67,8 @@ module Mio
   # chosen when it first starts (Worker, Router).
   #
   # What it is given was written by the chat, which holds the user's data:
-  # the task starts having read it (internal_read), unless Declassify lets
-  # it cross, and then it starts having read it declassified (Flow).
+  # the task starts having read it (internal_read), and Declassify's
+  # judgment moves it to declassified_read when it lets it cross (Flow).
   class TaskDesk
     # on_queued: called after a task is queued (wakes the workers).
     attr_writer :on_queued
@@ -76,11 +94,13 @@ module Mio
       out = Tasks.outgoing(content)
       found, why = Declassify.judge([out["question"], *Array(out["urls"])], privacy: @privacy)
       task = @db.atomically do
-        t = @db.add_task(content: content, history: [why ? :internal_read : Flow.declassify(:internal_read)],
-                         origin_session: origin_session, origin_call: origin_call, reply_to: reply_to, url_sources: url_sources)
+        t = @db.add_task(content: content, origin_session: origin_session, origin_call: origin_call, reply_to: reply_to,
+                         url_sources: url_sources)
+        Tasks.change_attribute(@db, t["id"], "created") { Flow.after(_1, %i[internal_read]) }
         # What was found, never the text nor what of it was found.
         Audit.record(@db, "declassify", { "declassified" => why.nil?, "found" => found }, task: t["id"])
-        t
+        Tasks.change_attribute(@db, t["id"], "declassify") { Flow.declassify(_1) } unless why
+        @db.task(t["id"])
       end
       @logger&.info("task #{task["id"]} queued#{" holding the user's data (#{why})" if why}")
       @on_queued.call

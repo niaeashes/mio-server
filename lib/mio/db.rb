@@ -100,7 +100,7 @@ module Mio
         status         TEXT NOT NULL,         -- queued / running / done / failed
         document       TEXT,                  -- the result's file name (see Documents)
         mindset        TEXT,                  -- the Mindset it runs with, chosen when it starts (Router)
-        history        TEXT,                  -- JSON: the operations it has done, each once (Flow)
+        attribute      TEXT,                  -- JSON: the states it is in (Flow); its changes are in the audit
         state          TEXT,                  -- JSON: what it may open on the Web (WebTools); cleared when it ends
         error          TEXT,
         created_at     TEXT NOT NULL,
@@ -532,19 +532,20 @@ module Mio
     # A task moves on through Tasks; see there.
 
     # A task, with its own session, queued (a job: Jobs). Its input is
-    # given when it starts (Worker); its Mindset is chosen then. history:
-    # what it has done already (Flow). origin_session / origin_call: where
+    # given when it starts (Worker); its Mindset is chosen then. attribute:
+    # what it holds to begin with (Flow); set as it is, without an audit row
+    # (Tasks.change_attribute moves it on). origin_session / origin_call: where
     # it was asked for. url_sources: {url => message id}, where each URL of
     # the task was pasted. Returns the task.
-    def add_task(content:, history: [], origin_session: nil, origin_call: nil, reply_to: nil, url_sources: nil)
+    def add_task(content:, attribute: Flow::NOTHING, origin_session: nil, origin_call: nil, reply_to: nil, url_sources: nil)
       sources = url_sources && !url_sources.empty? ? JSON.generate(url_sources) : nil
       task = sync do
         id = nil
         tx do
           values = [JSON.generate(content), next_session, origin_session, origin_call, reply_to, sources,
-                    JSON.generate(history.map(&:to_s)), now]
+                    JSON.generate(Flow.state(attribute).map(&:to_s)), now]
           @db.execute(<<~SQL, values)
-            INSERT INTO tasks (content, session, origin_session, origin_call, reply_to, url_sources, history, status, created_at)
+            INSERT INTO tasks (content, session, origin_session, origin_call, reply_to, url_sources, attribute, status, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?)
           SQL
           id = @db.last_insert_row_id
@@ -570,15 +571,18 @@ module Mio
     # What the task may open on the Web from now on (WebTools).
     def set_task_state(id, state) = sync { @db.execute("UPDATE tasks SET state = ? WHERE id = ?", [JSON.generate(state), id]) }
 
-    # The operations the task has done (Flow), as symbols.
-    def task_history(id)
+    # The states the task is in (Flow), as symbols.
+    def task_attribute(id)
       sync do
-        text = @db.get_first_value("SELECT history FROM tasks WHERE id = ?", [id])
-        text ? JSON.parse(text).map(&:to_sym) : []
+        text = @db.get_first_value("SELECT attribute FROM tasks WHERE id = ?", [id])
+        Flow.state(text ? JSON.parse(text).map(&:to_sym) : [])
       end
     end
 
-    def set_task_history(id, ops) = sync { @db.execute("UPDATE tasks SET history = ? WHERE id = ?", [JSON.generate(ops.map(&:to_s)), id]) }
+    # Only through Tasks.change_attribute, which audits the change.
+    def set_task_attribute(id, attr)
+      sync { @db.execute("UPDATE tasks SET attribute = ? WHERE id = ?", [JSON.generate(attr.map(&:to_s)), id]) }
+    end
 
     # How many tasks were asked for in the session since `since` (an
     # ISO8601 time: when the input it is answering came).
@@ -902,7 +906,7 @@ module Mio
     def task_row(h)
       r = row(h)
       return nil unless r
-      %w[content url_sources history state].each { r[_1] = r[_1] && JSON.parse(r[_1]) }
+      %w[content url_sources attribute state].each { r[_1] = r[_1] && JSON.parse(r[_1]) }
       r
     end
 

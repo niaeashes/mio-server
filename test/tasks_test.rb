@@ -200,10 +200,11 @@ class TasksTest < Minitest::Test
   # from the start. Its input (the task) is its session's first record,
   # written when it first starts.
   def test_a_task_is_queued_with_its_job
-    task = @db.add_task(content: { "question" => "q" }, history: %i[declassified_read])
+    declassified = %i[declassified_read]
+    task = @db.add_task(content: { "question" => "q" }, attribute: declassified)
     assert_equal "queued", task["status"]
     assert task["session"]
-    assert_equal %i[declassified_read], @db.task_history(task["id"])
+    assert_equal declassified, @db.task_attribute(task["id"])
     job = @db.jobs.claim
     assert_equal [task["id"], task["session"], "middle"], job.values_at("task_id", "session", "priority")
     task_worker(FakeLLM.new(answer("a")), mindsets: StoreOf.new([WEB_READING])).run(job)
@@ -322,8 +323,9 @@ class TasksTest < Minitest::Test
     assert_includes t.call("ask_user", { "question" => "q" }, { mindset: "chat" }), "cannot be used now"
     assert_includes t.call("ask_user", { "question" => "q" }, { mindset: ASKER }), "only in a task's job"
     leaky = Mio::Mindsets::Mindset.new(name: "leaky", tools: %w[ask_user web_fetch], toolsets: [TAVILY.toolset])
-    assert_match "external_query cannot be done after internal_read",
-                 Mio::Flow.denial(leaky.ops_for("ask_user"), leaky.ops_for("web_search"), llm: :internal)
+    asked = Mio::Flow.after(Mio::Flow::NOTHING, leaky.ops_for("ask_user"))
+    assert_match "external_query cannot be done in internal_read",
+                 Mio::Flow.denial(asked, leaky.ops_for("web_search"), llm: :internal)
   end
 
   # --- the whole round ---------------------------------------------------------
@@ -419,8 +421,8 @@ class TasksTest < Minitest::Test
   # Mio's, whatever its Mindset; it may still write inside.
   def test_a_task_that_read_pages_changes_nothing_of_mios
     m = Mio::Mindsets::Mindset.new(name: "m", tools: %w[web_fetch save_toolset save_mindset start_task get_task])
-    read = m.ops_for("web_fetch", { "url" => "https://w.example/" }, { given: ["https://w.example/"] })
-    assert_match "meta_write cannot be done after external_fetch", Mio::Flow.denial(read, m.ops_for("save_mindset"), llm: :internal)
+    read = Mio::Flow.after(Mio::Flow::NOTHING, m.ops_for("web_fetch", { "url" => "https://w.example/" }, { given: ["https://w.example/"] }))
+    assert_match "meta_write cannot be done in external_fetch", Mio::Flow.denial(read, m.ops_for("save_mindset"), llm: :internal)
     assert_nil Mio::Flow.denial(read, m.ops_for("start_task"), llm: :internal)
   end
 
