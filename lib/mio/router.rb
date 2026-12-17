@@ -94,7 +94,7 @@ module Mio
       fn = call["function"] || {}
       args = fn["arguments"]
       args = OpenAICompatible.parse_arguments(args) unless args.is_a?(Hash)
-      { "id" => call["id"] || "call_#{SecureRandom.hex(6)}", "type" => "function",
+      { "id" => Tool.call_id, "type" => "function",
         "function" => { "name" => fn["name"].to_s, "arguments" => args } }
     end
   end

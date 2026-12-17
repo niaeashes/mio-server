@@ -518,13 +518,13 @@ module Mio
       r["role"] == "tool" && (r["name"] == "ask_user" || (r["name"] == "request_credential" && r["speaker"] == Setup::SPEAKER))
     end
 
-    # What every call goes through before its tool prepares it: an id, and
-    # its arguments read as a Hash.
+    # What every call goes through before its tool prepares it: an id of
+    # its own (Tool.call_id), and its arguments read as a Hash.
     def normalize_call(call)
       fn = call["function"] || {}
       args = fn["arguments"]
       args = OpenAICompatible.parse_arguments(args) unless args.is_a?(Hash)
-      { "id" => call["id"] || "call_#{SecureRandom.hex(6)}", "function" => { "name" => fn["name"].to_s, "arguments" => args } }
+      { "id" => Tool.call_id, "function" => { "name" => fn["name"].to_s, "arguments" => args } }
     end
 
     PREVIOUS_SESSION_EXCERPT = 60

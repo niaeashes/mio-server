@@ -51,11 +51,14 @@ class OpenAICompatibleTest < Minitest::Test
     assert_includes llm.bodies[1]["messages"].last["content"], old["content"]
 
     assert_equal %w[medium medium medium], llm.bodies.map { _1["reasoning_effort"] }
-    # The tool call goes back with JSON-string arguments, its result with the call's id.
+    # The tool call goes back with JSON-string arguments and the id Mio gave
+    # it (not the endpoint's), its result with the same id.
     sent = llm.bodies[1]["messages"]
-    assert_equal({ "id" => "call_a", "type" => "function", "function" => { "name" => "search_history", "arguments" => '{"query":"tomorrow weather"}' } },
+    id = sent[-2]["tool_calls"].first["id"]
+    refute_equal "call_a", id
+    assert_equal({ "id" => id, "type" => "function", "function" => { "name" => "search_history", "arguments" => '{"query":"tomorrow weather"}' } },
                  sent[-2]["tool_calls"].first)
-    assert_equal "call_a", sent[-1]["tool_call_id"]
+    assert_equal id, sent[-1]["tool_call_id"]
     assert_equal "tool", sent[-1]["role"]
     # Every request starts with the same system prompt and tools.
     assert_equal 1, llm.bodies.map { [_1["messages"].first, _1["tools"]] }.uniq.size
