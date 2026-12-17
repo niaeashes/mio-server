@@ -247,7 +247,7 @@ module Mio
                         max_tool_steps: steps, timeout_seconds: timeout, description:)
         runs_on = llm&.to_s || @default_llm
         kind = @llms[runs_on.to_s] == "private" ? :internal : :external
-        if (op = m.may.find { Flow.denial([], [_1], llm: kind) })
+        if (op = m.may.find { Flow.denial(Flow::NOTHING, [_1], llm: kind) })
           raise ArgumentError, "llm: its tools may do #{op}, which needs an endpoint marked data: private in mio.yml " \
                                "(#{@llms.select { _2 == "private" }.keys.join(", ").then { _1.empty? ? "none is" : _1 }})"
         end

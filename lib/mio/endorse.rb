@@ -2,11 +2,11 @@ require "securerandom"
 
 module Mio
   # Whether what came back from outside may be taken in as endorsed
-  # (Flow.endorse: external_query -> endorsed_query), so that a task may
-  # still change Mio's settings after reading it. The judgment is this one
-  # function; what it looks for can be made better without changing who
-  # relies on it. For now it refuses text that reads as written to steer
-  # a model rather than to inform a reader.
+  # (Flow.endorse: the task's external_query becomes endorsed_query), so
+  # that a task may still change Mio's settings after reading it. The
+  # judgment is this one function; what it looks for can be made better
+  # without changing who relies on it. For now it refuses text that reads
+  # as written to steer a model rather than to inform a reader.
   #
   # What it lets in is still given in an envelope: marked where it starts
   # and ends (with a mark the text cannot know in advance), and as

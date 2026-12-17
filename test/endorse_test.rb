@@ -29,9 +29,14 @@ class EndorseTest < Minitest::Test
     refute_equal a[/\h{8}/], E.envelope("text", source: "x")[/\h{8}/]
   end
 
-  # An endorsed query still sends a query outside: not after the user's data was read.
+  # try_toolset sends a query outside: not after the user's data was read;
+  # once Endorse let in what came back, a setup may still save.
   def test_an_endorsed_query_still_may_not_carry_what_was_read
-    assert_includes Mio::Flow.denial(%i[internal_read], %i[endorsed_query], llm: :internal), "cannot be done after internal_read"
-    assert_nil Mio::Flow.denial(%i[endorsed_query], %i[meta_write], llm: :internal)
+    f = Mio::Flow
+    ops = Mio::Tool.find("try_toolset").ops_for({})
+    assert_includes f.denial(%i[internal_read], ops, llm: :internal), "cannot be done in internal_read"
+    tried = f.after(f::NOTHING, ops)
+    assert_includes f.denial(tried, %i[meta_write], llm: :internal), "cannot be done in external_query"
+    assert_nil f.denial(f.endorse(tried), %i[meta_write], llm: :internal)
   end
 end

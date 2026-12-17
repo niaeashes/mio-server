@@ -3,13 +3,12 @@ require_relative "privacy"
 
 module Mio
   # Whether what the inside wrote may cross as declassified
-  # (Flow.declassify: internal_read -> declassified_read), as if it held
-  # nothing of the users': taken in by a task that may then query outside,
-  # or given to an endpoint not marked private. The judgment is this one
-  # function, as Endorse's is for what comes in; what it looks at can grow
-  # without changing who relies on it. For now it looks at one thing,
-  # privacy (Privacy), with fixed rules. Only it may declassify, never a
-  # model.
+  # (Flow.declassify: the task's internal_read becomes declassified_read),
+  # as if it held nothing of the users': taken in by a task that may then
+  # query outside, or given to an endpoint not marked private. The
+  # judgment is this one function, as Endorse's is for what comes in; what
+  # it looks at can grow without changing who relies on it. For now it
+  # looks at one thing, privacy (Privacy), with fixed rules.
   module Declassify
     # Why the texts may not be declassified, or nil when they may. Each is
     # read as written and percent-decoded (a URL's query and fragment too).

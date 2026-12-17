@@ -20,9 +20,12 @@ module Mio
   # - llm_denied: Flow stopped a task's job before its LLM was given it
   #   (Agent#check_llm).
   # - declassify: whether what a task was given may cross (TaskDesk#create).
+  # - attribute_changed: a task's Attribute (Flow) moved on, from what to
+  #   what and by what: created, tool_call, declassify or endorse
+  #   (Tasks.change_attribute).
   module Audit
     KINDS = %w[credential_requested credential_set credential_revoked credential_declined credential_used
-               tool_denied llm_denied declassify].freeze
+               tool_denied llm_denied declassify attribute_changed].freeze
 
     # Appends one row. where: session / task / tool_call, over the
     # context's.
