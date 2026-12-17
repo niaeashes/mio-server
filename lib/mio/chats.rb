@@ -131,9 +131,11 @@ module Mio
     # until the chat running then (a new one if none is alive) fetches it.
     # Callable from anywhere. kind: task_finished / task_question /
     # credential_requested / credential_set / credential_revoked; body: a
-    # JSON object.
-    def post_event(kind, body)
-      event = @db.add_event(kind, body)
+    # JSON object. call: the id of the tool call that posts it, when a tool
+    # does, so that its tool can find it (DB#events_of_call); the chat is
+    # not given it.
+    def post_event(kind, body, call: nil)
+      event = @db.add_event(kind, body, tool_call_id: call)
       @mutex.synchronize { @db.jobs.wake(open, chat: true) }
       @logger&.info("event #{event["id"]} (#{kind}) posted")
       @on_input.call
