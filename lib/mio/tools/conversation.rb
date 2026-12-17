@@ -7,6 +7,11 @@ module Mio
     MAX_OPTIONS = 6
     OPTION_NAME = /\A[a-z0-9][a-z0-9_-]{0,39}\z/
 
+    # The result of an ask_choice the users answered by writing instead
+    # of choosing (their message follows it).
+    NOT_CHOSEN = "Not chosen: the user wrote a message instead (it follows).\n" +
+                 for_users("answer their message; ask again only if it still needs their choice.")
+
     Tool.define "reply", status: "Replying", ops: %i[internal_write], chat_only: true,
       description: "Sends a message to the users now, and your turn goes on. Use it only for a few words before something you go on to do " \
                    "in this turn (\"I'll look that up now\"), then call the tool that does it. A question to them, or anything that closes " \
@@ -40,7 +45,8 @@ module Mio
           why: { type: "string", description: "Why you recommend it, in a sentence (with recommended)" },
         },
         required: %w[question options],
-      } do |args, context|
+      },
+      resume: ->(_args, context) { choice_resumed(context) } do |args, context|
       ask_choice(args, context)
     end
 
@@ -72,5 +78,13 @@ module Mio
       return "Error: recommended: the name of one of the options" unless rec.empty? || names.include?(rec)
       AWAIT
     end
+
+    # It waits until the users choose (Chats#choose gives the result); a
+    # message they wrote after it closes it instead (NOT_CHOSEN).
+    def choice_resumed(context) = self.class.written_after?(context[:records], context[:record_id]) ? NOT_CHOSEN : AWAIT
+
+    # Whether the users wrote in the session (its records) after the record
+    # of this id.
+    def self.written_after?(records, id) = records.any? { _1["role"] == "user" && _1["id"] > id }
   end
 end

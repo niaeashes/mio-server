@@ -161,8 +161,8 @@ class SessionsTest < Minitest::Test
   end
 
   # After a restart (the jobs were in memory), the queue is made again from
-  # the tasks and the records: what has input left runs, what waits for the
-  # users does not.
+  # the tasks and the records: what has input left runs, and a task with a
+  # call left open too: its tool says whether it still waits (TasksTest).
   def test_a_restart_queues_again_what_has_input_left
     say(@chats, "Hi") # the chat, cut off before it answered
     asked = @db.add_task(content: { "question" => "Asks the users" })
@@ -177,11 +177,10 @@ class SessionsTest < Minitest::Test
     @db.instance_variable_set(:@jobs, Mio::Jobs.new(@db)) # a new process: no jobs
     hours_pass(3) # even when the chat's life is over by then
     Mio::Workers.new([], db: @db, hub: @hub, chats: @chats).start
-    assert_equal [@db.latest_chat_session, queued["session"]].sort,
-                 [@db.jobs.get(@db.latest_chat_session), @db.jobs.get(queued["session"])].map { _1["session"] }.sort
-    assert_nil @db.jobs.get(asked["session"]) # it waits for the users
+    assert_equal [@db.latest_chat_session, asked["session"], queued["session"]].sort,
+                 [@db.latest_chat_session, asked["session"], queued["session"]].map { @db.jobs.get(_1)["session"] }.sort
     assert_nil @db.jobs.get(done["session"])
-    assert_equal({ "running" => 0, "queued" => 2 }, @db.jobs.counts)
+    assert_equal({ "running" => 0, "queued" => 3 }, @db.jobs.counts)
   end
 
   # A session joined that was cut off in a tool call is closed too, or every

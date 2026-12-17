@@ -184,14 +184,15 @@ module Mio
         publish_status
       end
       return if chat
-      call = Records.awaited_call(@db.session_records([session]))
-      call ? await(job, call) : finish(job, task)
+      # A call left open after a run is one that waits (Agent#resume_calls).
+      Records.open_calls(@db.session_records([session])).empty? ? finish(job, task) : await(job)
     end
 
-    # A task's job that asked the users: it waits until their answer comes
-    # as the call's result (Tools#answer_task, Setup), then runs on from its
-    # records; queued at once when it came while the job ran.
-    def await(job, _call)
+    # A task's job with a call that waits (for the users: ask_user,
+    # request_credential): it waits until the call's result comes
+    # (Tools#answer_task, Setup), then runs on from its records; queued at
+    # once when it came while the job ran.
+    def await(job)
       status = @jobs.rest(job["session"]) { Records.input_left?(@db.session_records([job["session"]])) }
       @logger.info("session #{job["session"]} #{status == "queued" ? "has its answer already" : "waits for the users' answer"}")
       (@pool || self).wake if status == "queued"
@@ -265,7 +266,7 @@ module Mio
       awaiting = nil
       status = @jobs.rest(session) do
         records = @db.session_records([session])
-        awaiting = Records.awaited_call(records)
+        awaiting = Records.open_calls(records).any?
         Records.input_left?(records) || (!awaiting && @db.pending_events?)
       end
       @logger.info("session #{session} #{status == "queued" ? "has input left" : awaiting ? "waits for the users' choice" : "waits"}")

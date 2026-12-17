@@ -63,7 +63,9 @@ module Mio
         type: "object",
         properties: { question: { type: "string", description: "The question, with what they need to answer it" } },
         required: %w[question],
-      } do |args, context|
+      },
+      # Its result is the users' answer (answer_task); a task's job waits for it.
+      resume: ->(_args, context) { context[:task_id] ? AWAIT : nil } do |args, context|
       ask_user(args, context)
     end
 
@@ -299,8 +301,8 @@ module Mio
     # The ask_user call the task's job waits on, or nil.
     def awaited_question(task_id)
       task = @db.task(task_id) or return nil
-      call = task["session"] && Records.awaited_call(@db.session_records([task["session"]]))
-      call if call&.dig("function", "name") == "ask_user"
+      return nil unless task["session"]
+      Records.open_calls(@db.session_records([task["session"]])).find { _1.dig("function", "name") == "ask_user" }
     end
   end
 end

@@ -12,9 +12,11 @@ module Mio
   # Each tool is defined (Tool.define) with the code it runs, in
   # lib/mio/tools/; it returns plain text for a "tool" message.
   class Tools
-    # What ask_choice / ask_user / request_credential give when their call
-    # is to wait for the users: no result now; the result is their answer
-    # (Chats#choose, answer_task) or how the key they entered works (Setup).
+    # What a tool gives when its call is to wait (for the users, say): no
+    # result now. Its tool's resume says, whenever the job runs again,
+    # whether it still waits (Tool). ask_choice / ask_user /
+    # request_credential wait for the users' answer, which is written as
+    # the result (Chats#choose, answer_task, Setup).
     AWAIT = Object.new.freeze
 
     # The labels of a result's second part (docs/writing-guide.md): what to
@@ -85,6 +87,16 @@ module Mio
       instance_exec(args, context, &tool.handler)
     rescue JSON::ParserError
       "Error: the arguments cannot be read as JSON"
+    end
+
+    # What a call with no result comes to as its job runs again (Tool's
+    # resume): its result, AWAIT, or nil (it was cut off: a tool without
+    # resume, one not built in, one the Mindset does not have). context: as
+    # call's, and records (the session's), record_id (the call's record).
+    def resume(name, args, context = {})
+      tool = Tool.find(name)
+      return nil unless tool&.resume && allowed?(name, context[:mindset] || Mindsets::CHAT)
+      instance_exec(args.is_a?(Hash) ? args : {}, context, &tool.resume)
     end
 
     # Whether the job answers a user message (context[:message_id]; a

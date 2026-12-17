@@ -13,8 +13,8 @@ module Mio
   #                     -> queued (input came while it ran, or it was given up: Worker)
   #                     -> failed (the chat only; until new input wakes it)
   #
-  # A session that waits (for input, or for the users' answer to a call:
-  # Records.awaited_call) has no job; new input makes one (wake).
+  # A session that waits (for input, or for the result of a call that
+  # waits: Records.open_calls) has no job; new input makes one (wake).
   #
   # A job's priority: high (the user's chat), middle (a task's), low
   # (reserved: scheduled work). See Worker.
@@ -129,15 +129,11 @@ module Mio
       @mutex.synchronize { @jobs.values.count { _1["kind"] == "task" && %w[queued running].include?(_1["status"]) } }
     end
 
-    # At startup: the tasks that have not ended are queued again, unless
-    # they wait for the users' answer (Records.awaited_call). The chat is
+    # At startup: the tasks that have not ended are queued again, those
+    # with a call left open too: its tool says whether it still waits (a
+    # job that waits rests at once) or was cut off (Agent). The chat is
     # Chats#nudge's.
-    def restore
-      @db.open_tasks.each do |t|
-        next if Records.awaited_call(@db.session_records([t["session"]]))
-        wake(t["session"])
-      end
-    end
+    def restore = @db.open_tasks.each { wake(_1["session"]) }
 
     private
 

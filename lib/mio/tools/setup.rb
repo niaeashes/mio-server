@@ -19,7 +19,9 @@ module Mio
           replace: { type: "boolean", description: "The one that is set does not work (the service refused it): ask for a new one (optional)" },
         },
         required: %w[name about url],
-      } do |args, context|
+      },
+      # A task's job waits for what the user did with it (Setup gives it).
+      resume: ->(_args, context) { context[:task_id] ? AWAIT : nil } do |args, context|
       request_credential(args, context)
     end
 
