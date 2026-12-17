@@ -60,7 +60,8 @@ class AgentTest < Minitest::Test
     assert_equal %w[user assistant tool assistant tool assistant], @db.session_records([session]).map { _1["role"] }
     records = @db.session_records([session])
     assert_equal "search_history", records[1]["tool_calls"][0]["function"]["name"]
-    assert_equal records[1]["tool_calls"][0]["id"], records[2]["tool_call_id"] # an id is given when the model gives none
+    assert_equal records[1]["tool_calls"][0]["id"], records[2]["tool_call_id"]
+    assert_match(/\A\h{8}-\h{4}-7\h{3}-\h{4}-\h{12}\z/, records[2]["tool_call_id"]) # its own id (UUIDv7)
     assert_equal "search_history", records[2]["name"]
     assert_equal [true, false, false, false, false, true], records.map { Mio::Records.said_in_chat?(_1) }
     # Each was published as it was added (the user's message by Chats).
@@ -122,6 +123,16 @@ class AgentTest < Minitest::Test
     assert_includes names.(@tools.definitions("chat")), "start_task"
     assert_includes @tools.call("web_search", { "query" => "x" }), "unknown tool"
     refute_match(/web_search|web_fetch/, Mio::Agent::RULES)
+  end
+
+  # The ids a model gives may repeat: each call gets one of its own.
+  def test_each_call_gets_an_id_of_its_own
+    say(@chats, "Look back")
+    again = { "message" => { "content" => "", "tool_calls" => [{ "id" => "call_0", "function" => { "name" => "read_messages", "arguments" => {} } }] } }
+    agent(FakeLLM.new(again, again, answer("Done."))).run(claim)
+    ids = @db.session_records([session]).filter_map { _1["tool_call_id"] }
+    assert_equal 2, ids.uniq.size
+    refute_includes ids, "call_0"
   end
 
   # No checkpoint: the record is where the job stands.
