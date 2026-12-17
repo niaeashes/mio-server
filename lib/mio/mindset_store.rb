@@ -13,10 +13,10 @@ module Mio
     # does not exist yet.
     #
     # Front matter: description, tools (built-in ones, by name), toolsets
-    # (the user's active HTTP and MCP toolsets, by name), llm,
-    # max_tool_steps, timeout_seconds (and who made / last changed it,
-    # when); the body is the prompt. A file that fails the checks is
-    # listed with its error and never used.
+    # (the user's active HTTP and MCP toolsets, by name), max_tool_steps,
+    # timeout_seconds (and who made / last changed it, when); the body is
+    # the prompt. A file that fails the checks is listed with its error and
+    # never used.
     #
     # One that passes them has a status, which only code writes (not a
     # field a user or a model gives): ready, or pending (pending: why). It
@@ -27,12 +27,9 @@ module Mio
     # one with no tools, is pending whatever its file says. A file with no
     # status is taken as ready, with that same look.
     #
-    # Its prompt goes to its llm with every job, so it must be one that may
-    # be declassified (Declassify), like a task's content. Its llm is one
-    # of mio.yml's llms, which only the user writes; one whose tools may do
-    # what that endpoint may never be given (Flow: reading the user's data
-    # needs one marked data: private) is refused, as its job could never do
-    # it.
+    # Its prompt goes to the model with every job, so it must be one that
+    # may be declassified (Declassify), like a task's content. Which
+    # endpoint that is, is not the Mindset's to say (agent.llm).
     class Store
       NAME = /\A[a-z][a-z0-9-]{1,39}\z/
       # The built-in ones, and the router's answer when none fits.
@@ -42,8 +39,8 @@ module Mio
       MAX_TOOL_STEPS = 20
       MAX_TIMEOUT_SECONDS = 3600
       # What a user gives (the app), besides the name.
-      FIELDS = %w[description prompt tools toolsets llm max_tool_steps timeout_seconds].freeze
-      META_KEYS = %w[description tools toolsets llm max_tool_steps timeout_seconds created_by created_at updated_by updated_at
+      FIELDS = %w[description prompt tools toolsets max_tool_steps timeout_seconds].freeze
+      META_KEYS = %w[description tools toolsets max_tool_steps timeout_seconds created_by created_at updated_by updated_at
                      status pending].freeze
 
       attr_reader :dir
@@ -51,28 +48,22 @@ module Mio
       # it cannot be used yet (Setup#readiness). nil: every one is ready.
       attr_accessor :readiness
 
-      # llms: {name => "private" / "public"}, mio.yml's llms and their data
-      # (a Mindset may name only those). default_llm: the one a Mindset
-      # that names none runs on (agent.llm). privacy: Privacy, for the
-      # private terms (nil: not checked). toolsets: {name => Toolset}, the
-      # user's it may name, or a callable giving them (approved later).
-      def initialize(dir, llms:, default_llm: nil, privacy: nil, clock: -> { Time.now }, toolsets: {}, readiness: nil)
+      # privacy: Privacy, for the private terms (nil: not checked).
+      # toolsets: {name => Toolset}, the user's it may name, or a callable
+      # giving them (approved later).
+      def initialize(dir, privacy: nil, clock: -> { Time.now }, toolsets: {}, readiness: nil)
         @dir = dir
         @readiness = readiness
-        @llms = llms
-        @default_llm = default_llm
         @toolsets = toolsets
         @privacy = privacy
         @clock = clock
       end
 
-      # What a Mindset may name: built-in tools, the user's active toolsets
-      # and llms.
+      # What a Mindset may name: built-in tools and the user's active
+      # toolsets.
       def tool_names = Mindsets.definable_tools
 
       def toolset_names = toolsets.keys
-
-      def llm_names = @llms.keys
 
       # The first time only (no directory yet): the defaults. A default the
       # user removed later is not brought back.
@@ -177,8 +168,7 @@ module Mio
         unknown = f.keys - FIELDS - ["name"]
         raise ArgumentError, "unknown fields: #{unknown.join(", ")}" unless unknown.empty?
         meta = { "description" => f["description"].to_s.gsub(/\s+/, " ").strip, "tools" => f["tools"] || [],
-                 "toolsets" => f["toolsets"] || [],
-                 "llm" => blank(f["llm"]), "max_tool_steps" => f["max_tool_steps"], "timeout_seconds" => f["timeout_seconds"] }
+                 "toolsets" => f["toolsets"] || [], "max_tool_steps" => f["max_tool_steps"], "timeout_seconds" => f["timeout_seconds"] }
                .merge(stamps).compact
         prompt = f["prompt"].to_s.strip
         m = build(name, meta, prompt)
@@ -204,13 +194,10 @@ module Mio
         empty && "toolset #{empty.name} has no tools yet"
       end
 
-      def blank(v) = v.to_s.strip.empty? ? nil : v.to_s.strip
-
       def entry(name)
         meta, prompt = parse(name)
         return nil unless meta
         e = { "name" => name, "description" => meta["description"], "tools" => meta["tools"], "toolsets" => meta["toolsets"],
-              "llm" => meta["llm"],
               "max_tool_steps" => meta["max_tool_steps"], "timeout_seconds" => meta["timeout_seconds"],
               "created_by" => meta["created_by"], "created_at" => meta["created_at"],
               "updated_by" => meta["updated_by"], "updated_at" => meta["updated_at"], "prompt" => prompt }
@@ -236,22 +223,13 @@ module Mio
         tools = names_in(meta, "tools", tool_names)
         available = toolsets
         sets = names_in(meta, "toolsets", available.keys)
-        llm = meta["llm"]
-        raise ArgumentError, "llm: #{llm} is not in mio.yml's llms" unless llm.nil? || @llms.key?(llm.to_s)
         steps = limit(meta, "max_tool_steps", MAX_TOOL_STEPS)
         timeout = limit(meta, "timeout_seconds", MAX_TIMEOUT_SECONDS)
         if @privacy && (reason = Declassify.denial([prompt, description], privacy: @privacy))
           raise ArgumentError, "it contains something that must not go outside (#{reason})"
         end
-        m = Mindset.new(name:, prompt:, tools:, toolsets: sets.map { available.fetch(_1) }, llm: llm&.to_s,
-                        max_tool_steps: steps, timeout_seconds: timeout, description:)
-        runs_on = llm&.to_s || @default_llm
-        kind = @llms[runs_on.to_s] == "private" ? :internal : :external
-        if (op = m.may.find { Flow.denial(Flow::NOTHING, [_1], llm: kind) })
-          raise ArgumentError, "llm: its tools may do #{op}, which needs an endpoint marked data: private in mio.yml " \
-                               "(#{@llms.select { _2 == "private" }.keys.join(", ").then { _1.empty? ? "none is" : _1 }})"
-        end
-        m
+        Mindset.new(name:, prompt:, tools:, toolsets: sets.map { available.fetch(_1) }, max_tool_steps: steps,
+                    timeout_seconds: timeout, description:)
       end
 
       # The names meta[key] gives, each one of these.

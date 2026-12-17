@@ -43,7 +43,7 @@ class ToolsetStoreTest < Minitest::Test
     @db = Mio::DB.new(":memory:")
     @dir = Dir.mktmpdir
     @toolsets = H::Store.new(File.join(@dir, "toolsets"), builtin_tools: Mio::Tool.names)
-    @mindsets = Mio::Mindsets::Store.new(File.join(@dir, "mindsets"), llms: { "local" => "private" },
+    @mindsets = Mio::Mindsets::Store.new(File.join(@dir, "mindsets"),
                                          toolsets: -> { @toolsets.active_all.to_h { [_1.name, _1.toolset] } })
   end
 
@@ -168,10 +168,10 @@ class ToolsetStoreTest < Minitest::Test
     @toolsets.approve("tavily", by: "Ken")
 
     inside = @mindsets.create("mail-digest", { "description" => "Sums up the day's mail", "prompt" => "Sum it up.",
-                                               "toolsets" => %w[mailbox], "llm" => "local" })
+                                               "toolsets" => %w[mailbox] })
     assert_equal %w[internal_read external_fetch], inside["may"]
     # Beside a search, it may be made: its job may not search once it has read the mail (Flow).
-    both = @mindsets.create("mail-digest2", { "description" => "d", "prompt" => "p", "toolsets" => %w[mailbox tavily], "llm" => "local" })
+    both = @mindsets.create("mail-digest2", { "description" => "d", "prompt" => "p", "toolsets" => %w[mailbox tavily] })
     assert_equal %w[internal_read external_fetch external_query], both["may"]
     assert_equal %i[external_query], H.new(YAML.safe_load(WEATHER.sub("ops: [external_query]\n", ""))).ops
   end

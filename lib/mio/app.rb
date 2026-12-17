@@ -363,11 +363,11 @@ module Mio
     def mindset_name(req) = Rack::Utils.unescape_path(req.path_info[%r{\A/api/mindsets/([^/]+)\z}, 1]).dup.force_encoding(Encoding::UTF_8)
 
     def mindsets_json
-      return { mindsets: [], tools: [], toolsets: [], llms: [] } unless @mindsets
-      { mindsets: @mindsets.list, tools: @mindsets.tool_names, toolsets: @mindsets.toolset_names, llms: @mindsets.llm_names }
+      return { mindsets: [], tools: [], toolsets: [] } unless @mindsets
+      { mindsets: @mindsets.list, tools: @mindsets.tool_names, toolsets: @mindsets.toolset_names }
     end
 
-    # POST {name, description, prompt, tools?, toolsets?, llm?, max_tool_steps?,
+    # POST {name, description, prompt, tools?, toolsets?, max_tool_steps?,
     # timeout_seconds?} makes one (201); PUT the same without name replaces
     # what it is (a field left out is unset). 422 with why, when it does
     # not pass or the name is taken.
