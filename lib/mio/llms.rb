@@ -3,7 +3,9 @@ module Mio
   # chooses which of them an inference runs on. An inference needs one
   # that may be given what it is given: the kinds Flow allows
   # (Flow.llm_kinds). An endpoint marked data: private is internal; any
-  # other, external. For now the first in the file's order that may.
+  # other, external. The one the conversation ran on before, when it may
+  # (what was sent to it is cached there); else, for now, the first in
+  # the file's order that may.
   class LLMs
     # No endpoint may be given it.
     class None < StandardError; end
@@ -15,7 +17,7 @@ module Mio
     def self.single(endpoint) = Single.new(endpoint)
 
     Single = Data.define(:endpoint) do
-      def for(_kinds) = endpoint
+      def for(_kinds, previous: nil) = endpoint
     end
 
     # configs: [Config::LLM], in the file's order. build: call(Config::LLM)
@@ -28,8 +30,11 @@ module Mio
     end
 
     # The endpoint for an inference that may go to these kinds, or None.
-    def for(kinds)
-      config = @configs.find { kinds.include?(self.class.kind(_1)) }
+    # previous: the name of the one the conversation ran on before (nil:
+    # none).
+    def for(kinds, previous: nil)
+      may = @configs.select { kinds.include?(self.class.kind(_1)) }
+      config = may.find { _1.name == previous } || may.first
       raise None, "no endpoint in llms may be given it (only an #{kinds.join(" or ")} one may)" unless config
       @mutex.synchronize { @endpoints[config.name] ||= @build.call(config) }
     end

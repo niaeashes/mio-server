@@ -425,6 +425,12 @@ module Mio
       end
     end
 
+    # The endpoint (llms' name) of the session's last inference at this
+    # stage, or nil.
+    def last_llm(session, stage:)
+      sync { @db.get_first_value("SELECT llm FROM inferences WHERE session = ? AND stage = ? ORDER BY id DESC LIMIT 1", [session, stage]) }
+    end
+
     # Every inference, or a session's, in id order.
     def inferences(session: nil)
       sync do
