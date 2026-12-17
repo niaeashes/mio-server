@@ -104,7 +104,6 @@ tools:
    - description: Looks things up on the Web: searches, reads the pages it finds, and answers with the URLs it used
    - tools: web_fetch
    - toolsets: the web search toolset (the one saved in step 3, or the one that was there already)
-   - llm: leave it out
    - prompt:
 
      Answer the task's question from the Web.

@@ -10,8 +10,7 @@ class RecipesTest < Minitest::Test
     @toolsets = Mio::HTTPToolset::Store.new(File.join(@dir, "toolsets"), builtin_tools: Mio::Tool.names)
     @credentials = Mio::Credentials::Store.new(db: @db, cipher: Mio::Credentials::Cipher.new("k" * 32),
                                                slots: -> { @toolsets.active_all.filter_map(&:slot) })
-    @mindsets = Mio::Mindsets::Store.new(File.join(@dir, "mindsets"), llms: { "local" => "private", "cloud" => "public" },
-                                         default_llm: "local",
+    @mindsets = Mio::Mindsets::Store.new(File.join(@dir, "mindsets"),
                                          toolsets: -> { @toolsets.active_all.to_h { [_1.name, _1.toolset] } })
     @mindsets.seed
     @tools = Mio::Tools.new(db: @db, mindsets: @mindsets, toolsets: @toolsets, credentials: @credentials, chats: chats_for(@db))
@@ -320,11 +319,11 @@ class RecipesTest < Minitest::Test
     @tools.save_mindset(web_research)
     assert_includes @tools.save_mindset(web_research("description" => "Searches the Web")), "Saved Mindset web-research"
     assert_equal "Searches the Web", @mindsets.read("web-research")["description"]
-    # The checks are the Store's: the user's data on an endpoint not marked private is refused.
-    out = @tools.save_mindset(web_research("name" => "bad", "tools" => %w[read_messages], "llm" => "cloud"))
-    assert_includes out, "Error: llm: its tools may do internal_read"
+    # An endpoint is not the Mindset's to name: save_mindset takes none.
+    out = @tools.save_mindset(web_research("name" => "other", "tools" => %w[read_messages]).merge("llm" => "cloud"))
+    assert_includes out, "Saved Mindset other"
+    refute @mindsets.read("other").key?("llm")
     assert_includes @tools.save_mindset(web_research("name" => "chat")), "Error: name: chat is built in"
-    assert_nil @mindsets.read("bad")
   end
 
   def names(defs) = Array(defs).map { _1.dig(:function, :name) }

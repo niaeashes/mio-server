@@ -14,7 +14,7 @@ llms:
     url: https://api.together.xyz/v1
     model: meta-models/Muse-Glimmer-30B
     api_key_env: TOGETHER_API_KEY
-    data: public                 # tasks' outside jobs only (a mindset's llm)
+    data: public                 # cannot be agent.llm, which every job runs on
     timeout: 180
     reasoning_effort: medium     # calls with thinking (jobs); empty means do not send
     rewrite_reasoning_effort:   # calls without thinking (routing)

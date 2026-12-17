@@ -117,22 +117,6 @@ class FlowTest < Minitest::Test
     assert_equal 0, woken
   end
 
-  # A task that holds the user's data does not run on an endpoint not
-  # marked private: it fails before anything is sent.
-  def test_a_task_holding_the_users_data_needs_an_internal_llm
-    reader = Mio::Mindsets::Mindset.new(name: "reader", description: "Reads pages", tools: %w[web_fetch], llm: "cloud")
-    llm, id = run_as(reader, answer("Done"), attribute: %i[internal_read])
-    assert_empty llm.requests
-    assert_equal "failed", @db.task(id)["status"]
-    assert_includes @db.task(id)["error"], "this task is in internal_read"
-    denied = @db.audit(kind: "llm_denied")
-    assert_equal [id], denied.map { _1["task_id"] }
-    assert_equal ["reader", "external", ["internal_read"]], denied.first["detail"].values_at("mindset", "llm", "attribute")
-    refute_nil denied.first["session"]
-    llm, id = run_as(reader, answer("Done"), attribute: %i[declassified_read])
-    assert_equal [1, "done"], [llm.requests.size, @db.task(id)["status"]]
-  end
-
   # The URL the user gave is fetched as it is; one that a page or a search
   # gave is chosen by the model, so it counts as a query.
   def test_where_a_url_came_from_decides_what_fetching_it_does
@@ -172,14 +156,6 @@ class FlowTest < Minitest::Test
     assert_equal ["internal_read"], @db.task(id)["attribute"]
     refute @db.task(id).key?("history")
     assert_equal [%w[tool_call status]], changes(id).map { _1["detail"].values_at("cause", "tool") }
-  end
-
-  def test_a_call_not_authorized_is_not_run
-    # On an endpoint not marked data: private, the user's data may not come in.
-    records = Mio::Mindsets::Mindset.new(name: "records", description: "Reads the records", tools: %w[status], llm: "cloud")
-    llm, id = run_as(records, tool_call("status", {}), answer("Done"))
-    assert_match "Error: not authorized: internal_read cannot be done here", results(llm).first
-    assert_equal F::NOTHING, @db.task_attribute(id)
   end
 
   # The user's data and the Web in one Mindset: it searches first, then

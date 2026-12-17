@@ -36,13 +36,14 @@ module Mio
     # it; nil: nothing of its own.
     # tools: the built-in tools it has, by name. toolsets: the user's
     # toolsets it has (Toolset).
-    # llm: a name in mio.yml's llms; max_tool_steps, timeout_seconds: limits
-    # of one job. nil: agent.llm, agent.max_tool_steps, no time limit.
-    Mindset = Data.define(:name, :prompt, :tools, :toolsets, :llm, :max_tool_steps, :timeout_seconds, :description) do
-      def initialize(name:, tools: [], toolsets: [], prompt: nil, llm: nil, max_tool_steps: nil, timeout_seconds: nil, description: nil)
+    # max_tool_steps, timeout_seconds: limits of one job. nil:
+    # agent.max_tool_steps, no time limit. The endpoint a job infers with is
+    # not the Mindset's: every job runs on agent.llm.
+    Mindset = Data.define(:name, :prompt, :tools, :toolsets, :max_tool_steps, :timeout_seconds, :description) do
+      def initialize(name:, tools: [], toolsets: [], prompt: nil, max_tool_steps: nil, timeout_seconds: nil, description: nil)
         unknown = tools - Tool.names
         raise ArgumentError, "tools: #{unknown.join(", ")} are not built-in tools" unless unknown.empty?
-        super(name:, prompt:, tools: tools.uniq.freeze, toolsets: toolsets.freeze, llm:, max_tool_steps:, timeout_seconds:, description:)
+        super(name:, prompt:, tools: tools.uniq.freeze, toolsets: toolsets.freeze, max_tool_steps:, timeout_seconds:, description:)
       end
 
       # The toolset a tool of the user's belongs to here, or nil.
@@ -93,7 +94,7 @@ module Mio
     def self.shipped(name)
       meta, prompt = read_file(File.join(DIR, "#{name}.md"))
       Mindset.new(name:, prompt:, description: meta["description"], tools: Array(meta["tools"]),
-                  llm: meta["llm"], max_tool_steps: meta["max_tool_steps"], timeout_seconds: meta["timeout_seconds"])
+                  max_tool_steps: meta["max_tool_steps"], timeout_seconds: meta["timeout_seconds"])
     end
 
     # The user's chat (Chats): one job that lives on, taking in user

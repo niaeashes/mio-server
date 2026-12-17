@@ -40,8 +40,8 @@ module Mio
   #
   # Every job runs with its Mindset (Agent, run by a Worker), which is the
   # boundary: what it sees, the tools it has (the history and the persona
-  # for the chat; the Web for a task's), the endpoint it infers with (its
-  # llm, else agent.llm). A task's job sees its task only.
+  # for the chat; the Web for a task's). Every job infers with agent.llm.
+  # A task's job sees its task only.
   # Every inference is recorded (Inferences::Meter), and so is every log
   # line from the DB on (Logs::Recorder).
   def self.boot(config: nil, logger: Logger.new($stdout))
@@ -62,14 +62,8 @@ module Mio
     hub = Hub.new
     documents = Documents.new(config.documents_dir)
     logger.info("documents: #{config.documents_dir}")
-    logger.info("agent.llm (the chat, and any Mindset that names none): #{config.agent_llm}")
+    logger.info("agent.llm (every job): #{config.agent_llm}")
     llm = Inferences::Meter.new(self.llm(config.llm(config.agent_llm), logger: logger), db: db, name: config.agent_llm, logger: logger)
-    # The endpoints a Mindset may name, by name; without one, agent.llm.
-    llms = Hash.new do |h, name|
-      h[name] = Inferences::Meter.new(self.llm(config.llm(name), logger: logger), db: db, name: name, logger: logger)
-    end
-    llms[config.agent_llm] = llm
-    llm_for = ->(mindset) { llms[mindset.llm || config.agent_llm] }
 
     # --- the Web (web_fetch) ---
     fetcher = Fetcher.new(runtime: config.container_runtime, image: config.fetcher_image,
@@ -83,8 +77,7 @@ module Mio
     privacy = Privacy.new(path: config.private_terms_path, db: db)
     # Made, changed and removed by the user (in the app); the candidates
     # for every job but the chat. The defaults the first time.
-    mindsets = Mindsets::Store.new(config.mindsets_dir, llms: config.llms.to_h { [_1.name, _1.data] }, default_llm: config.agent_llm,
-                                   privacy: privacy,
+    mindsets = Mindsets::Store.new(config.mindsets_dir, privacy: privacy,
                                    toolsets: -> { toolsets.active_all.to_h { [_1.name, _1.toolset] } })
     # Moves the Mindsets' status after their toolsets'; gives a setup
     # waiting for a key what became of it.
@@ -98,12 +91,12 @@ module Mio
     # they are now.
     factory = lambda do |on_status, on_record|
       http = toolsets.active_all.to_h { [_1.name, _1.client(credentials: credentials)] }
-      Agent.new(db: db, llm: llm_for, tools: tools, persona: persona, config: config, logger: logger, on_status: on_status,
+      Agent.new(db: db, llm: llm, tools: tools, persona: persona, config: config, logger: logger, on_status: on_status,
                 on_record: on_record, sessions: sessions, web: WebTools.new(http: http, fetcher: fetcher))
     end
     # Chooses the Mindset of every job but the chat, on the router's
     # endpoint; proposes a recipe when none fits.
-    router = Router.new(llm: llm_for, tools: tools, logger: logger)
+    router = Router.new(llm: llm, tools: tools, logger: logger)
     workers = config.workers.each_with_index.map do |takes, i|
       logger.info("worker-#{i + 1}: takes #{takes.join(", ")}")
       Worker.new(db: db, agent_factory: factory, hub: hub, logger: logger, chats: chats,

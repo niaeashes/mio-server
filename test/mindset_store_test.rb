@@ -8,9 +8,8 @@ class MindsetStoreTest < Minitest::Test
     @dir = Dir.mktmpdir
     @terms = File.join(@dir, "private_terms.txt")
     File.write(@terms, "Sakura Elementary\n")
-    # With the tavily toolset approved; agent.llm is local (private).
-    @store = Mio::Mindsets::Store.new(File.join(@dir, "mindsets"), llms: { "local" => "private", "cloud" => "public" },
-                                      default_llm: "local", privacy: Mio::Privacy.new(path: @terms, db: @db),
+    # With the tavily toolset approved.
+    @store = Mio::Mindsets::Store.new(File.join(@dir, "mindsets"), privacy: Mio::Privacy.new(path: @terms, db: @db),
                                       toolsets: { "tavily" => TAVILY.toolset })
   end
 
@@ -23,20 +22,20 @@ class MindsetStoreTest < Minitest::Test
   def create(name = "price-compare", by: "Emma", **fields) = @store.create(name, PRICE.merge(fields.transform_keys(&:to_s)), by:)
 
   def test_made_changed_and_removed
-    e = create(llm: "cloud", max_tool_steps: 4, timeout_seconds: 300)
+    e = create(max_tool_steps: 4, timeout_seconds: 300)
     assert File.file?(File.join(@dir, "mindsets", "price-compare.md"))
     assert_equal ["price-compare", %w[external_fetch external_query], nil, "Emma", "Emma"],
                  e.values_at("name", "may", "error", "created_by", "updated_by")
     refute @store.list.first.key?("prompt")
     m = @store.get("price-compare")
-    assert_equal ["cloud", 4, 300, %w[web_fetch web_search]], [m.llm, m.max_tool_steps, m.timeout_seconds, m.tool_names]
+    assert_equal [4, 300, %w[web_fetch web_search]], [m.max_tool_steps, m.timeout_seconds, m.tool_names]
     assert_equal [m], @store.all
     assert_includes assert_raises(ArgumentError) { create }.message, "taken"
 
     # A change replaces every field: one left out is unset.
     changed = @store.update("price-compare", PRICE.merge("prompt" => "List two shops.", "toolsets" => []), by: "Ken")
-    assert_equal ["List two shops.", %w[web_fetch], [], nil, "Emma", "Ken"],
-                 changed.values_at("prompt", "tools", "toolsets", "llm", "created_by", "updated_by")
+    assert_equal ["List two shops.", %w[web_fetch], [], "Emma", "Ken"],
+                 changed.values_at("prompt", "tools", "toolsets", "created_by", "updated_by")
     assert_nil @store.update("nothing-here", PRICE, by: "Ken")
     # One that does not pass leaves the file as it was.
     assert_raises(ArgumentError) { @store.update("price-compare", PRICE.merge("toolsets" => %w[nope]), by: "Ken") }
@@ -58,7 +57,7 @@ class MindsetStoreTest < Minitest::Test
       { "tools" => %w[nope] } => "cannot be used",
       { "tools" => %w[reply] } => "cannot be used", # the chat's own
       { "tools" => "web_fetch" } => "a list of names",
-      { "llm" => "elsewhere" } => "not in mio.yml",
+      { "llm" => "local" } => "unknown fields", # the endpoint is not the Mindset's
       { "max_tool_steps" => 0 } => "max_tool_steps",
       { "max_tool_steps" => "3" } => "max_tool_steps",
       { "timeout_seconds" => 99_999 } => "timeout_seconds",
@@ -86,16 +85,15 @@ class MindsetStoreTest < Minitest::Test
     assert_includes @store.list.first["error"], "nope cannot be used"
   end
 
-  # The user's data (the records, one day a mailbox): only on an endpoint
-  # mio.yml marks private (its own llm, else agent.llm). Beside the Web it
-  # may be made: its job is stopped as it goes (Flow).
-  def test_user_data_needs_a_private_endpoint
+  # The user's data (the records, one day a mailbox) beside the Web may be
+  # made: its job is stopped as it goes (Flow). A file that names an
+  # endpoint does not pass: which one a job runs on is not the Mindset's.
+  def test_what_a_mindset_may_do_is_not_bound_to_an_endpoint
     fields = { "description" => "Reads back what was said", "prompt" => "Find what was said about it.", "tools" => %w[search_history read_messages] }
-    assert_includes assert_raises(ArgumentError) { @store.create("recall", fields.merge("llm" => "cloud")) }.message,
-                    "may do internal_read, which needs an endpoint marked data: private in mio.yml (local)"
-    assert_equal %w[internal_read], @store.create("recall", fields)["may"] # agent.llm: local
-    public_default = Mio::Mindsets::Store.new(File.join(@dir, "m2"), llms: { "local" => "private", "cloud" => "public" }, default_llm: "cloud")
-    assert_raises(ArgumentError) { public_default.create("recall", fields) }
+    assert_equal %w[internal_read], @store.create("recall", fields)["may"]
+    path = File.join(@dir, "mindsets", "recall.md")
+    File.write(path, File.read(path).sub("tools:", "llm: local\ntools:"))
+    assert_includes @store.list.first["error"], "unknown keys: llm"
     assert_equal %w[internal_read external_fetch external_query], @store.create("recall2", fields.merge("tools" => %w[read_messages web_fetch]))["may"]
   end
 
@@ -228,8 +226,7 @@ class MindsetStoreTest < Minitest::Test
   def test_a_pending_one_is_not_a_candidate
     why = "toolset tavily is not ready: it has not been tried yet"
     toolset = { "tavily" => why }
-    @store = Mio::Mindsets::Store.new(File.join(@dir, "mindsets"), llms: { "local" => "private" }, default_llm: "local",
-                                      toolsets: { "tavily" => TAVILY.toolset },
+    @store = Mio::Mindsets::Store.new(File.join(@dir, "mindsets"), toolsets: { "tavily" => TAVILY.toolset },
                                       readiness: ->(m) { m.toolsets.filter_map { toolset[_1.name] }.first })
     e = create
     assert_equal ["pending", why], e.values_at("status", "pending")
@@ -347,8 +344,8 @@ class MindsetStoreTest < Minitest::Test
   def test_the_user_makes_changes_and_removes_them_in_the_app
     a = app
     status, body = request(a, "/api/mindsets")
-    assert_equal [200, [], Mio::Mindsets.definable_tools, %w[tavily], %w[local cloud]],
-                 [status, *body.values_at("mindsets", "tools", "toolsets", "llms")]
+    assert_equal [200, [], Mio::Mindsets.definable_tools, %w[tavily], false],
+                 [status, *body.values_at("mindsets", "tools", "toolsets"), body.key?("llms")]
     refute_includes body["tools"], "reply"
 
     status, body = request(a, "/api/mindsets", "POST", PRICE.merge("name" => "price-compare"))

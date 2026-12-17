@@ -26,9 +26,9 @@ module Mio
     # Tool calls before it must answer.
     MAX_TOOL_STEPS = 4
 
-    # llm: an endpoint, or a callable giving the one for a Mindset (its own,
-    # else agent.llm). tools: Tools, for the router's tools (without it, it
-    # only picks). recipes: the recipes' directory.
+    # llm: the endpoint it infers with (agent.llm). tools: Tools, for the
+    # router's tools (without it, it only picks). recipes: the recipes'
+    # directory.
     def initialize(llm:, tools: nil, recipes: Recipes::DIR, logger: nil)
       @llm = llm
       @tools = tools
@@ -41,12 +41,11 @@ module Mio
     # task: {question, urls}. candidates: [Mindset]. Returns a Route.
     def choose(task, candidates)
       return NONE if candidates.empty? && !@tools
-      llm = @llm.respond_to?(:chat) ? @llm : @llm.call(mindset)
       names = candidates.map(&:name)
       list = candidates.empty? ? "(none)" : candidates.map { "- #{_1.name}: #{_1.description}" }.join("\n")
       messages = [{ "role" => "system", "content" => mindset.prompt },
                   { "role" => "user", "content" => "#{Tasks.lines(task).join("\n")}\n\n# Candidates\n#{list}" }]
-      text = converse(llm, messages)
+      text = converse(@llm, messages)
       route = read(text, candidates)
       @logger&.info("route: #{route.mindset&.name || "none"} among #{names.join(", ")}#{"; recipe #{route.recipe.name}" if route.recipe}")
       route

@@ -91,7 +91,6 @@ module Mio
           prompt: { type: "string", description: "What its job is to do" },
           tools: { type: "array", items: { type: "string" }, description: "The built-in tools it uses, by name, as the recipe gives them" },
           toolsets: { type: "array", items: { type: "string" }, description: "The toolsets it uses (ones saved with save_toolset), by name" },
-          llm: { type: "string", description: "The endpoint it runs on, a name in mio.yml's llms (optional; leave it out for the default)" },
         },
         required: %w[name description prompt],
       } do |args, _context|
@@ -220,7 +219,7 @@ module Mio
       return "Error: mindsets are not available" unless @mindsets
       name = args["name"].to_s.strip
       fields = { "description" => args["description"], "prompt" => args["prompt"], "tools" => list_arg(args["tools"]).map(&:strip),
-                 "toolsets" => list_arg(args["toolsets"]).map(&:strip), "llm" => args["llm"] }
+                 "toolsets" => list_arg(args["toolsets"]).map(&:strip) }
       e = @mindsets.update(name, fields) || @mindsets.create(name, fields)
       none = ->(list) { Array(list).join(", ").then { _1.empty? ? "none" : _1 } }
       saved = "Saved Mindset #{e["name"]} (tools: #{none.(e["tools"])}; toolsets: #{none.(e["toolsets"])})."

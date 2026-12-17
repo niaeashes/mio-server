@@ -88,7 +88,7 @@ module Mio
     MD
     FINISH = "You can no longer use tools. Finish with what you have found out so far."
 
-    # llm: an endpoint, or call(mindset) => the endpoint its jobs use.
+    # llm: the endpoint every job infers with (agent.llm).
     # web: the WebTools (web_fetch, HTTP toolsets) a Mindset may have.
     # sessions: a Sessions (the chain a chat sees, the note on the session
     # before). config: the Config from mio.yml (agent.*); required, so that
@@ -470,13 +470,8 @@ module Mio
       Array(task && Tasks.content(task)["urls"]).filter_map { URLs.normalize(_1) }
     end
 
-    # internal: the endpoint the job runs on is marked data: private in
-    # mio.yml; else (one not there too) external.
-    def llm_kind
-      @config.llm(@mindset.llm || @config.agent_llm).private? ? :internal : :external
-    rescue ArgumentError
-      :external
-    end
+    # internal: agent.llm is marked data: private in mio.yml; else external.
+    def llm_kind = @config.llm(@config.agent_llm).private? ? :internal : :external
 
     # A tool that reaches the Web; what it may open from now on is kept on
     # the task (tasks.state), so a job that goes on later still has it.
@@ -573,11 +568,9 @@ module Mio
     end
 
     # Every call to the model is made as the job's Mindset, and recorded
-    # with its session (Inferences). The endpoint is the Mindset's
-    # (Agent.new's llm).
+    # with its session (Inferences), on Agent.new's llm.
     def infer(job, **kw)
-      llm = @llm.respond_to?(:chat) ? @llm : @llm.call(@mindset)
-      Inferences.with(session: job["session"], stage: "tools") { llm.chat(mindset: @mindset, **kw) }
+      Inferences.with(session: job["session"], stage: "tools") { @llm.chat(mindset: @mindset, **kw) }
     end
 
     def status(text) = @on_status.call(text)
