@@ -330,14 +330,22 @@ class TasksTest < Minitest::Test
     assert_equal "The users answered: Exa", goes_on.requests.first[:messages].last["content"]
   end
 
-  # What is left open is the tool's to say, not its name's: ask_user waits
-  # only in a task's job, so one left open in the chat was cut off.
-  def test_only_a_tasks_ask_user_waits_when_resumed
-    t = asking_tools
-    resumed = ->(context) { t.resume("ask_user", { "question" => "?" }, { mindset: ASKER, records: [], record_id: 1, **context }) }
-    assert_same Mio::Tools::AWAIT, resumed.({ task_id: 1 })
-    assert_nil resumed.({})
-    assert_nil t.resume("start_task", {}, { mindset: "chat" }) # no resume: cut off
+  # What no tool resumes was cut off: no second run.
+  def test_a_tool_without_resume_is_not_resumed
+    assert_nil asking_tools.resume("start_task", { "question" => "q" }, { mindset: "chat", session: 1, call_id: "c" })
+  end
+
+  # A call's memo lasts until its result is written, and is the call's alone.
+  def test_a_memo_goes_with_its_calls_result
+    @db.set_tool_memo(7, "a", { "event" => 1 })
+    @db.set_tool_memo(7, "a", { "event" => 2 })
+    @db.set_tool_memo(7, "b", { "x" => true })
+    @db.set_tool_memo(8, "a", { "y" => true })
+    assert_equal({ "event" => 2 }, @db.tool_memo(7, "a"))
+    @db.add_record(session_id: 7, role: "tool", tool_call_id: "a", name: "ask_user", content: "The users answered: Exa")
+    assert_nil @db.tool_memo(7, "a")
+    assert_equal({ "x" => true }, @db.tool_memo(7, "b"))
+    assert_equal({ "y" => true }, @db.tool_memo(8, "a"))
   end
 
   # With cancel, the task is told to stop, and ends.

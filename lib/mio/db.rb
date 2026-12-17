@@ -184,6 +184,17 @@ module Mio
       END;
       CREATE INDEX IF NOT EXISTS inferences_session ON inferences(session);
       CREATE INDEX IF NOT EXISTS tasks_session ON tasks(session);
+      -- What a tool keeps for one of its calls (see Tools#memo) until the
+      -- call has its result: what it did, what it holds while it waits.
+      -- Never given to a model. Deleted with the call's result written
+      -- (add_record).
+      CREATE TABLE IF NOT EXISTS tool_memos (
+        session_id   INTEGER NOT NULL,
+        tool_call_id TEXT NOT NULL,
+        data         TEXT NOT NULL,           -- JSON object: the tool's own
+        updated_at   TEXT NOT NULL,
+        PRIMARY KEY (session_id, tool_call_id)
+      );
     SQL
 
     # What runs now (Jobs): in memory, one per DB.
@@ -235,7 +246,8 @@ module Mio
     # --- records (see Records) ----------------------------------------------
 
     # Appends one record at the end of its session. tool_calls: [{id,
-    # function: {name, arguments}}].
+    # function: {name, arguments}}]. A call's result ends its tool's memo
+    # (tool_memo), in the same write.
     def add_record(session_id:, role:, content: nil, tool_calls: nil, tool_call_id: nil, name: nil, speaker: nil,
                    speaker_name: nil, user_id: nil)
       calls = tool_calls && !tool_calls.empty? ? JSON.generate(tool_calls) : nil
@@ -247,12 +259,34 @@ module Mio
                                  created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           SQL
+          if role == "tool" && tool_call_id
+            @db.execute("DELETE FROM tool_memos WHERE session_id = ? AND tool_call_id = ?", [session_id, tool_call_id])
+          end
         end
         record_row(@db.execute("SELECT * FROM records WHERE id = ?", [@db.last_insert_row_id]).first)
       end
     end
 
     def record(id) = sync { record_row(@db.execute("SELECT * FROM records WHERE id = ?", [id]).first) }
+
+    # What the tool keeps for its call (a Hash), or nil: none, or the call
+    # has its result.
+    def tool_memo(session_id, tool_call_id)
+      sync do
+        data = @db.get_first_value("SELECT data FROM tool_memos WHERE session_id = ? AND tool_call_id = ?", [session_id, tool_call_id])
+        data && JSON.parse(data)
+      end
+    end
+
+    # Keeps data (a Hash) for the call, in place of what was kept.
+    def set_tool_memo(session_id, tool_call_id, data)
+      sync do
+        @db.execute(<<~SQL, [session_id, tool_call_id, JSON.generate(data), now])
+          INSERT INTO tool_memos (session_id, tool_call_id, data, updated_at) VALUES (?, ?, ?, ?)
+          ON CONFLICT (session_id, tool_call_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at
+        SQL
+      end
+    end
 
     # Records in id order: the latest `limit`, or those after `after`. Of
     # one session, or (chat_only) of the chat's sessions only.
