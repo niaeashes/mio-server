@@ -39,6 +39,10 @@ class FlowTest < Minitest::Test
     assert_equal "local", llms.for(F.llm_kinds(%i[internal_read]))
     assert_equal "local", llms.for(%i[internal])
     assert_equal %w[cloud local], built
+    # The one it ran on before, while it may: its cache is there.
+    assert_equal "local", llms.for(F.llm_kinds(F::NOTHING), previous: "local")
+    assert_equal "local", llms.for(%i[internal], previous: "cloud") # one that may not be given it is not kept
+    assert_equal "cloud", llms.for(F.llm_kinds(F::NOTHING), previous: "gone")
     only_cloud = Mio::LLMs.new(cfg.llms.first(1), build: ->(c) { c.name })
     assert_raises(Mio::LLMs::None) { only_cloud.for(%i[internal]) }
   end
@@ -173,6 +177,20 @@ class FlowTest < Minitest::Test
     outside_worker(db: @db, llm: llms, mindsets: StoreOf.new([records])).run(@db.jobs.claim)
     assert_equal [1, 1, "done"], [cloud.requests.size, local.requests.size, @db.task(id)["status"]]
     assert_equal %i[internal_read], @db.task_attribute(id)
+  end
+
+  # A session goes on where it ran before, while that endpoint may be
+  # given what it holds, though another comes first in llms.
+  def test_a_session_stays_on_the_endpoint_it_ran_on
+    cfg = Mio::Config.new(config_values(llms: { cloud: { url: "http://c", model: "m" }, local: { url: "http://l", model: "m", data: "private" } }))
+    cloud = FakeLLM.new(answer("Done"))
+    local = FakeLLM.new(answer("Done"))
+    llms = Mio::LLMs.new(cfg.llms, build: ->(c) { { "cloud" => cloud, "local" => local }.fetch(c.name) })
+    task = @db.add_task(content: { "question" => "q", "urls" => [] })
+    @db.add_inference(llm: "local", session: task["session"], stage: "tools", started_at: Time.now.iso8601(3))
+    records = Mio::Mindsets::Mindset.new(name: "records", description: "Reads the records", tools: %w[status])
+    outside_worker(db: @db, llm: llms, mindsets: StoreOf.new([records])).run(@db.jobs.claim)
+    assert_equal [0, 1], [cloud.requests.size, local.requests.size]
   end
 
   # What a call does moves the attribute on; a call that moves nothing

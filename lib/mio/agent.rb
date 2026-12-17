@@ -556,7 +556,8 @@ module Mio
     # Every call to the model is made as the job's Mindset, and recorded
     # with its session (Inferences), on an endpoint that may be given what
     # the job holds now (a task's Attribute; the chat holds the user's
-    # data): chosen for each call, as a call before may have changed it.
+    # data): chosen for each call, as a call before may have changed it,
+    # and the one its session ran on before when it may (LLMs).
     def infer(job, **kw)
       Inferences.with(session: job["session"], stage: "tools") { endpoint(job).chat(mindset: @mindset, **kw) }
     end
@@ -565,7 +566,7 @@ module Mio
     # sent.
     def endpoint(job)
       holds = job["task_id"] ? @db.task_attribute(job["task_id"]) : Flow::CHAT
-      @llms.for(Flow.llm_kinds(holds))
+      @llms.for(Flow.llm_kinds(holds), previous: @db.last_llm(job["session"], stage: "tools"))
     rescue LLMs::None => e
       Audit.record(@db, "llm_denied", { "mindset" => @mindset.name, "attribute" => holds.map(&:to_s), "reason" => e.message },
                    task: job["task_id"])
