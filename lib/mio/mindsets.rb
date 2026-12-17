@@ -74,8 +74,12 @@ module Mio
     # Every built-in tool definition, in the order they are sent.
     def self.catalog = Tool.all.map(&:definition)
 
-    # The built-in tools a Mindset file may name: all but the chat's own.
-    def self.definable_tools = Tool.all.reject(&:chat_only).map(&:name)
+    # The built-in tools a Mindset file may name: all but the chat's own,
+    # and those every task's job has anyway (Tools::TASK_TOOLS).
+    def self.definable_tools = Tool.all.reject(&:chat_only).map(&:name) - Tools::TASK_TOOLS
+
+    # The Mindset as a task's job runs with it: with Tools::TASK_TOOLS.
+    def self.for_task(m) = Mindset.new(**m.to_h, tools: m.tools | Tools::TASK_TOOLS)
 
     # The built-in Mindsets' files (mindsets/*.md), and the Mindsets the
     # Store starts with (mindsets/defaults/*.md).

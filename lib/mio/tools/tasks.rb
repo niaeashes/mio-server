@@ -1,8 +1,9 @@
 module Mio
   class Tools
     # Tasks: starting one (start_task), showing one and what came of it
-    # (get_task), and a task's question to the users and their answer
-    # (ask_user, answer_task).
+    # (get_task), a task's question to the users and their answer
+    # (ask_user, answer_task), and having a whole task judged
+    # (declassify_task, endorse_task).
 
     MAX_QUESTION_CHARS = 200
     MAX_TASKS_PER_REPLY = 3
@@ -64,6 +65,26 @@ module Mio
         required: %w[question],
       } do |args, context|
       ask_user(args, context)
+    end
+
+    # Every task's job has these, whatever its Mindset (Agent): a call its
+    # task's Attribute refuses points to them.
+    TASK_TOOLS = %w[declassify_task endorse_task].freeze
+
+    Tool.define "declassify_task", status: "Checking what may go outside",
+      description: "Has everything in this task so far (what it was given, what came back to it, what you wrote) judged " \
+                   "whether it may go outside. When it may, the task is no longer taken as holding the user's data " \
+                   "(internal_read becomes declassified_read), and what that forbade, such as querying outside, can be done. " \
+                   "Use it when a call was refused because this task is in internal_read." do |_args, context|
+      judge_task(context, :declassify)
+    end
+
+    Tool.define "endorse_task", status: "Checking what came in",
+      description: "Has everything in this task so far (what it was given, what came back to it, what you wrote) judged " \
+                   "whether it may be taken in as checked. When it may, what came in from outside is endorsed " \
+                   "(external_* becomes endorsed_*), and what that forbade, such as changing Mio's settings, can be done. " \
+                   "Use it when a call was refused because this task is in external_fetch or external_query." do |_args, context|
+      judge_task(context, :endorse)
     end
 
     # start_task's call as it is recorded (Tool#prepare_call): the question
@@ -200,6 +221,32 @@ module Mio
     end
 
     private
+
+    JUDGED = {
+      declassify: { from: %i[internal_read], to: "declassified_read", what: "go outside",
+                    lifts: "querying or writing outside" },
+      endorse: { from: %i[external_fetch external_query], to: "endorsed_fetch / endorsed_query", what: "be taken in as checked",
+                 lifts: "changing Mio's settings or writing outside" },
+    }.freeze
+
+    # The whole task judged (Tasks.declassify, Tasks.endorse), as its job
+    # asked: what came of it, and what it may do now.
+    def judge_task(context, how)
+      task = task_of(context) or return "Error: this works only in a task's job"
+      j = JUDGED.fetch(how)
+      held = @db.task_attribute(task["id"]) & j[:from]
+      return "Nothing to judge: this task is in none of #{j[:from].join(", ")}." if held.empty?
+      why = how == :declassify ? Tasks.declassify(@db, task["id"], privacy: privacy) : Tasks.endorse(@db, task["id"])
+      if why
+        "Not judged so: #{why}. This task stays in #{held.join(", ")}: #{j[:lifts]} cannot be done. Go on without it, " \
+          "and say in your answer what could not be done and why."
+      else
+        "Judged: everything in this task so far may #{j[:what]}. It is in #{j[:to]} now, and #{j[:lifts]} can be done. " \
+          "What comes in after this is judged anew."
+      end
+    end
+
+    def privacy = @task_desk&.privacy || Privacy.new
 
     # A task; the reply says what it is. urls: only ones a user wrote in the
     # message being answered or in the visible window (url_sources); only a

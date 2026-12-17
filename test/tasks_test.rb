@@ -76,7 +76,7 @@ class TasksTest < Minitest::Test
     llm, task = run_task(answer("Sunny."), question: "Weather in Tokyo on December 14, 2026",
                          extra: { "queries" => ["Tokyo weather"], "requested_by" => "Emma", "result" => "earlier result" })
     req = llm.requests.first
-    assert_equal %w[web_fetch web_search], names(req[:tools])
+    assert_equal %w[declassify_task endorse_task web_fetch web_search], names(req[:tools])
     sent = req[:messages].map { _1["content"] }.join("\n")
     assert_includes sent, "Weather in Tokyo on December 14, 2026"
     refute_includes sent, "Tokyo weather" # an older task's search terms do not go out
@@ -355,7 +355,7 @@ class TasksTest < Minitest::Test
     task_worker(outside).run(job)
     assert_equal "done", @db.task(1)["status"]
     assert_nil @db.task(1)["state"] # an ended task keeps nothing for going on
-    assert outside.requests.all? { names(_1[:tools]) == %w[web_fetch web_search] }
+    assert outside.requests.all? { names(_1[:tools]) == %w[declassify_task endorse_task web_fetch web_search] }
     assert inside.requests.none? { names(_1[:tools]).include?("web_search") }
     refute_includes outside.requests.first[:messages].first["content"], persona.body
     refute @db.chat_session?(job["session"]) # its session is its own
