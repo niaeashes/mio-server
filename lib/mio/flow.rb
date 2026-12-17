@@ -8,11 +8,12 @@ module Mio
   # what is in the records, not here. What a task holds also decides the
   # endpoints its inferences may run on (llm_kinds; LLMs chooses).
   #
-  # Declassify's and Endorse's judgments of the whole task move it too:
-  # internal_read becomes declassified_read (declassify), external_*
-  # becomes endorsed_* (endorse). A tool may put what it handles to the same judgments to
-  # keep itself safe; that moves nothing. Every change is appended to the
-  # audit with what caused it (Tasks.change_attribute).
+  # Declassify's and Endorse's judgments of the whole task move it too,
+  # when its job asks (declassify_task, endorse_task; Tasks.declassify,
+  # Tasks.endorse): internal_read becomes declassified_read, external_*
+  # becomes endorsed_*. A tool may put what it handles to the same
+  # judgments to keep itself safe; that moves nothing. Every change is
+  # appended to the audit with what caused it (Tasks.change_attribute).
   module Flow
     OPS = %i[internal_read external_fetch external_query internal_write external_write meta_write].freeze
 

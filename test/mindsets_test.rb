@@ -6,11 +6,14 @@ class MindsetsTest < Minitest::Test
 
   def names(defs) = defs.map { _1.dig(:function, :name) }
 
-  # A Mindset file names any built-in tool but the chat's own; an unknown
-  # one is refused where the Mindset is made.
+  # A Mindset file names any built-in tool but the chat's own and those
+  # every task's job has anyway; an unknown one is refused where the
+  # Mindset is made.
   def test_the_tools_a_mindset_may_name
-    assert_equal names(M.catalog) - %w[reply ask_choice fetch_events join_previous_session answer_task], M.definable_tools
+    assert_equal names(M.catalog) - %w[reply ask_choice fetch_events join_previous_session answer_task declassify_task endorse_task],
+                 M.definable_tools
     assert_raises(ArgumentError) { M::Mindset.new(name: "m", tools: %w[nope]) }
+    assert_equal %w[declassify_task endorse_task status], M.for_task(M::Mindset.new(name: "m", tools: %w[status])).tools.sort
   end
 
   # Built in: chat (replies to the user) and the router (chooses every

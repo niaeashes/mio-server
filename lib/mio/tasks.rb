@@ -13,8 +13,9 @@ module Mio
   # a document (Documents, unchecked/), whose name the task keeps.
   #
   # Two rules belong to tasks:
-  # - what it is given holds the user's data unless Declassify lets it
-  #   cross (TaskDesk).
+  # - what it is given was written by the chat: it starts having read the
+  #   user's data (internal_read), until Declassify lets the whole task
+  #   cross (declassify).
   # - what a task's job may do follows from its Attribute (Flow): once it
   #   has brought in what was written outside and not endorsed, it changes
   #   nothing of Mio's nor anything outside. What it writes is an
@@ -35,6 +36,42 @@ module Mio
                      task: task_id)
         to
       end
+    end
+
+    # Declassify's judgment of the whole task (texts): when it may cross,
+    # internal_read becomes declassified_read. => why not, or nil when it
+    # may. Judged and moved as one, so nothing that comes in meanwhile goes
+    # unjudged.
+    def self.declassify(db, task_id, privacy:)
+      db.atomically do
+        found, why = Declassify.judge(texts(db, task_id), privacy: privacy)
+        # What was found, never the text nor what of it was found.
+        Audit.record(db, "declassify", { "declassified" => why.nil?, "found" => found }, task: task_id)
+        change_attribute(db, task_id, "declassify") { Flow.declassify(_1) } unless why
+        why
+      end
+    end
+
+    # Endorse's judgment of the whole task: when it may be taken in,
+    # external_* becomes endorsed_*. => why not, or nil when it may.
+    def self.endorse(db, task_id)
+      db.atomically do
+        why = texts(db, task_id).lazy.filter_map { Endorse.denial(_1) }.first
+        Audit.record(db, "endorse", { "endorsed" => why.nil? }, task: task_id)
+        change_attribute(db, task_id, "endorse") { Flow.endorse(_1) } unless why
+        why
+      end
+    end
+
+    # Everything in the task: what it was given, and its session as it
+    # was recorded (what came in, what its model wrote and called with).
+    def self.texts(db, task_id)
+      task = db.task(task_id) or return []
+      given = outgoing(content(task))
+      records = task["session"] ? db.session_records([task["session"]]) : []
+      [given["question"].to_s, *Array(given["urls"]).map(&:to_s),
+       *records.flat_map { [_1["content"].to_s, *Array(_1["tool_calls"]).map { |c| JSON.generate(c["function"] || {}) }] }]
+        .reject(&:empty?)
     end
 
     # What the task works on.
@@ -67,11 +104,12 @@ module Mio
   # chosen when it first starts (Worker, Router).
   #
   # What it is given was written by the chat, which holds the user's data:
-  # the task starts having read it (internal_read), and Declassify's
-  # judgment moves it to declassified_read when it lets it cross (Flow).
+  # the task starts having read it (internal_read; Tasks).
   class TaskDesk
     # on_queued: called after a task is queued (wakes the workers).
     attr_writer :on_queued
+    # What Declassify looks for when a task is judged (Tasks.declassify).
+    attr_reader :privacy
 
     # privacy: Privacy (the private terms too); without, the fixed
     # patterns only. lanes: how many workers run tasks' jobs (take middle);
@@ -91,18 +129,13 @@ module Mio
     # and the call (start_task) it was asked in. url_sources: {url =>
     # message id}. Returns the saved task.
     def create(content, origin_session: nil, origin_call: nil, reply_to: nil, url_sources: nil)
-      out = Tasks.outgoing(content)
-      found, why = Declassify.judge([out["question"], *Array(out["urls"])], privacy: @privacy)
       task = @db.atomically do
         t = @db.add_task(content: content, origin_session: origin_session, origin_call: origin_call, reply_to: reply_to,
                          url_sources: url_sources)
         Tasks.change_attribute(@db, t["id"], "created") { Flow.after(_1, %i[internal_read]) }
-        # What was found, never the text nor what of it was found.
-        Audit.record(@db, "declassify", { "declassified" => why.nil?, "found" => found }, task: t["id"])
-        Tasks.change_attribute(@db, t["id"], "declassify") { Flow.declassify(_1) } unless why
         @db.task(t["id"])
       end
-      @logger&.info("task #{task["id"]} queued#{" holding the user's data (#{why})" if why}")
+      @logger&.info("task #{task["id"]} queued")
       @on_queued.call
       task
     end

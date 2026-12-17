@@ -209,6 +209,7 @@ module Mio
     # (a task's: its first record), started_at (a task's first start)}.
     def run(job, mindset = nil)
       @mindset = mindset || Mindsets.built_in(job["mindset"]) or raise ArgumentError, "mindset #{job["mindset"]} is unknown"
+      @mindset = Mindsets.for_task(@mindset) if job["task_id"]
       session = job.fetch("session")
       @state = nil
       seed(job, session) unless chat?(job)
@@ -440,18 +441,26 @@ module Mio
     def authorize(job, name, args)
       task_id = job["task_id"] or return nil
       ops = @mindset.ops_for(name, args, { given: given_urls(task_id) }) or return nil
-      why = nil
+      why = state = nil
       Tasks.change_attribute(@db, task_id, "tool_call", { "tool" => name, "ops" => ops.map(&:to_s) }) do |attr|
         why = Flow.denial(attr, ops)
         next Flow.after(attr, ops) unless why
+        state = Flow.blocker(attr, ops)
         # Flow's reason names operations only; not the arguments.
         Audit.record(@db, "tool_denied", { "tool" => name, "mindset" => @mindset.name, "ops" => ops.map(&:to_s),
                                            "attribute" => attr.map(&:to_s), "reason" => why },
                      task: task_id)
         attr
       end
-      why && "Error: not authorized: #{why}."
+      why && "Error: not authorized: #{why}.#{LIFTED_BY[state]}"
     end
+
+    # What a refused call is told may lift what refused it.
+    LIFTED_BY = {
+      internal_read: " If everything in this task may go outside, declassify_task has it judged; then call again.",
+      external_fetch: " If everything in this task may be taken in as checked, endorse_task has it judged; then call again.",
+      external_query: " If everything in this task may be taken in as checked, endorse_task has it judged; then call again.",
+    }.freeze
 
     # The URLs the user gave the task (start_task's urls), normalized.
     def given_urls(task_id)
