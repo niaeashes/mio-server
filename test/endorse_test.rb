@@ -34,9 +34,9 @@ class EndorseTest < Minitest::Test
   def test_an_endorsed_query_still_may_not_carry_what_was_read
     f = Mio::Flow
     ops = Mio::Tool.find("try_toolset").ops_for({})
-    assert_includes f.denial(%i[internal_read], ops, llm: :internal), "cannot be done in internal_read"
+    assert_includes f.denial(%i[internal_read], ops), "cannot be done in internal_read"
     tried = f.after(f::NOTHING, ops)
-    assert_includes f.denial(tried, %i[meta_write], llm: :internal), "cannot be done in external_query"
-    assert_nil f.denial(f.endorse(tried), %i[meta_write], llm: :internal)
+    assert_includes f.denial(tried, %i[meta_write]), "cannot be done in external_query"
+    assert_nil f.denial(f.endorse(tried), %i[meta_write])
   end
 end

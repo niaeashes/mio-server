@@ -38,7 +38,7 @@ module Mio
     # toolsets it has (Toolset).
     # max_tool_steps, timeout_seconds: limits of one job. nil:
     # agent.max_tool_steps, no time limit. The endpoint a job infers with is
-    # not the Mindset's: every job runs on agent.llm.
+    # not the Mindset's (LLMs).
     Mindset = Data.define(:name, :prompt, :tools, :toolsets, :max_tool_steps, :timeout_seconds, :description) do
       def initialize(name:, tools: [], toolsets: [], prompt: nil, max_tool_steps: nil, timeout_seconds: nil, description: nil)
         unknown = tools - Tool.names

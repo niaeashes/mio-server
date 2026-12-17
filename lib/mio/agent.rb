@@ -88,7 +88,8 @@ module Mio
     MD
     FINISH = "You can no longer use tools. Finish with what you have found out so far."
 
-    # llm: the endpoint every job infers with (agent.llm).
+    # llm: the endpoints (LLMs), or one endpoint taken as one that may be
+    # given anything.
     # web: the WebTools (web_fetch, HTTP toolsets) a Mindset may have.
     # sessions: a Sessions (the chain a chat sees, the note on the session
     # before). config: the Config from mio.yml (agent.*); required, so that
@@ -99,7 +100,7 @@ module Mio
       @clock = clock
       @db = db
       @sessions = sessions
-      @llm = llm
+      @llms = llm.respond_to?(:for) ? llm : LLMs.single(llm)
       @tools = tools
       @web = web
       @persona = persona
@@ -210,7 +211,6 @@ module Mio
       @mindset = mindset || Mindsets.built_in(job["mindset"]) or raise ArgumentError, "mindset #{job["mindset"]} is unknown"
       session = job.fetch("session")
       @state = nil
-      check_llm(job)
       seed(job, session) unless chat?(job)
       answer = nil
       loop do
@@ -442,26 +442,15 @@ module Mio
       ops = @mindset.ops_for(name, args, { given: given_urls(task_id) }) or return nil
       why = nil
       Tasks.change_attribute(@db, task_id, "tool_call", { "tool" => name, "ops" => ops.map(&:to_s) }) do |attr|
-        why = Flow.denial(attr, ops, llm: llm_kind)
+        why = Flow.denial(attr, ops)
         next Flow.after(attr, ops) unless why
         # Flow's reason names operations only; not the arguments.
         Audit.record(@db, "tool_denied", { "tool" => name, "mindset" => @mindset.name, "ops" => ops.map(&:to_s),
-                                           "attribute" => attr.map(&:to_s), "llm" => llm_kind.to_s, "reason" => why },
+                                           "attribute" => attr.map(&:to_s), "reason" => why },
                      task: task_id)
         attr
       end
       why && "Error: not authorized: #{why}."
-    end
-
-    # A task's job runs only on an LLM that may be given what the task
-    # holds already (its input, when it holds the user's data).
-    def check_llm(job)
-      task_id = job["task_id"] or return
-      attr = @db.task_attribute(task_id)
-      why = Flow.llm_denial(attr, llm: llm_kind) or return
-      Audit.record(@db, "llm_denied", { "mindset" => @mindset.name, "llm" => llm_kind.to_s,
-                                        "attribute" => attr.map(&:to_s), "reason" => why }, task: task_id)
-      raise "not authorized: #{why}"
     end
 
     # The URLs the user gave the task (start_task's urls), normalized.
@@ -469,9 +458,6 @@ module Mio
       task = @db.task(task_id)
       Array(task && Tasks.content(task)["urls"]).filter_map { URLs.normalize(_1) }
     end
-
-    # internal: agent.llm is marked data: private in mio.yml; else external.
-    def llm_kind = @config.llm(@config.agent_llm).private? ? :internal : :external
 
     # A tool that reaches the Web; what it may open from now on is kept on
     # the task (tasks.state), so a job that goes on later still has it.
@@ -568,9 +554,22 @@ module Mio
     end
 
     # Every call to the model is made as the job's Mindset, and recorded
-    # with its session (Inferences), on Agent.new's llm.
+    # with its session (Inferences), on an endpoint that may be given what
+    # the job holds now (a task's Attribute; the chat holds the user's
+    # data): chosen for each call, as a call before may have changed it.
     def infer(job, **kw)
-      Inferences.with(session: job["session"], stage: "tools") { @llm.chat(mindset: @mindset, **kw) }
+      Inferences.with(session: job["session"], stage: "tools") { endpoint(job).chat(mindset: @mindset, **kw) }
+    end
+
+    # When no endpoint may be given it, the job fails before anything is
+    # sent.
+    def endpoint(job)
+      holds = job["task_id"] ? @db.task_attribute(job["task_id"]) : Flow::CHAT
+      @llms.for(Flow.llm_kinds(holds))
+    rescue LLMs::None => e
+      Audit.record(@db, "llm_denied", { "mindset" => @mindset.name, "attribute" => holds.map(&:to_s), "reason" => e.message },
+                   task: job["task_id"])
+      raise "not authorized: #{e.message}"
     end
 
     def status(text) = @on_status.call(text)

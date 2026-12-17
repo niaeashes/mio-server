@@ -98,15 +98,12 @@ module Mio
         [name.to_s, LLM.new(name.to_s, settings, env: env)]
       end
 
-      agent = section(values, "agent", { "llm" => "local", "max_tool_steps" => 6, "history_tokens" => 4000, "reply_chars" => 80,
-                                         "session_gap_minutes" => 60 })
-      @agent_llm = string(agent, "llm", "agent.llm")
-      raise Error, "agent.llm: unknown inference endpoint #{@agent_llm.inspect}" unless @llms.key?(@agent_llm)
-      # The inside's chat sees the user's data (Mindsets: its mindsets touch it).
-      unless @llms[@agent_llm].private?
-        raise Error, "agent.llm: #{@agent_llm} is given the user's data; set llms.#{@agent_llm}.data: private " \
-                     "(only on an endpoint you trust with it)"
+      # The chat sees the user's data: it needs an endpoint that may be given it.
+      unless @llms.values.any?(&:private?)
+        raise Error, "llms: none is data: private, and the chat is given the user's data; mark one you trust with it"
       end
+      agent = section(values, "agent", { "max_tool_steps" => 6, "history_tokens" => 4000, "reply_chars" => 80,
+                                         "session_gap_minutes" => 60 })
       numbers(agent, "agent", { "max_tool_steps" => :integer, "history_tokens" => :integer, "reply_chars" => :integer,
                                 "session_gap_minutes" => :integer })
       raise Error, "agent.session_gap_minutes: must be at least 1" if agent["session_gap_minutes"] < 1
@@ -158,13 +155,12 @@ module Mio
       end
     end
 
-    def llm(name = @agent_llm)
+    def llm(name)
       @llms.fetch(name.to_s) { raise ArgumentError, "unknown inference endpoint #{name.inspect}" }
     end
 
     # Every endpoint, in the file's order.
     def llms = @llms.values
-    def agent_llm = @agent_llm
     # The workers to run (Worker): for each, the job priorities it takes,
     # the highest first.
     def workers = @workers

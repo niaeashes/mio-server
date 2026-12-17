@@ -17,8 +17,8 @@ module Mio
   #   credential_declined: a key's state changed (Credentials::Store).
   # - credential_used: a key went out on a request (Credentials::Store).
   # - tool_denied: Flow refused a task's tool call (Agent#authorize).
-  # - llm_denied: Flow stopped a task's job before its LLM was given it
-  #   (Agent#check_llm).
+  # - llm_denied: no endpoint in llms may be given what a job holds, and
+  #   it was stopped before anything was sent (Agent#endpoint).
   # - declassify: whether what a task was given may cross (TaskDesk#create).
   # - attribute_changed: a task's Attribute (Flow) moved on, from what to
   #   what and by what: created, tool_call, declassify or endorse

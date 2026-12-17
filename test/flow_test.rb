@@ -6,33 +6,48 @@ class FlowTest < Minitest::Test
   F = Mio::Flow
 
   def test_what_is_forbidden_in_what
-    assert_nil F.denial(F::NOTHING, %i[internal_read external_query], llm: :internal) # done together: checked against the attribute before
-    assert_match "external_query cannot be done in internal_read", F.denial(%i[internal_read], %i[external_query], llm: :internal)
-    assert_match "external_write cannot be done in internal_read", F.denial(%i[internal_read], %i[external_write], llm: :internal)
-    assert_nil F.denial(%i[external_query], %i[internal_read], llm: :internal) # the other way round is fine
-    assert_nil F.denial(%i[internal_read], %i[meta_write internal_write external_fetch], llm: :internal)
+    assert_nil F.denial(F::NOTHING, %i[internal_read external_query]) # done together: checked against the attribute before
+    assert_match "external_query cannot be done in internal_read", F.denial(%i[internal_read], %i[external_query])
+    assert_match "external_write cannot be done in internal_read", F.denial(%i[internal_read], %i[external_write])
+    assert_nil F.denial(%i[external_query], %i[internal_read]) # the other way round is fine
+    assert_nil F.denial(%i[internal_read], %i[meta_write internal_write external_fetch])
     %i[external_fetch external_query].each do |state|
-      assert_match "meta_write cannot be done in #{state}", F.denial([state], %i[meta_write], llm: :internal)
-      assert_match "external_write", F.denial([state], %i[external_write], llm: :internal)
-      assert_nil F.denial([state], %i[internal_write], llm: :internal)
+      assert_match "meta_write cannot be done in #{state}", F.denial([state], %i[meta_write])
+      assert_match "external_write", F.denial([state], %i[external_write])
+      assert_nil F.denial([state], %i[internal_write])
     end
     # What was judged forbids nothing.
-    assert_nil F.denial(%i[declassified_read endorsed_fetch endorsed_query], %i[external_query external_write meta_write], llm: :internal)
+    assert_nil F.denial(%i[declassified_read endorsed_fetch endorsed_query], %i[external_query external_write meta_write])
   end
 
-  def test_what_an_external_llm_may_be_given
-    assert_match "only be given to an internal LLM", F.denial(F::NOTHING, %i[internal_read], llm: :external)
-    assert_nil F.denial(F::NOTHING, %i[external_query meta_write], llm: :external)
-    assert_match "this task is in internal_read", F.llm_denial(%i[internal_read], llm: :external)
-    assert_nil F.llm_denial(%i[internal_read], llm: :internal)
-    assert_nil F.llm_denial(%i[declassified_read external_query], llm: :external)
+  # What a task holds decides the endpoints it may be sent to; the chat
+  # holds the user's data.
+  def test_what_may_be_given_to_which_endpoint
+    assert_equal %i[internal], F.llm_kinds(%i[external_query internal_read])
+    assert_equal %i[internal external], F.llm_kinds(%i[declassified_read external_query])
+    assert_equal %i[internal external], F.llm_kinds(F::NOTHING)
+    assert_equal %i[internal], F.llm_kinds(F::CHAT)
+  end
+
+  # LLMs chooses: the first in llms' order that may be given it, each
+  # endpoint made once.
+  def test_the_endpoint_is_chosen_from_llms
+    cfg = Mio::Config.new(config_values(llms: { cloud: { url: "http://c", model: "m" }, local: { url: "http://l", model: "m", data: "private" } }))
+    built = []
+    llms = Mio::LLMs.new(cfg.llms, build: ->(c) { built << c.name; c.name })
+    assert_equal "cloud", llms.for(F.llm_kinds(F::NOTHING))
+    assert_equal "local", llms.for(F.llm_kinds(%i[internal_read]))
+    assert_equal "local", llms.for(%i[internal])
+    assert_equal %w[cloud local], built
+    only_cloud = Mio::LLMs.new(cfg.llms.first(1), build: ->(c) { c.name })
+    assert_raises(Mio::LLMs::None) { only_cloud.for(%i[internal]) }
   end
 
   def test_what_ops_move_on
     assert_equal %i[external_fetch internal_read], F.after(%i[internal_read], %i[external_fetch internal_read internal_write])
     assert_equal %i[declassified_read internal_read], F.after(%i[declassified_read], %i[internal_read]) # what is read now is not declassified
     assert_equal %i[endorsed_query external_query], F.after(%i[endorsed_query], %i[external_query])
-    assert_raises(ArgumentError) { F.denial(F::NOTHING, %i[read], llm: :internal) }
+    assert_raises(ArgumentError) { F.denial(F::NOTHING, %i[read]) }
     assert_raises(ArgumentError) { F.after(F::NOTHING, %i[endorsed_query]) } # a judgment's, not an operation
     assert_raises(ArgumentError) { F.state(%i[meta_write]) }
   end
@@ -44,7 +59,7 @@ class FlowTest < Minitest::Test
 
   def test_endorse_turns_external_to_endorsed
     assert_equal %i[endorsed_fetch endorsed_query internal_read], F.endorse(%i[external_fetch external_query internal_read])
-    assert_nil F.denial(F.endorse(%i[external_query]), %i[meta_write], llm: :internal)
+    assert_nil F.denial(F.endorse(%i[external_query]), %i[meta_write])
   end
 
   def test_every_built_in_tool_says_what_it_does
@@ -145,6 +160,20 @@ class FlowTest < Minitest::Test
   end
 
   def results(llm) = llm.requests.drop(1).map { _1[:messages].last["content"] }
+
+  # Each inference is sent to an endpoint that may be given what the task
+  # holds then: once it has read the user's data, an internal one.
+  def test_each_inference_goes_where_what_the_task_holds_may_go
+    cfg = Mio::Config.new(config_values(llms: { cloud: { url: "http://c", model: "m" }, local: { url: "http://l", model: "m", data: "private" } }))
+    cloud = FakeLLM.new(tool_call("status", {}))
+    local = FakeLLM.new(answer("Done"))
+    llms = Mio::LLMs.new(cfg.llms, build: ->(c) { { "cloud" => cloud, "local" => local }.fetch(c.name) })
+    records = Mio::Mindsets::Mindset.new(name: "records", description: "Reads the records", tools: %w[status])
+    id = @db.add_task(content: { "question" => "q", "urls" => [] })["id"]
+    outside_worker(db: @db, llm: llms, mindsets: StoreOf.new([records])).run(@db.jobs.claim)
+    assert_equal [1, 1, "done"], [cloud.requests.size, local.requests.size, @db.task(id)["status"]]
+    assert_equal %i[internal_read], @db.task_attribute(id)
+  end
 
   # What a call does moves the attribute on; a call that moves nothing
   # leaves no change behind. What was called is in the records only.

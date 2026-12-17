@@ -29,7 +29,7 @@ module Mio
     #
     # Its prompt goes to the model with every job, so it must be one that
     # may be declassified (Declassify), like a task's content. Which
-    # endpoint that is, is not the Mindset's to say (agent.llm).
+    # endpoint that is, is not the Mindset's to say (LLMs).
     class Store
       NAME = /\A[a-z][a-z0-9-]{1,39}\z/
       # The built-in ones, and the router's answer when none fits.

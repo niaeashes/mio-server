@@ -26,11 +26,11 @@ module Mio
     # Tool calls before it must answer.
     MAX_TOOL_STEPS = 4
 
-    # llm: the endpoint it infers with (agent.llm). tools: Tools, for the
-    # router's tools (without it, it only picks). recipes: the recipes'
-    # directory.
+    # llm: the endpoints (LLMs), or one endpoint taken as one that may be
+    # given anything. tools: Tools, for the router's tools (without it, it
+    # only picks). recipes: the recipes' directory.
     def initialize(llm:, tools: nil, recipes: Recipes::DIR, logger: nil)
-      @llm = llm
+      @llms = llm.respond_to?(:for) ? llm : LLMs.single(llm)
       @tools = tools
       @recipes = recipes
       @logger = logger
@@ -38,14 +38,16 @@ module Mio
 
     def mindset = Mindsets::ROUTER
 
-    # task: {question, urls}. candidates: [Mindset]. Returns a Route.
-    def choose(task, candidates)
+    # task: {question, urls}. candidates: [Mindset]. holds: what the task
+    # holds (its Attribute), which decides the endpoint it is sent to.
+    # Returns a Route; none when no endpoint may be given it.
+    def choose(task, candidates, holds: Flow::CHAT)
       return NONE if candidates.empty? && !@tools
       names = candidates.map(&:name)
       list = candidates.empty? ? "(none)" : candidates.map { "- #{_1.name}: #{_1.description}" }.join("\n")
       messages = [{ "role" => "system", "content" => mindset.prompt },
                   { "role" => "user", "content" => "#{Tasks.lines(task).join("\n")}\n\n# Candidates\n#{list}" }]
-      text = converse(@llm, messages)
+      text = converse(@llms.for(Flow.llm_kinds(holds)), messages)
       route = read(text, candidates)
       @logger&.info("route: #{route.mindset&.name || "none"} among #{names.join(", ")}#{"; recipe #{route.recipe.name}" if route.recipe}")
       route

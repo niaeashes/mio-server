@@ -113,7 +113,7 @@ class OpenAICompatibleTest < Minitest::Test
                                                            api_key_env: "TEST_LLM_KEY", timeout: 1, data: "private" } }),
                           env: { "TEST_LLM_KEY" => "secret" })
     io = StringIO.new
-    client = Mio.llm(cfg.llm, logger: Logger.new(io))
+    client = Mio.llm(cfg.llms.first, logger: Logger.new(io))
     assert_instance_of Mio::OpenAICompatible, client
     assert_includes io.string, "name=local url=https://api.together.xyz/v1 model=m"
     refute_includes io.string, "secret"

@@ -239,7 +239,11 @@ module Mio
 
     def choose(task)
       candidates = Array(@mindsets&.all)
-      route = @router ? @router.choose(Tasks.content(task), candidates) : Router::Route.new(mindset: candidates.first, recipe: nil)
+      route = if @router
+                @router.choose(Tasks.content(task), candidates, holds: @db.task_attribute(task["id"]))
+              else
+                Router::Route.new(mindset: candidates.first, recipe: nil)
+              end
       pending = @mindsets.respond_to?(:pending) ? @mindsets.pending : []
       m = route.mindset or raise NoMindset, self.class.not_set_up(route.recipe, pending: pending)
       @db.set_task_mindset(task["id"], m.name)

@@ -12,6 +12,7 @@ require_relative "mio/toolset_store"
 require_relative "mio/web"
 require_relative "mio/tools"
 require_relative "mio/inferences"
+require_relative "mio/llms"
 require_relative "mio/logs"
 require_relative "mio/sessions"
 require_relative "mio/chats"
@@ -40,8 +41,9 @@ module Mio
   #
   # Every job runs with its Mindset (Agent, run by a Worker), which is the
   # boundary: what it sees, the tools it has (the history and the persona
-  # for the chat; the Web for a task's). Every job infers with agent.llm.
-  # A task's job sees its task only.
+  # for the chat; the Web for a task's). Each inference runs on an
+  # endpoint of llms that may be given what it is given (LLMs). A task's
+  # job sees its task only.
   # Every inference is recorded (Inferences::Meter), and so is every log
   # line from the DB on (Logs::Recorder).
   def self.boot(config: nil, logger: Logger.new($stdout))
@@ -62,8 +64,7 @@ module Mio
     hub = Hub.new
     documents = Documents.new(config.documents_dir)
     logger.info("documents: #{config.documents_dir}")
-    logger.info("agent.llm (every job): #{config.agent_llm}")
-    llm = Inferences::Meter.new(self.llm(config.llm(config.agent_llm), logger: logger), db: db, name: config.agent_llm, logger: logger)
+    llms = LLMs.new(config.llms, build: ->(c) { Inferences::Meter.new(self.llm(c, logger: logger), db: db, name: c.name, logger: logger) })
 
     # --- the Web (web_fetch) ---
     fetcher = Fetcher.new(runtime: config.container_runtime, image: config.fetcher_image,
@@ -91,12 +92,12 @@ module Mio
     # they are now.
     factory = lambda do |on_status, on_record|
       http = toolsets.active_all.to_h { [_1.name, _1.client(credentials: credentials)] }
-      Agent.new(db: db, llm: llm, tools: tools, persona: persona, config: config, logger: logger, on_status: on_status,
+      Agent.new(db: db, llm: llms, tools: tools, persona: persona, config: config, logger: logger, on_status: on_status,
                 on_record: on_record, sessions: sessions, web: WebTools.new(http: http, fetcher: fetcher))
     end
-    # Chooses the Mindset of every job but the chat, on the router's
-    # endpoint; proposes a recipe when none fits.
-    router = Router.new(llm: llm, tools: tools, logger: logger)
+    # Chooses the Mindset of every job but the chat; proposes a recipe
+    # when none fits.
+    router = Router.new(llm: llms, tools: tools, logger: logger)
     workers = config.workers.each_with_index.map do |takes, i|
       logger.info("worker-#{i + 1}: takes #{takes.join(", ")}")
       Worker.new(db: db, agent_factory: factory, hub: hub, logger: logger, chats: chats,
