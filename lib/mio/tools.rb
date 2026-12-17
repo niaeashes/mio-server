@@ -109,6 +109,22 @@ module Mio
 
     private
 
+    # What this call's tool keeps for it (DB#tool_memo: a Hash), or nil:
+    # nothing kept, or a call outside a job (no session or call id). It
+    # lasts until the call has its result, and no model reads it: a tool
+    # writes there what it did (before or after doing it) and what it holds
+    # while it waits, so its resume can tell where the call stands.
+    def memo(context)
+      return nil unless context[:session] && context[:call_id]
+      @db.tool_memo(context[:session], context[:call_id])
+    end
+
+    # Keeps data (a Hash) as this call's memo, in place of what was kept.
+    def remember(context, data)
+      return unless context[:session] && context[:call_id]
+      @db.set_tool_memo(context[:session], context[:call_id], data)
+    end
+
     def truncate(text, max) = text.length > max ? "#{text[0, max]}\n…(rest omitted)" : text
 
     # The task the job carries out, or nil (the chat, a call without a job).

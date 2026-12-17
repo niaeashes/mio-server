@@ -31,7 +31,8 @@ module Mio
   # (Tools#resume), giving its result, AWAIT (it still waits: for the
   # users, say), or nil: it will not go on, so it was cut off where it ran
   # (a crash) and is told so, not run again. nil (the default): every such
-  # call is one cut off. Whether a call waits is its tool's to say alone.
+  # call is one cut off. Whether a call waits is its tool's to say alone,
+  # from what it kept in the call's memo (Tools#memo) as it ran.
   #
   # What a tool returns follows docs/writing-guide.md: what happened, for
   # the model, then what to tell the users of it and what not
