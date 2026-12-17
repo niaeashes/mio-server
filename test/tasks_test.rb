@@ -325,7 +325,7 @@ class TasksTest < Minitest::Test
     leaky = Mio::Mindsets::Mindset.new(name: "leaky", tools: %w[ask_user web_fetch], toolsets: [TAVILY.toolset])
     asked = Mio::Flow.after(Mio::Flow::NOTHING, leaky.ops_for("ask_user"))
     assert_match "external_query cannot be done in internal_read",
-                 Mio::Flow.denial(asked, leaky.ops_for("web_search"), llm: :internal)
+                 Mio::Flow.denial(asked, leaky.ops_for("web_search"))
   end
 
   # --- the whole round ---------------------------------------------------------
@@ -422,8 +422,8 @@ class TasksTest < Minitest::Test
   def test_a_task_that_read_pages_changes_nothing_of_mios
     m = Mio::Mindsets::Mindset.new(name: "m", tools: %w[web_fetch save_toolset save_mindset start_task get_task])
     read = Mio::Flow.after(Mio::Flow::NOTHING, m.ops_for("web_fetch", { "url" => "https://w.example/" }, { given: ["https://w.example/"] }))
-    assert_match "meta_write cannot be done in external_fetch", Mio::Flow.denial(read, m.ops_for("save_mindset"), llm: :internal)
-    assert_nil Mio::Flow.denial(read, m.ops_for("start_task"), llm: :internal)
+    assert_match "meta_write cannot be done in external_fetch", Mio::Flow.denial(read, m.ops_for("save_mindset"))
+    assert_nil Mio::Flow.denial(read, m.ops_for("start_task"))
   end
 
   def test_a_failed_task_is_told
@@ -479,7 +479,7 @@ class TasksTest < Minitest::Test
                           env: { "K" => "secret" })
     assert_equal ["/srv/terms.txt", "/srv/docs"], [cfg.private_terms_path, cfg.documents_dir]
     io = StringIO.new
-    Mio.llm(cfg.llm(cfg.agent_llm), logger: Logger.new(io))
+    Mio.llm(cfg.llms.first, logger: Logger.new(io))
     Mio.llm(cfg.llm("together"), logger: Logger.new(io))
     assert_includes io.string, "name=local url=http://mini:11434/v1"
     assert_includes io.string, "name=together url=https://api.together.xyz/v1"

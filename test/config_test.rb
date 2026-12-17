@@ -42,7 +42,7 @@ class ConfigTest < Minitest::Test
 
   def test_example_loads_and_validates
     cfg = example(origin: "https://mio.example.net")
-    assert_equal "local", cfg.llm.name
+    assert_equal "local", cfg.llms.first.name
     assert_equal "together", cfg.llm(:together).name
     assert_equal "meta-models/Muse-Glimmer-30B", cfg.llm(:together).model
     assert_equal({ input: 0.35, cached_input: 0.04, output: 1.50 }, cfg.llm(:together).prices)
@@ -87,9 +87,9 @@ class ConfigTest < Minitest::Test
   def test_defaults
     cfg = config
     assert_equal ["local", "http://127.0.0.1:11434/v1", "muse-glimmer:30b-mlx", 900],
-                 [cfg.llm.name, cfg.llm.url, cfg.llm.model, cfg.llm.timeout]
-    remote = config(llms: { other: { url: "http://x", model: "m", data: "private" } }, agent: { llm: "other" })
-    assert_equal 180, remote.llm.timeout
+                 [cfg.llms.first.name, cfg.llms.first.url, cfg.llms.first.model, cfg.llms.first.timeout]
+    remote = config(llms: { other: { url: "http://x", model: "m", data: "private" } })
+    assert_equal 180, remote.llms.first.timeout
     assert_equal [6, 4000, 80], [cfg.max_tool_steps, cfg.history_tokens, cfg.reply_target_chars]
     assert_nil cfg.container_runtime
     assert_equal ["mio-fetcher", 3000, 60], [cfg.fetcher_image, cfg.fetch_max_chars, cfg.fetch_timeout]
@@ -106,14 +106,14 @@ class ConfigTest < Minitest::Test
     warning({ heartbeat: { interval: 7200 } }, "heartbeat")
     prices = { input: 0.35, cached_input: 0.04, cached: 0.04 }
     cfg = warning({ llms: { local: { url: "http://x", model: "m", data: "private", prices: prices } } }, "llms.local.prices.cached")
-    assert_nil cfg.llm.prices # still missing output
+    assert_nil cfg.llms.first.prices # still missing output
     # A misspelled required key is still missing.
     error({ llms: { local: { modle: "m" } } }, "llms.local.url")
   end
 
-  def test_missing_or_unknown_endpoint
-    error({ agent: { llm: "remote" } }, "agent.llm")
-    error({ agent: { llm: "remote" } }, "remote")
+  # Which endpoint runs an inference is chosen from llms (LLMs), not set.
+  def test_agent_llm_is_unknown
+    warning({ agent: { llm: "remote" } }, "agent.llm")
   end
 
   # Every endpoint is OpenAI-compatible; there is nothing to choose.
@@ -135,25 +135,24 @@ class ConfigTest < Minitest::Test
 
   # llms.<name>.usage is opened by the app: http(s) URLs with a host only.
   def test_usage_link
-    ok = ->(url) { config(llms: { local: { url: "http://x", model: "m", usage: url, data: "private" } }).llm.usage }
+    ok = ->(url) { config(llms: { local: { url: "http://x", model: "m", usage: url, data: "private" } }).llms.first.usage }
     assert_equal "https://billing.example/usage", ok.(" https://billing.example/usage ")
     assert_nil ok.("")
-    assert_nil config.llm.usage
+    assert_nil config.llms.first.usage
     ["javascript:alert(1)", "file:///etc/passwd", "billing.example", "https://a b", 1].each do |bad|
       error({ llms: { local: { url: "http://x", model: "m", usage: bad } } }, "llms.local.usage")
     end
   end
 
-  # What an endpoint may be given is the user's to write; the inside's
-  # chat sees the user's data, so its endpoint must say private.
+  # What an endpoint may be given is the user's to write; the chat sees
+  # the user's data, so one endpoint at least must say private.
   def test_llm_data
-    assert_equal "private", config.llm.data # no llms: the endpoint on this machine
+    assert_equal "private", config.llms.first.data # no llms: the endpoint on this machine
     local = { url: "http://x", model: "m" }
     cfg = config(llms: { local: local.merge(data: "private"), cloud: { url: "http://x", model: "m" } })
     assert_equal %w[private public], cfg.llms.map(&:data)
-    e = error({ llms: { local: local } }, "agent.llm")
-    assert_includes e.message, "llms.local.data: private"
-    error({ llms: { local: local.merge(data: "public") } }, "agent.llm")
+    error({ llms: { local: local } }, "none is data: private")
+    error({ llms: { local: local.merge(data: "public") } }, "none is data: private")
     error({ llms: { local: local.merge(data: "secret") } }, "llms.local.data")
   end
 
@@ -167,8 +166,8 @@ class ConfigTest < Minitest::Test
   def test_api_keys_are_read_by_environment_variable_name
     cfg = config({ llms: { local: { url: "http://x", model: "m", api_key_env: "REMOTE_KEY", data: "private" } } },
                  env: { "REMOTE_KEY" => "secret" })
-    assert_equal "secret", cfg.llm.api_key
-    assert_nil config(llms: { local: { url: "http://x", model: "m", api_key_env: "UNSET", data: "private" } }).llm.api_key
+    assert_equal "secret", cfg.llms.first.api_key
+    assert_nil config(llms: { local: { url: "http://x", model: "m", api_key_env: "UNSET", data: "private" } }).llms.first.api_key
   end
 
   def test_empty_api_key_only_warns
