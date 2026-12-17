@@ -55,7 +55,8 @@ module Mio
         body         TEXT NOT NULL,             -- JSON
         created_at   TEXT NOT NULL,
         session_id   INTEGER,                   -- the chat session it was delivered to; NULL: not yet
-        delivered_at TEXT
+        delivered_at TEXT,
+        tool_call_id TEXT                       -- the call that posted it (its tool finds it so); not in body: the chat does not read it
       );
       CREATE INDEX IF NOT EXISTS events_pending ON events(session_id, id);
       -- One call to a model (see Inferences), with the session it was made
@@ -402,11 +403,18 @@ module Mio
 
     # --- events (see Chats) ---------------------------------------------------
 
-    def add_event(kind, body)
+    # tool_call_id: the call that posts it, when a tool does.
+    def add_event(kind, body, tool_call_id: nil)
       sync do
-        @db.execute("INSERT INTO events (kind, body, created_at) VALUES (?, ?, ?)", [kind, JSON.generate(body), now])
+        @db.execute("INSERT INTO events (kind, body, created_at, tool_call_id) VALUES (?, ?, ?, ?)",
+                    [kind, JSON.generate(body), now, tool_call_id])
         event_row(@db.execute("SELECT * FROM events WHERE id = ?", [@db.last_insert_row_id]).first)
       end
+    end
+
+    # The events the call posted, oldest first.
+    def events_of_call(tool_call_id)
+      sync { @db.execute("SELECT * FROM events WHERE tool_call_id = ? ORDER BY id", [tool_call_id]).map { event_row(_1) } }
     end
 
     def pending_events? = sync { !@db.execute("SELECT 1 FROM events WHERE session_id IS NULL LIMIT 1").empty? }

@@ -64,8 +64,7 @@ module Mio
         properties: { question: { type: "string", description: "The question, with what they need to answer it" } },
         required: %w[question],
       },
-      # Its result is the users' answer (answer_task); a task's job waits for it.
-      resume: ->(_args, context) { context[:task_id] ? AWAIT : nil } do |args, context|
+      resume: ->(args, context) { user_asked(args, context) } do |args, context|
       ask_user(args, context)
     end
 
@@ -184,9 +183,14 @@ module Mio
       return "Error: the chat is not available" unless @chats
       question = args["question"].to_s.strip
       return "Error: question is empty" if question.empty?
-      @chats.post_event("task_question", { "task" => task["id"], "asks_the_users" => question })
+      @chats.post_event("task_question", { "task" => task["id"], "asks_the_users" => question }, call: context[:call_id])
       AWAIT
     end
+
+    # An ask_user with no answer yet waits once the chat was told (the
+    # event it posted is there); cut off before that, it asks now. What the
+    # chat does with the event is the chat's.
+    def user_asked(args, context) = @db.events_of_call(context[:call_id]).empty? ? ask_user(args, context) : AWAIT
 
     # The users' answer to what a task asked (ask_user): its call's result,
     # and the task's job is queued to go on from it. With cancel, it is told

@@ -330,6 +330,31 @@ class TasksTest < Minitest::Test
     assert_equal "The users answered: Exa", goes_on.requests.first[:messages].last["content"]
   end
 
+  # An ask_user cut off before the chat was told (its call recorded, no
+  # event of it): its resume asks now, once, and it waits. The event says
+  # which call posted it, and the chat does not read that.
+  def test_an_ask_user_cut_off_before_the_chat_was_told_asks_when_resumed
+    t = asking_tools
+    t.start_task({ "question" => "Set Mio up for web search" }, {})
+    session = @db.task(1)["session"]
+    @db.start_task(1)
+    @db.set_task_mindset(1, ASKER.name)
+    @db.add_record(session_id: session, role: "user", content: "x")
+    @db.add_record(session_id: session, role: "assistant", content: "",
+                   tool_calls: [{ "id" => "q", "function" => { "name" => "ask_user", "arguments" => { "question" => "Which service?" } } }])
+    assert_empty @db.events
+
+    run_task_job(idle = FakeLLM.new, t)
+    assert_empty idle.requests
+    assert_equal [[{ "task" => 1, "asks_the_users" => "Which service?" }, "q"]], @db.events.map { _1.values_at("body", "tool_call_id") }
+    assert_nil @db.jobs.get(session) # it waits
+    refute_includes Mio::Tools.events_text(@db.events), "\"q\""
+
+    @db.jobs.wake(session)
+    run_task_job(FakeLLM.new, t)
+    assert_equal 1, @db.events.size # told once
+  end
+
   # What no tool resumes was cut off: no second run.
   def test_a_tool_without_resume_is_not_resumed
     assert_nil asking_tools.resume("start_task", { "question" => "q" }, { mindset: "chat", session: 1, call_id: "c" })
