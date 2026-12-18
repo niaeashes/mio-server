@@ -229,8 +229,8 @@ module Mio
     # What a chat sends: its chain's records from the window start, and the
     # notes on what is outside it (without them the model rarely realizes
     # it can read the past). Returns [messages, the id of the first record
-    # sent (the history tools read before it), the id of the last record
-    # sent].
+    # sent (the history tools read before it; nil: none sent, they read
+    # everything), the id of the last record sent].
     def conversation(job, session)
       unless chat?(job)
         records = @db.session_records([session])
@@ -238,7 +238,7 @@ module Mio
       end
       all = @db.session_records(chain(session))
       records = window(session, self.class.ordered(all))
-      first = records.map { _1["id"] }.min || (@db.last_record(session)&.dig("id").to_i + 1)
+      first = records.map { _1["id"] }.min
       messages = records.map { self.class.llm_message(_1, chat: true) }
       notes = [previous_session_note(session), older_note(first)].compact
       unless notes.empty?
@@ -351,7 +351,7 @@ module Mio
       messages = [{ "role" => "system", "content" => system_prompt(@mindset, chat: chat?(job)) }, *messages]
       messages << { "role" => "user", "content" => FINISH } if final && !chat?(job)
       res = infer(job, messages: messages, tools: tools, think: true)
-      if chat?(job) && @db.user_record_after?(session, last_id.to_i)
+      if chat?(job) && @db.user_record_after?(session, last_id)
         @logger&.info("session #{session}: a user message came while inferring; asking again with it")
         return nil
       end
@@ -412,7 +412,7 @@ module Mio
           input = latest_input(session)
           asker = latest_user(session)
           context = { before: first, mindset: @mindset, task_id: job["task_id"], call_id: call["id"],
-                      message_id: asker ? asker["id"] : 0, session: session, input_at: input&.dig("created_at") }
+                      message_id: asker&.dig("id"), session: session, input_at: input&.dig("created_at") }
           @tools.call(name, fn["arguments"], context)
         end
       end

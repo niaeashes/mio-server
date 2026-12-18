@@ -58,7 +58,7 @@ module MioClient
       inputSchema: {
         type: "object",
         properties: {
-          after: { type: "integer", description: "Only records with a larger id" },
+          after: { type: "string", description: "Only records after this record's id" },
           wait_seconds: { type: "integer", description: "Wait up to this long for a new record (default 0)" },
         },
       },
@@ -218,7 +218,7 @@ module MioClient
     end
 
     def get_records(after, wait_seconds)
-      after = Integer(after, exception: false) if after
+      after = nil if after.to_s.strip.empty?
       records = []
       poll(after ? wait_seconds : 0) do
         records = after ? fetch_after(after) : fetch(nil)
@@ -230,7 +230,7 @@ module MioClient
     # The chat that took the message has dealt with it: it is in the same
     # session, settled, and its last record is not before the message.
     def settled?(state, record)
-      state && state["session"] == record["session_id"] && SETTLED.include?(state["state"]) && state["through"].to_i >= record["id"]
+      state && state["session"] == record["session_id"] && SETTLED.include?(state["state"]) && state["through"].to_s >= record["id"]
     end
 
     def chat_state

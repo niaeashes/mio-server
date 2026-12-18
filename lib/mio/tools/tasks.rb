@@ -33,7 +33,7 @@ module Mio
                    "Use it when an event says a task finished, before telling the user.",
       parameters: {
         type: "object",
-        properties: { id: { type: "integer", description: "The task's number" } },
+        properties: { id: { type: "string", description: "The task's ID, as shown (such as #3f9a2c1e)" } },
         required: ["id"],
       } do |args, _context|
       get_task(args["id"])
@@ -46,7 +46,7 @@ module Mio
       parameters: {
         type: "object",
         properties: {
-          task: { type: "integer", description: "The task's number" },
+          task: { type: "string", description: "The task's ID, as shown (such as #3f9a2c1e)" },
           answer: { type: "string", description: "Their answer; with cancel, why they did not answer" },
           cancel: { type: "boolean", description: "They will not answer, or want the task stopped (optional)" },
         },
@@ -120,14 +120,14 @@ module Mio
     # One task, as get_task tells it. What came of it is the last answer
     # in its session, written outside: untrusted material, cut to TASK_RESULT_CHARS.
     def get_task(id)
-      id = id.to_s[/\A\s*#?(\d+)\s*\z/, 1]&.to_i or return "Error: id must be a task's number"
-      task = @db.task(id) or return "Error: there is no task ##{id}"
+      task, error = named(id, "task", arg: "id") { @db.tasks_named(_1) }
+      return error if error
       content = Tasks.content(task)
-      lines = ["Task ##{task["id"]}: #{task["status"]}",
+      lines = ["Task #{Tools.ref(task["id"])}: #{task["status"]}",
                "Question: #{content["question"]}"]
       lines << "URL: #{Array(content["urls"]).join(" ")}" unless Array(content["urls"]).empty?
       lines << "Requested at #{Agent.stamp(task["created_at"])}"
-      lines << "Asked in message ##{task["reply_to"]} (read around it with read_messages)" if task["reply_to"]
+      lines << "Asked in message #{Tools.ref(task["reply_to"])} (read around it with read_messages)" if task["reply_to"]
       lines << "Finished at #{Agent.stamp(task["finished_at"])}" if task["finished_at"]
       lines << "Why it failed: #{task["error"]}" if task["error"]
       lines << "Mindset: #{task["mindset"]}" if task["mindset"]
@@ -197,16 +197,17 @@ module Mio
     # to stop.
     def answer_task(args, context)
       return "Error: answer_task works only in the chat" unless self.class.chat?(context)
-      id = args["task"].to_s[/\A\s*#?(\d+)\s*\z/, 1]&.to_i or return "Error: task must be a task's number"
       answer = args["answer"].to_s.strip
       return "Error: answer is empty" if answer.empty?
-      task = @db.task(id)
-      call = task && awaited_question(id)
-      unless call
-        return "Error: task ##{id} is not waiting for an answer (get_task shows how it stands); the answer went nowhere.\n" +
-               Tools.for_users("what they answered has not been passed on. If what they asked still needs doing, start it anew " \
-                               "(start_task); do not say it was passed on.")
+      not_waiting = lambda do |given|
+        "Error: task ##{given} is not waiting for an answer (get_task shows how it stands); the answer went nowhere.\n" +
+          Tools.for_users("what they answered has not been passed on. If what they asked still needs doing, start it anew " \
+                          "(start_task); do not say it was passed on.")
       end
+      task, error = named(args["task"], "task", missing: not_waiting) { @db.tasks_named(_1) }
+      return error if error
+      id = ID.short(task["id"])
+      call = awaited_question(task["id"]) or return not_waiting.(id)
       cancel = [true, "true"].include?(args["cancel"])
       content = if cancel
                   "The users did not answer (#{answer}). Do not ask again: stop here, and end with what you did and what is left undone."
@@ -264,7 +265,7 @@ module Mio
       task = @task_desk.create(
         { "question" => question, "urls" => sources.keys },
         origin_session: context[:session], origin_call: context[:call_id],
-        reply_to: context[:message_id].to_i.positive? ? context[:message_id] : nil, url_sources: sources,
+        reply_to: context[:message_id], url_sources: sources,
       )
       what = Tasks.describe(task["content"])
       inner = "If you said so with reply already, say nothing more about it. Do not speak of tasks, events or registering."
@@ -272,16 +273,16 @@ module Mio
               "(it may turn out Mio is not set up for it)."
       case @task_desk.outlook
       in [:never]
-        "Task ##{task["id"]} is queued but will not begin: no worker runs tasks (mio.yml workers: none takes middle).\n" +
+        "Task #{Tools.ref(task["id"])} is queued but will not begin: no worker runs tasks (mio.yml workers: none takes middle).\n" +
           Tools.for_users("say you cannot look into it or do it now, as Mio is not set up to; do not say it is under way.")
       in [:later, ahead, lanes]
-        "Task ##{task["id"]} queued: #{what}\n" \
+        "Task #{Tools.ref(task["id"])} queued: #{what}\n" \
           "#{ahead} #{ahead == 1 ? "task is" : "tasks are"} ahead of it, and #{lanes} #{lanes == 1 ? "runs" : "run"} at a time: " \
           "it begins when one ends, so it may take a while. #{later}\n" +
           Tools.for_users("say what you will look up or do, in their words, and that it may take a while, as other things come first; " \
                           "do not promise when, nor the outcome. #{inner}")
       else # begins now, or not known
-        "Task ##{task["id"]} started: #{what}\n#{later}\n" +
+        "Task #{Tools.ref(task["id"])} started: #{what}\n#{later}\n" +
           Tools.for_users("say what is being looked up or done, in their words (\"I'll look up when the winter break starts\"), and that you " \
                           "will tell them when you know; promise no outcome. #{inner}")
       end
@@ -292,8 +293,8 @@ module Mio
     # window (context[:before] up to it).
     def url_sources(urls, context)
       return {} if urls.empty?
-      answering = context[:message_id].to_i
-      if answering <= 0 || !self.class.from_user?(context)
+      answering = context[:message_id]
+      if answering.nil? || !self.class.from_user?(context)
         return "Error: urls cannot be given here (there is no user message being answered)"
       end
       sources = urls.to_h { [URLs.normalize(_1) || _1, @db.url_source(_1, message_id: answering, from: context[:before] || answering)] }

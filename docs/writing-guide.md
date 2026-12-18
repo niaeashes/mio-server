@@ -86,9 +86,9 @@ An error result has the same two parts.
 
 `start_task`, formerly `create_task` (cooo-19)
 
-- Bad: `Created task #1: Plot of Pokémon episode 160. The result does not come back here; it comes later as an event.`
+- Bad: `Created task #3f9a2c1e: Plot of Pokémon episode 160. The result does not come back here; it comes later as an event.`
   This gives only the mechanics. The chat says "I registered it; I'll get it as an event".
-- Good: `Task #1 started: Plot of Pokémon episode 160. Its result does not come back in this turn: an event says when it ends, and until then it is not known how it goes (it may turn out Mio is not set up for it).` followed by `For the users: say what is being looked up or done, in their words ("I'll look up when the winter break starts"), and that you will tell them when you know; promise no outcome. If you said so with reply already, say nothing more about it. Do not speak of tasks, events or registering.`
+- Good: `Task #3f9a2c1e started: Plot of Pokémon episode 160. Its result does not come back in this turn: an event says when it ends, and until then it is not known how it goes (it may turn out Mio is not set up for it).` followed by `For the users: say what is being looked up or done, in their words ("I'll look up when the winter break starts"), and that you will tell them when you know; promise no outcome. If you said so with reply already, say nothing more about it. Do not speak of tasks, events or registering.`
 
 `get_task` for a setup task that has ended (cooo-20)
 

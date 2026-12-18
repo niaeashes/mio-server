@@ -138,8 +138,9 @@ class WorkerTest < Minitest::Test
     refute @db.jobs.wake(gone["session"])
     assert_nil @db.jobs.get(gone["session"])
 
-    assert @db.jobs.wake(gone["session"] + 100, chat: true)
-    assert_equal ["chat", Mio::Mindsets::CHAT.name], @db.jobs.get(gone["session"] + 100).values_at("kind", "mindset")
+    other = Mio::ID.new # no task's
+    assert @db.jobs.wake(other, chat: true)
+    assert_equal ["chat", Mio::Mindsets::CHAT.name], @db.jobs.get(other).values_at("kind", "mindset")
   end
 
   def test_workers_in_mio_yml

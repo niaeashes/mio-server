@@ -25,14 +25,15 @@ class InferencesTest < Minitest::Test
   def test_openai_numbers_are_returned_and_recorded
     res = { "choices" => [{ "message" => { "content" => "x" } }], "usage" => { "prompt_tokens" => 300, "completion_tokens" => 40 } }
     llm = Mio::Inferences::Meter.new(FakeOpenAIServer.new(res), db: @db, name: "together")
-    out = Mio::Inferences.with(session: 3, stage: "route") { llm.chat(mindset: Mio::Mindsets::ROUTER, messages: [], think: false) }
+    session = Mio::ID.new
+    out = Mio::Inferences.with(session: session, stage: "route") { llm.chat(mindset: Mio::Mindsets::ROUTER, messages: [], think: false) }
     assert_equal "x", out.dig("message", "content")
     stats = out["stats"]
     assert_equal [300, 40], stats.values_at("input_tokens", "output_tokens")
     assert stats["duration_ms"] >= 20 # measured around the call
     assert_in_delta 40_000.0 / stats["generation_ms"], stats["tokens_per_second"], 0.01
     row = @db.inferences.first
-    assert_equal [3, "route", "together", 300, 40, "m", 0, nil],
+    assert_equal [session, "route", "together", 300, 40, "m", 0, nil],
                  row.values_at("session", "stage", "llm", "input_tokens", "output_tokens", "model", "cached_tokens", "cost_usd")
     assert row["duration_ms"] >= 20
   end

@@ -16,7 +16,7 @@ end
 db = Mio::DB.new(config.db_path)
 auth = Mio::Auth.new(db: db, origin: config.auth_origin)
 user = lambda do |id|
-  db.user(Integer(id, exception: false) || abort("USER_ID must be a number")) || abort("no user #{id}")
+  db.user(Mio::ID::FULL.match?(id) ? id : abort("USER_ID must be a user's ID, as list shows it")) || abort("no user #{id}")
 end
 
 case ARGV

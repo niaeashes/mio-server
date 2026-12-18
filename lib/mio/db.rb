@@ -3,6 +3,7 @@ require "json"
 require "fileutils"
 require "time"
 require_relative "urls"
+require_relative "id"
 require_relative "jobs"
 
 module Mio
@@ -20,9 +21,11 @@ module Mio
       -- it happened (see Records). The chat is drawn from it; what is sent
       -- to a model is chosen from it (Agent). The old messages table, if a
       -- DB has one, is left as it was and no longer read.
+      -- Every id is one of Mio's (ID): a UUIDv7, given in order, so ordering
+      -- by id is ordering by when each was made.
       CREATE TABLE IF NOT EXISTS records (
-        id           INTEGER PRIMARY KEY AUTOINCREMENT,
-        session_id   INTEGER NOT NULL,          -- the session (a number; see Sessions)
+        id           TEXT PRIMARY KEY NOT NULL,
+        session_id   TEXT NOT NULL,             -- the session (an id; see Sessions)
         seq          INTEGER NOT NULL,          -- its place in the session, from 1
         role         TEXT NOT NULL,             -- user / assistant / tool (never system)
         content      TEXT,                      -- user: as written (the time is added when sent); assistant: what the model said ('' when nothing); tool: the result
@@ -31,30 +34,31 @@ module Mio
         name         TEXT,                      -- tool: the tool's name
         speaker      TEXT,                      -- a user message: "user:<id>"
         speaker_name TEXT,
-        user_id      INTEGER,
+        user_id      TEXT,
         created_at   TEXT NOT NULL,
         UNIQUE (session_id, seq)
       );
       -- Full-text index over what may be said (user and assistant records
       -- with content; searches keep to the conversation, see CONVERSATION).
       -- trigram works for Japanese, which has no spaces; terms shorter than 3
-      -- characters fall back to LIKE (see search_records).
+      -- characters fall back to LIKE (see search_records). FTS5 keys on an
+      -- integer: the records' rowid, which nothing else uses.
       CREATE VIRTUAL TABLE IF NOT EXISTS records_fts USING fts5(
-        content, content='records', content_rowid='id', tokenize='trigram'
+        content, content='records', tokenize='trigram'
       );
       CREATE TRIGGER IF NOT EXISTS records_fts_insert AFTER INSERT ON records
       WHEN new.role IN ('user', 'assistant') AND COALESCE(new.content, '') != '' BEGIN
-        INSERT INTO records_fts (rowid, content) VALUES (new.id, new.content);
+        INSERT INTO records_fts (rowid, content) VALUES (new.rowid, new.content);
       END;
       -- What happened in the house that the chat should hear of (see
       -- Chats#post_event). Delivered to the chat running then, as the result
       -- of fetch_events.
       CREATE TABLE IF NOT EXISTS events (
-        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        id           TEXT PRIMARY KEY NOT NULL,
         kind         TEXT NOT NULL,             -- task_finished / task_question / credential_requested / credential_set / credential_revoked
         body         TEXT NOT NULL,             -- JSON
         created_at   TEXT NOT NULL,
-        session_id   INTEGER,                   -- the chat session it was delivered to; NULL: not yet
+        session_id   TEXT,                      -- the chat session it was delivered to; NULL: not yet
         delivered_at TEXT,
         tool_call_id TEXT                       -- the call that posted it (its tool finds it so); not in body: the chat does not read it
       );
@@ -62,8 +66,8 @@ module Mio
       -- One call to a model (see Inferences), with the session it was made
       -- for (a task's, the Router's choice for it included; NULL: none).
       CREATE TABLE IF NOT EXISTS inferences (
-        id                INTEGER PRIMARY KEY AUTOINCREMENT,
-        session           INTEGER,
+        id                TEXT PRIMARY KEY NOT NULL,
+        session           TEXT,
         stage             TEXT,
         llm               TEXT NOT NULL,      -- the endpoint's name in llms
         started_at        TEXT NOT NULL,
@@ -80,10 +84,10 @@ module Mio
       -- What the server logged (Logs::Recorder), with the session it was
       -- logged in (NULL: outside any). Deleted after logs.keep_days.
       CREATE TABLE IF NOT EXISTS logs (
-        id      INTEGER PRIMARY KEY AUTOINCREMENT,
+        id      TEXT PRIMARY KEY NOT NULL,
         at      TEXT NOT NULL,
         level   TEXT NOT NULL,                -- debug / info / warn / error / fatal
-        session INTEGER,
+        session TEXT,
         text    TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS logs_session ON logs(session, id);
@@ -91,12 +95,12 @@ module Mio
       -- Work the user asked for (see Tasks). content is what the task
       -- works on. A session that is no task's is the chat's (CHAT_SESSIONS).
       CREATE TABLE IF NOT EXISTS tasks (
-        id             INTEGER PRIMARY KEY AUTOINCREMENT,
+        id             TEXT PRIMARY KEY NOT NULL,
         content        TEXT NOT NULL,         -- JSON {question, urls}
-        session        INTEGER,               -- the session it runs in, given when it is made (see Sessions)
-        origin_session INTEGER,               -- the session it was asked in (the chat's)
+        session        TEXT,                  -- the session it runs in, given when it is made (see Sessions)
+        origin_session TEXT,                  -- the session it was asked in (the chat's)
         origin_call    TEXT,                  -- the tool call (start_task) that asked for it
-        reply_to       INTEGER,               -- the user message (records.id) it was asked after
+        reply_to       TEXT,                  -- the user message (records.id) it was asked after
         url_sources    TEXT,                  -- JSON {url => records.id of the user message it was pasted in}; stays inside
         status         TEXT NOT NULL,         -- queued / running / done / failed
         document       TEXT,                  -- the result's file name (see Documents)
@@ -112,14 +116,14 @@ module Mio
       -- what the chat and the model call them; webauthn_id is the user
       -- handle stored in their passkeys (base64url, random).
       CREATE TABLE IF NOT EXISTS users (
-        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        id          TEXT PRIMARY KEY NOT NULL,
         name        TEXT NOT NULL UNIQUE,
         webauthn_id TEXT NOT NULL UNIQUE,
         created_at  TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS passkeys (
-        id            INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id       INTEGER NOT NULL,
+        id            TEXT PRIMARY KEY NOT NULL,
+        user_id       TEXT NOT NULL,
         credential_id TEXT NOT NULL UNIQUE,   -- base64url
         public_key    TEXT NOT NULL,          -- COSE key, base64url
         sign_count    INTEGER NOT NULL DEFAULT 0,
@@ -128,8 +132,8 @@ module Mio
       );
       -- Bearer tokens of the app. Only the SHA-256 of a token is kept.
       CREATE TABLE IF NOT EXISTS auth_tokens (
-        id           INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id      INTEGER NOT NULL,
+        id           TEXT PRIMARY KEY NOT NULL,
+        user_id      TEXT NOT NULL,
         token_hash   TEXT NOT NULL UNIQUE,
         device       TEXT,                    -- the name the user gave the device when signing in
         created_at   TEXT NOT NULL,
@@ -137,20 +141,20 @@ module Mio
       );
       -- One-use invitations to register a passkey. Only the SHA-256 of the code is kept.
       CREATE TABLE IF NOT EXISTS invites (
-        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        id         TEXT PRIMARY KEY NOT NULL,
         code_hash  TEXT NOT NULL UNIQUE,
-        created_by INTEGER,                   -- users.id; NULL: made with bin/mio-user
-        for_user   INTEGER,                   -- users.id: adds a passkey to this user (bin/mio-user invite ID); NULL: a new user
+        created_by TEXT,                      -- users.id; NULL: made with bin/mio-user
+        for_user   TEXT,                      -- users.id: adds a passkey to this user (bin/mio-user invite ID); NULL: a new user
         created_at TEXT NOT NULL,
         expires_at TEXT NOT NULL,
-        used_by    INTEGER,                   -- users.id of who registered with it
+        used_by    TEXT,                      -- users.id of who registered with it
         used_at    TEXT
       );
       -- Secrets toolsets use (see Credentials). spec: JSON of how it is used
       -- and where it may go, fixed by the slot; secret: the value, encrypted
       -- and bound to name and spec. Nothing returns secret.
       CREATE TABLE IF NOT EXISTS credentials (
-        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        id           TEXT PRIMARY KEY NOT NULL,
         name         TEXT NOT NULL UNIQUE,
         spec         TEXT NOT NULL,
         purpose      TEXT,
@@ -168,11 +172,11 @@ module Mio
       -- never deleted, never expired. No secret and none of the users'
       -- text goes in detail.
       CREATE TABLE IF NOT EXISTS audit (
-        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        id           TEXT PRIMARY KEY NOT NULL,
         at           TEXT NOT NULL,
         kind         TEXT NOT NULL,           -- see Audit::KINDS
-        session      INTEGER,                 -- the session it happened in (a number; see Sessions)
-        task_id      INTEGER,                 -- the task it was for
+        session      TEXT,                    -- the session it happened in (see Sessions)
+        task_id      TEXT,                    -- the task it was for
         tool_call_id TEXT,                    -- the tool call it happened in (records.tool_calls' id)
         detail       TEXT NOT NULL            -- JSON
       );
@@ -190,7 +194,7 @@ module Mio
       -- Never given to a model. Deleted with the call's result written
       -- (add_record).
       CREATE TABLE IF NOT EXISTS tool_memos (
-        session_id   INTEGER NOT NULL,
+        session_id   TEXT NOT NULL,
         tool_call_id TEXT NOT NULL,
         data         TEXT NOT NULL,           -- JSON object: the tool's own
         updated_at   TEXT NOT NULL,
@@ -212,6 +216,7 @@ module Mio
       @db.execute_batch(SCHEMA)
       @mutex = Mutex.new
       @jobs = Jobs.new(self)
+      held_ids.each { ID.past(_1) }
     end
 
     def now = Time.now.iso8601(3)
@@ -253,18 +258,19 @@ module Mio
                    speaker_name: nil, user_id: nil)
       calls = tool_calls && !tool_calls.empty? ? JSON.generate(tool_calls) : nil
       sync do
+        id = ID.new
         tx do
           seq = @db.get_first_value("SELECT COALESCE(MAX(seq), 0) + 1 FROM records WHERE session_id = ?", [session_id])
-          @db.execute(<<~SQL, [session_id, seq, role, content, calls, tool_call_id, name, speaker, speaker_name, user_id, now])
-            INSERT INTO records (session_id, seq, role, content, tool_calls, tool_call_id, name, speaker, speaker_name, user_id,
+          @db.execute(<<~SQL, [id, session_id, seq, role, content, calls, tool_call_id, name, speaker, speaker_name, user_id, now])
+            INSERT INTO records (id, session_id, seq, role, content, tool_calls, tool_call_id, name, speaker, speaker_name, user_id,
                                  created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           SQL
           if role == "tool" && tool_call_id
             @db.execute("DELETE FROM tool_memos WHERE session_id = ? AND tool_call_id = ?", [session_id, tool_call_id])
           end
         end
-        record_row(@db.execute("SELECT * FROM records WHERE id = ?", [@db.last_insert_row_id]).first)
+        record_row(@db.execute("SELECT * FROM records WHERE id = ?", [id]).first)
       end
     end
 
@@ -337,53 +343,47 @@ module Mio
       sync { record_row(@db.execute("SELECT * FROM records WHERE session_id = ? AND #{SAID} #{USER if user} ORDER BY id LIMIT 1", [session_id]).first) }
     end
 
-    # Whether a user message came into the session after record `id`.
+    # Whether a user message came into the session after record `id` (nil:
+    # any).
     def user_record_after?(session_id, id)
-      sync { !@db.execute("SELECT 1 FROM records WHERE session_id = ? AND id > ? #{USER} LIMIT 1", [session_id, id]).empty? }
-    end
-
-    # What was said with id in [from, before), in id order. With limit, from
-    # the last `limit` user messages on (and what was said after the first
-    # of them).
-    def said_records(before:, from: 0, limit: nil)
-      sync do
-        if limit
-          first = @db.execute("SELECT id FROM records WHERE #{SAID} #{USER} AND id >= ? AND id < ? ORDER BY id DESC LIMIT 1 OFFSET ?",
-                              [from, before, limit - 1]).first
-          from = first["id"] if first
-        end
-        @db.execute("SELECT * FROM records WHERE #{SAID} AND id >= ? AND id < ? ORDER BY id", [from, before]).map { record_row(_1) }
-      end
+      sync { !@db.execute("SELECT 1 FROM records WHERE session_id = ? AND id > ? #{USER} LIMIT 1", [session_id, id.to_s]).empty? }
     end
 
     # What was said around record `id`: up to `before` records up to it (it
-    # included), and up to `after` records after it, in id order.
-    def said_around(id, before:, after:)
+    # included, or not: upto), and up to `after` records after it, in id
+    # order. id nil: the latest.
+    def said_around(id, before:, after:, upto: true)
       sync do
-        earlier = @db.execute("SELECT * FROM records WHERE #{SAID} AND id <= ? ORDER BY id DESC LIMIT ?", [id, before]).reverse
-        later = @db.execute("SELECT * FROM records WHERE #{SAID} AND id > ? ORDER BY id LIMIT ?", [id, after])
+        bound = id ? "AND id #{upto ? "<=" : "<"} ?" : ""
+        earlier = @db.execute("SELECT * FROM records WHERE #{SAID} #{bound} ORDER BY id DESC LIMIT ?", [*id, before]).reverse
+        later = id ? @db.execute("SELECT * FROM records WHERE #{SAID} AND id > ? ORDER BY id LIMIT ?", [id, after]) : []
         (earlier + later).map { record_row(_1) }
       end
     end
 
-    # How many user messages there are before the given id, and when the
-    # oldest of them was written.
+    # How many user messages there are before the given id (nil: all), and
+    # when the oldest of them was written.
     def said_summary(before:)
       sync do
-        r = @db.execute("SELECT COUNT(*) AS n, MIN(created_at) AS oldest FROM records WHERE #{SAID} #{USER} AND id < ?", [before]).first
+        bound = before ? "AND id < ?" : ""
+        r = @db.execute("SELECT COUNT(*) AS n, MIN(created_at) AS oldest FROM records WHERE #{SAID} #{USER} #{bound}", [*before]).first
         { count: r["n"], oldest_at: r["oldest"] }
       end
     end
 
-    # What was said (both sides) before `before`, matching any of the terms.
-    # Records matching more terms come first, then newer ones.
+    # The record of what was said whose id is this one or ends with these
+    # digits (ID.parse: a model's), or [] none, or more than one.
+    def said_named(given) = sync { @db.execute("SELECT * FROM records WHERE #{SAID} AND #{NAMED}", [given, given]).map { record_row(_1) } }
+
+    # What was said (both sides) before `before` (nil: any), matching any of
+    # the terms. Records matching more terms come first, then newer ones.
     def search_records(terms, before:, limit:)
       return [] if terms.empty?
       conds = []
       params = []
       terms.each do |t|
         if t.length >= 3
-          conds << "(r.id IN (SELECT rowid FROM records_fts WHERE records_fts MATCH ?))"
+          conds << "(r.rowid IN (SELECT rowid FROM records_fts WHERE records_fts MATCH ?))"
           params << %("#{t.gsub('"', '""')}")
         else
           conds << "(r.content LIKE ? ESCAPE '\\')"
@@ -391,10 +391,10 @@ module Mio
         end
       end
       sync do
-        @db.execute(<<~SQL, [*params, before, limit]).map { record_row(_1.except("score")) }
+        @db.execute(<<~SQL, [*params, *before, limit]).map { record_row(_1.except("score")) }
           SELECT * FROM (
             SELECT r.*, (#{conds.join(" + ")}) AS score FROM records r
-            WHERE #{SAID} AND r.id < ?
+            WHERE #{SAID} #{"AND r.id < ?" if before}
           ) WHERE score > 0
           ORDER BY score DESC, id DESC LIMIT ?
         SQL
@@ -406,9 +406,10 @@ module Mio
     # tool_call_id: the call that posts it, when a tool does.
     def add_event(kind, body, tool_call_id: nil)
       sync do
-        @db.execute("INSERT INTO events (kind, body, created_at, tool_call_id) VALUES (?, ?, ?, ?)",
-                    [kind, JSON.generate(body), now, tool_call_id])
-        event_row(@db.execute("SELECT * FROM events WHERE id = ?", [@db.last_insert_row_id]).first)
+        id = ID.new
+        @db.execute("INSERT INTO events (id, kind, body, created_at, tool_call_id) VALUES (?, ?, ?, ?, ?)",
+                    [id, kind, JSON.generate(body), now, tool_call_id])
+        event_row(@db.execute("SELECT * FROM events WHERE id = ?", [id]).first)
       end
     end
 
@@ -439,13 +440,13 @@ module Mio
 
     def add_inference(llm:, started_at:, session: nil, stage: nil, duration_ms: nil, input_tokens: nil, output_tokens: nil,
                       generation_ms: nil, tokens_per_second: nil, model: nil, cached_tokens: nil, cost_usd: nil)
-      values = [session, stage, llm, started_at, duration_ms, input_tokens, output_tokens, generation_ms, tokens_per_second,
+      values = [ID.new, session, stage, llm, started_at, duration_ms, input_tokens, output_tokens, generation_ms, tokens_per_second,
                 model, cached_tokens, cost_usd]
       sync do
         @db.execute(<<~SQL, values)
-          INSERT INTO inferences (session, stage, llm, started_at, duration_ms, input_tokens, output_tokens, generation_ms,
+          INSERT INTO inferences (id, session, stage, llm, started_at, duration_ms, input_tokens, output_tokens, generation_ms,
                                   tokens_per_second, model, cached_tokens, cost_usd)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         SQL
       end
     end
@@ -485,8 +486,9 @@ module Mio
 
     def add_log(level:, text:, session: nil)
       sync do
-        @db.execute("INSERT INTO logs (at, level, session, text) VALUES (?, ?, ?, ?)", [now, level, session, text])
-        row(@db.execute("SELECT * FROM logs WHERE id = ?", [@db.last_insert_row_id]).first)
+        id = ID.new
+        @db.execute("INSERT INTO logs (id, at, level, session, text) VALUES (?, ?, ?, ?, ?)", [id, now, level, session, text])
+        row(@db.execute("SELECT * FROM logs WHERE id = ?", [id]).first)
       end
     end
 
@@ -515,13 +517,12 @@ module Mio
     def prune_logs(before:) = sync { @db.execute("DELETE FROM logs WHERE at < ?", [before]) }
 
     # --- sessions (see Sessions) ------------------------------------------
-    # A session is only a number that records, log lines and inferences
-    # carry. A task's is the task's (tasks.session); any other is the
-    # chat's. What there is to know of one is in its records.
+    # A session is only an id that records, log lines and inferences carry.
+    # A task's is the task's (tasks.session); any other is the chat's. What
+    # there is to know of one is in its records.
 
-    # A new session's number: past every one used anywhere (and every one
-    # given out before, even if nothing was written in it yet).
-    def new_session = sync { next_session }
+    # A new session's id: as every id, after every one given before.
+    def new_session = ID.new
 
     # The newest chat session that has records, or nil.
     def latest_chat_session
@@ -588,16 +589,13 @@ module Mio
     def add_task(content:, attribute: Flow::NOTHING, origin_session: nil, origin_call: nil, reply_to: nil, url_sources: nil)
       sources = url_sources && !url_sources.empty? ? JSON.generate(url_sources) : nil
       task = sync do
-        id = nil
-        tx do
-          values = [JSON.generate(content), next_session, origin_session, origin_call, reply_to, sources,
-                    JSON.generate(Flow.state(attribute).map(&:to_s)), now]
-          @db.execute(<<~SQL, values)
-            INSERT INTO tasks (content, session, origin_session, origin_call, reply_to, url_sources, attribute, status, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?)
-          SQL
-          id = @db.last_insert_row_id
-        end
+        id = ID.new
+        values = [id, JSON.generate(content), new_session, origin_session, origin_call, reply_to, sources,
+                  JSON.generate(Flow.state(attribute).map(&:to_s)), now]
+        @db.execute(<<~SQL, values)
+          INSERT INTO tasks (id, content, session, origin_session, origin_call, reply_to, url_sources, attribute, status, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)
+        SQL
         task_row(@db.execute("SELECT * FROM tasks WHERE id = ?", [id]).first)
       end
       after_commit { jobs.wake(task["session"]) }
@@ -605,6 +603,10 @@ module Mio
     end
 
     def task(id) = sync { task_row(@db.execute("SELECT * FROM tasks WHERE id = ?", [id]).first) }
+
+    # The tasks whose id is this one or ends with these digits (ID.parse: a
+    # model's): one, none, or more than one.
+    def tasks_named(given) = sync { @db.execute("SELECT * FROM tasks WHERE #{NAMED}", [given, given]).map { task_row(_1) } }
 
     # The task whose session this is, or nil (the chat's).
     def task_of_session(session) = sync { task_row(@db.execute("SELECT * FROM tasks WHERE session = ?", [session]).first) }
@@ -702,8 +704,8 @@ module Mio
     # A slot waiting for a value; asking again starts it over (no value).
     def request_credential(name:, spec:, purpose:)
       sync do
-        @db.execute(<<~SQL, [name, JSON.generate(spec), purpose, now])
-          INSERT INTO credentials (name, spec, purpose, status, requested_at) VALUES (?, ?, ?, 'requested', ?)
+        @db.execute(<<~SQL, [ID.new, name, JSON.generate(spec), purpose, now])
+          INSERT INTO credentials (id, name, spec, purpose, status, requested_at) VALUES (?, ?, ?, ?, 'requested', ?)
           ON CONFLICT(name) DO UPDATE SET spec = excluded.spec, purpose = excluded.purpose, status = 'requested',
             requested_at = excluded.requested_at, secret = NULL, set_by = NULL,
             set_at = NULL, expires_at = NULL, revoked_at = NULL
@@ -743,14 +745,17 @@ module Mio
     # Appends one row; there is nothing to change or delete one.
     def add_audit(kind:, detail:, session: nil, task_id: nil, tool_call_id: nil)
       sync do
-        @db.execute("INSERT INTO audit (at, kind, session, task_id, tool_call_id, detail) VALUES (?, ?, ?, ?, ?, ?)",
-                    [now, kind, session, task_id, tool_call_id, JSON.generate(detail)])
-        @db.last_insert_row_id
+        id = ID.new
+        @db.execute("INSERT INTO audit (id, at, kind, session, task_id, tool_call_id, detail) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    [id, now, kind, session, task_id, tool_call_id, JSON.generate(detail)])
+        id
       end
     end
 
-    # Audit rows in id order: of one kind (or all), those after `after`.
-    def audit(kind: nil, after: 0, limit: 1000)
+    # Audit rows in id order: of one kind (or all), those after `after`
+    # (nil: from the first).
+    def audit(kind: nil, after: nil, limit: 1000)
+      after = after.to_s
       sync do
         rows = if kind
           @db.execute("SELECT * FROM audit WHERE kind = ? AND id > ? ORDER BY id LIMIT ?", [kind, after, limit])
@@ -781,8 +786,8 @@ module Mio
 
     def add_invite(code_hash:, expires_at:, created_by: nil, for_user: nil)
       sync do
-        @db.execute("INSERT INTO invites (code_hash, created_by, for_user, created_at, expires_at) VALUES (?, ?, ?, ?, ?)",
-                    [code_hash, created_by, for_user, now, expires_at])
+        @db.execute("INSERT INTO invites (id, code_hash, created_by, for_user, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    [ID.new, code_hash, created_by, for_user, now, expires_at])
       end
     end
 
@@ -794,8 +799,8 @@ module Mio
           t = now
           @db.execute("UPDATE invites SET used_at = ?, used_by = ? WHERE id = ? AND used_at IS NULL", [t, user_id, invite_id])
           raise SQLite3::ConstraintException, "invite used" unless @db.changes == 1
-          @db.execute("INSERT INTO passkeys (user_id, credential_id, public_key, sign_count, created_at) VALUES (?, ?, ?, ?, ?)",
-                      [user_id, credential_id, public_key, sign_count, t])
+          @db.execute("INSERT INTO passkeys (id, user_id, credential_id, public_key, sign_count, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                      [ID.new, user_id, credential_id, public_key, sign_count, t])
         end
         true
       rescue SQLite3::ConstraintException
@@ -815,16 +820,15 @@ module Mio
     # used meanwhile or the name was taken.
     def register_user(invite_id:, name:, webauthn_id:, credential_id:, public_key:, sign_count:)
       sync do
-        user_id = nil
+        user_id = ID.new
         tx do
           t = now
           @db.execute("UPDATE invites SET used_at = ? WHERE id = ? AND used_at IS NULL", [t, invite_id])
           raise SQLite3::ConstraintException, "invite used" unless @db.changes == 1
-          @db.execute("INSERT INTO users (name, webauthn_id, created_at) VALUES (?, ?, ?)", [name, webauthn_id, t])
-          user_id = @db.last_insert_row_id
+          @db.execute("INSERT INTO users (id, name, webauthn_id, created_at) VALUES (?, ?, ?, ?)", [user_id, name, webauthn_id, t])
           @db.execute("UPDATE invites SET used_by = ? WHERE id = ?", [user_id, invite_id])
-          @db.execute("INSERT INTO passkeys (user_id, credential_id, public_key, sign_count, created_at) VALUES (?, ?, ?, ?, ?)",
-                      [user_id, credential_id, public_key, sign_count, t])
+          @db.execute("INSERT INTO passkeys (id, user_id, credential_id, public_key, sign_count, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                      [ID.new, user_id, credential_id, public_key, sign_count, t])
         end
         row(@db.execute("SELECT * FROM users WHERE id = ?", [user_id]).first)
       rescue SQLite3::ConstraintException
@@ -843,8 +847,8 @@ module Mio
     def add_auth_token(user_id:, token_hash:, device: nil)
       sync do
         t = now
-        @db.execute("INSERT INTO auth_tokens (user_id, token_hash, device, created_at, last_used_at) VALUES (?, ?, ?, ?, ?)",
-                    [user_id, token_hash, device, t, t])
+        @db.execute("INSERT INTO auth_tokens (id, user_id, token_hash, device, created_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    [ID.new, user_id, token_hash, device, t, t])
       end
     end
 
@@ -912,7 +916,19 @@ module Mio
     SAID = "(#{CHAT} AND role IN ('user', 'assistant') AND COALESCE(content, '') != '')"
     # User messages only: the chat's user records.
     USER = "AND #{CHAT} AND role = 'user'"
-    private_constant :TASK_SESSIONS, :CHAT, :SAID, :USER
+    # A row named by a model's id (ID.parse), given twice: the id, or the
+    # digits it ends with.
+    NAMED = "(id = ? OR substr(id, -#{ID::SHORT}) = ?)"
+    # Where ids are given (ID.past is told the latest of each at open).
+    ID_TABLES = %w[records events inferences logs tasks audit users passkeys auth_tokens invites credentials].freeze
+    private_constant :TASK_SESSIONS, :CHAT, :SAID, :USER, :NAMED, :ID_TABLES
+
+    # The latest id of each table, and of the sessions.
+    def held_ids
+      sync do
+        ID_TABLES.map { @db.get_first_value("SELECT MAX(id) FROM #{_1}") } + [@db.get_first_value("SELECT MAX(session_id) FROM records")]
+      end.compact
+    end
 
     def quoted(list) = list.map { "'#{_1}'" }.join(", ")
 
@@ -923,18 +939,6 @@ module Mio
       result = nil
       @db.transaction { result = yield }
       result
-    end
-
-    # Call inside sync. A session number past every one in use and every
-    # one given out.
-    def next_session
-      used = @db.get_first_value(<<~SQL).to_i
-        SELECT MAX(n) FROM (
-          SELECT MAX(session_id) AS n FROM records UNION ALL SELECT MAX(session) FROM tasks
-          UNION ALL SELECT MAX(session) FROM logs UNION ALL SELECT MAX(session) FROM inferences
-        )
-      SQL
-      @last_session = [@last_session.to_i, used].max + 1
     end
 
     # Call inside sync.
