@@ -8,7 +8,7 @@ module Mio
   # Only the Tools hold it (web_fetch: tools/web.rb).
 
   # Runs fetcher/ (Python + trafilatura) in a throwaway container. No env vars
-  # or volumes are passed in, so the container never sees the Tavily key.
+  # or volumes are passed in, so the container never sees any credential.
   class Fetcher
     def self.truncate(text, max)
       text.length > max ? "#{text[0, max]}\n…(rest omitted)" : text
