@@ -14,11 +14,12 @@ class LogsTest < Minitest::Test
 
   def test_lines_go_to_the_logger_and_the_db_with_their_session
     @log.info("start")
-    Mio::Inferences.with(session: 3) { @log.warn("in a job") }
+    session = Mio::ID.new
+    Mio::Inferences.with(session: session) { @log.warn("in a job") }
     @log.error { "from a block" }
     assert_includes @out.string, "in a job"
     rows = @db.logs
-    assert_equal [["error", nil, "from a block"], ["warn", 3, "in a job"], ["info", nil, "start"]],
+    assert_equal [["error", nil, "from a block"], ["warn", session, "in a job"], ["info", nil, "start"]],
                  rows.map { _1.values_at("level", "session", "text") }
     assert(rows.all? { _1["at"] })
   end
@@ -120,11 +121,11 @@ class LogsTest < Minitest::Test
     assert_equal ["chat 2", "chat 1"], one["logs"].map { _1["text"] }
     assert_equal [chat_session], one["sessions"].map { _1["id"] }
 
-    first = all["logs"].last["id"]
-    assert_equal ["chat 1"], get.("/api/logs?session=#{chat_session}&before=#{first + 2}")["logs"].map { _1["text"] }
-    assert_equal ["task", "chat 2"], get.("/api/logs?after=#{first + 1}")["logs"].map { _1["text"] }
+    chat2, chat1 = all["logs"][1]["id"], all["logs"][2]["id"]
+    assert_equal ["chat 1"], get.("/api/logs?session=#{chat_session}&before=#{chat2}")["logs"].map { _1["text"] }
+    assert_equal ["task", "chat 2"], get.("/api/logs?after=#{chat1}")["logs"].map { _1["text"] }
     assert_equal ["task"], get.("/api/logs?limit=1")["logs"].map { _1["text"] }
-    assert_equal 4, get.("/api/logs?limit=x&session=y")["logs"].size # not numbers: ignored
+    assert_equal 4, get.("/api/logs?limit=x&session=y")["logs"].size # not a number, not an id: ignored
     assert_equal task_session, get.("/api/status")["tasks"].find { _1["id"] == task["id"] }["session"]
   end
 end

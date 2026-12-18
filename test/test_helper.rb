@@ -166,4 +166,10 @@ module TestHelpers
 
   # The records of a session, as [role, content] pairs.
   def transcript(db, session) = db.session_records([session]).map { [_1["role"], _1["content"]] }
+
+  # An id as a model is shown it ("#" and its last digits).
+  def ref(id) = Mio::Tools.ref(id)
+
+  # The n-th task made (from 1), or nil.
+  def nth_task(db, n) = db.tasks(limit: 1000).reverse[n - 1]
 end

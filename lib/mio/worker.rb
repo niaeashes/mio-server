@@ -145,7 +145,7 @@ module Mio
       session = job["session"]
       task_id = job["task_id"]
       task = nil
-      mark = chat && @db.last_record(session)&.dig("id").to_i
+      mark = chat && @db.last_record(session)&.dig("id")
       begin
         task = task_id && @db.task(task_id)
         raise "task #{task_id} not found" if task_id && !task&.dig("content")

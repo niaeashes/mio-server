@@ -76,10 +76,10 @@ module Mio
       lines.join("\n")
     end
 
-    # "- #3 queued "…" (requested at 12/13 14:03)"
+    # "- #3f9a2c1e queued "…" (requested at 12/13 14:03)"
     def task_line(t)
       what = Tasks.describe(Tasks.content(t))
-      parts = ["##{t["id"]}",
+      parts = [Tools.ref(t["id"]),
                "#{t["status"]} \"#{self.class.cut(what, QUESTION_CHARS)}\"" \
                " (requested at #{self.class.at(t["created_at"])})"]
       parts << "error: #{self.class.cut(t["error"], ERROR_CHARS)}" if t["error"]

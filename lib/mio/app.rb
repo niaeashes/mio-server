@@ -32,8 +32,10 @@ module Mio
     # inferences add up to) instead of jobs, and its chat no job; a record
     # and a log line have no job_id; a session in /api/logs is of kind chat
     # or task.
-    API_VERSION = 6
-    MIN_APP_API = 6
+    # 7: every id (a record's, a session's, a task's, a log line's...) is a
+    # UUIDv7 string, not a number; after= / before= / session= take them.
+    API_VERSION = 7
+    MIN_APP_API = 7
 
     MAX_MESSAGE_CHARS = 4000
     RECORDS = 100
@@ -109,8 +111,9 @@ module Mio
       # The signed-in user's devices; another of them can be signed out.
       in ["GET", "/api/auth/devices"]
         no_store(json(devices: @auth.devices(me[:user_id], current_token: Auth.bearer(env))))
-      in ["DELETE", %r{\A/api/auth/devices/(\d+)\z}]
-        id = req.path_info[%r{(\d+)\z}, 1].to_i
+      in ["DELETE", %r{\A/api/auth/devices/([0-9a-f-]+)\z}]
+        # The path is binary: as such, SQLite would take the id for a BLOB.
+        id = req.path_info[%r{([0-9a-f-]+)\z}, 1].dup.force_encoding(Encoding::UTF_8)
         if @auth.sign_out_device(me[:user_id], id)
           @logger&.info("signed out device #{id}: user #{me[:user_id]}")
           [204, {}, []]
@@ -220,6 +223,13 @@ module Mio
       end
     end
 
+    # An id given in a request (a query parameter), or nil when it is none.
+    # As UTF-8: a binary string would be bound as a BLOB, which no id is.
+    def self.id_param(value)
+      v = value.to_s.dup.force_encoding(Encoding::UTF_8)
+      ID::FULL.match?(v) ? v : nil
+    end
+
     # Who is calling: {login: "user:<id>", name:, user_id:}, or nil without
     # a valid token.
     def me(env)
@@ -257,9 +267,10 @@ module Mio
     # after after=. Of the chat sessions; session= one session's (any kind).
     def records_json(params)
       int = ->(key) { params[key].to_s.match?(/\A\d+\z/) ? params[key].to_i : nil }
+      id = ->(key) { self.class.id_param(params[key]) }
       limit = (int.("limit") || RECORDS).clamp(1, MAX_RECORDS)
-      session = int.("session")
-      { records: @db.records(after: int.("after"), session: session, chat_only: session.nil?, limit: limit).map { Records.json(_1) } }
+      session = id.("session")
+      { records: @db.records(after: id.("after"), session: session, chat_only: session.nil?, limit: limit).map { Records.json(_1) } }
     end
 
     # What the models cost, from the inferences recorded: this month (local
@@ -282,8 +293,9 @@ module Mio
     # says what each session among the lines is (Sessions#summaries).
     def logs_json(params)
       int = ->(key) { params[key].to_s.match?(/\A\d+\z/) ? params[key].to_i : nil }
+      id = ->(key) { self.class.id_param(params[key]) }
       limit = (int.("limit") || LOGS).clamp(1, MAX_LOGS)
-      lines = @db.logs(session: int.("session"), before: int.("before"), after: int.("after"), limit: limit)
+      lines = @db.logs(session: id.("session"), before: id.("before"), after: id.("after"), limit: limit)
       { logs: lines.map { _1.slice(*LOG_KEYS) }, sessions: @sessions.summaries(lines.map { _1["session"] }) }
     end
 

@@ -353,8 +353,8 @@ class AgentTest < Minitest::Test
     ctx = { before: t3["id"] }
 
     out = @tools.call("read_messages", {}, ctx) # just before the window, oldest first
-    assert_match(/\A\(5 messages just before the visible conversation; nothing before these, oldest first\)\n##{t1["id"]} /, out)
-    assert_match(/##{t1["id"]} \d{4}-\d\d-\d\d\(\w{3}\) \d\d:\d\d Emma: Let's take next week's trip/, out)
+    assert_match(/\A\(5 messages just before the visible conversation; nothing before these, oldest first\)\n#{ref(t1["id"])} /, out)
+    assert_match(/#{ref(t1["id"])} \d{4}-\d\d-\d\d\(\w{3}\) \d\d:\d\d Emma: Let's take next week's trip/, out)
     assert_includes out, "Assistant: LA, nice" # no assistant name given to Tools
     assert_includes out, "Assistant: LA, got it"
     refute_includes out, "hotel"
@@ -365,11 +365,11 @@ class AgentTest < Minitest::Test
     assert_includes out, "Curry rice"
     refute_includes out, "trip"
     assert_includes out, "1 more exchanges before these"
-    out = @tools.call("read_messages", { "around_id" => t2["id"], "after" => 0 }, ctx) # further back
+    out = @tools.call("read_messages", { "around_id" => ref(t2["id"]), "after" => 0 }, ctx) # further back
     assert_includes out, "trip"
-    assert_includes out, "Curry rice tonight  <- ##{t2["id"]}"
+    assert_includes out, "Curry rice tonight  <- #{ref(t2["id"])}"
     assert_includes out, "nothing before these"
-    assert_includes @tools.call("read_messages", { "around_id" => t3["id"] }, ctx), "hotel" # by its ID, wherever it is
+    assert_includes @tools.call("read_messages", { "around_id" => ref(t3["id"]) }, ctx), "hotel" # by its ID, wherever it is
     assert_equal "There is no conversation before this.", @tools.call("read_messages", {}, { before: t1["id"] })
 
     out = @tools.call("search_history", { "query" => "LA" }, ctx) # 2 chars: LIKE
@@ -379,7 +379,7 @@ class AgentTest < Minitest::Test
     refute_includes out, "hotel"
     refute_includes out, "tool result"
     out = @tools.call("search_history", { "query" => "curry" }, ctx) # 3+ chars: FTS5 trigram
-    assert_includes out, "##{t2["id"]} "
+    assert_includes out, "#{ref(t2["id"])} "
     out = @tools.call("search_history", { "query" => "curry　trip" }, ctx) # a full-width space separates terms too
     assert_includes out, "Curry rice"
     assert_includes out, "trip"
@@ -438,8 +438,9 @@ class AgentTest < Minitest::Test
   # its result; the chat may say nothing of them.
   def test_events_come_as_fetch_events_at_the_next_break
     say(@chats, "Hi")
+    task = Mio::ID.new
     llm = HookedLLM.new(answer("Hello!"), answer(Mio::Prompts::NOTHING_TO_SAY),
-                        hooks: { 0 => -> { @chats.post_event("task_finished", { "task" => 1, "status" => "done" }) } })
+                        hooks: { 0 => -> { @chats.post_event("task_finished", { "task" => task, "status" => "done" }) } })
     agent(llm).run(claim)
     records = @db.session_records([session])
     # The event did not stop the answer it came during.
@@ -448,7 +449,8 @@ class AgentTest < Minitest::Test
     call, result = records[2], records[3]
     assert_equal "fetch_events", call["tool_calls"][0]["function"]["name"]
     assert_equal [call["tool_calls"][0]["id"], "fetch_events"], result.values_at("tool_call_id", "name")
-    assert_equal [{ "event" => 1, "kind" => "task_finished", "task" => 1, "status" => "done" }],
+    # The task as the model is shown it; the event's own id, which it has no use for, not at all.
+    assert_equal [{ "kind" => "task_finished", "task" => ref(task), "status" => "done" }],
                  JSON.parse(result["content"]).map { _1.except("at", "for_the_users") }
     assert_match(/get_task.*Do not speak of tasks or events/, JSON.parse(result["content"]).first["for_the_users"])
     assert_equal %w[system user assistant assistant tool], llm.requests[1][:messages].map { _1["role"] }

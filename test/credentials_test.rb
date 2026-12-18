@@ -93,13 +93,14 @@ class CredentialsTest < Minitest::Test
       assert_raises(C::Error, url) { @store.header_for("tavily", url: url, toolset: "web", tool: "web_search") }
     end
     assert_empty @db.audit(kind: "credential_used")
-    header = Mio::Inferences.with(session: 7, task: 3, tool_call: "call_1") do
+    session, task = Mio::ID.new, Mio::ID.new
+    header = Mio::Inferences.with(session: session, task: task, tool_call: "call_1") do
       @store.header_for("tavily", url: "https://API.tavily.com/search", toolset: "web", tool: "web_search")
     end
     assert_equal ["Authorization", "Bearer #{KEY}"], header
     use = @db.audit(kind: "credential_used").first
     assert_equal({ "name" => "tavily", "toolset" => "web", "tool" => "web_search", "origin" => "https://api.tavily.com" }, use["detail"])
-    assert_equal [7, 3, "call_1"], use.values_at("session", "task_id", "tool_call_id")
+    assert_equal [session, task, "call_1"], use.values_at("session", "task_id", "tool_call_id")
     refute_nil @store.list.first["last_used_at"]
   end
 

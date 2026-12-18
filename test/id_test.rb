@@ -13,11 +13,12 @@ class IDTest < Minitest::Test
   # An id held from before (a clock that went back) is never sorted after
   # one made now.
   def test_an_id_from_later_is_passed
+    before = Mio::ID.instance_variable_get(:@last)
     later = "ffffffff-ffff-7000-8000-000000000000"
     Mio::ID.past(later)
     assert_operator Mio::ID.new, :>, later
   ensure
-    Mio::ID.instance_variable_set(:@last, [0, 0])
+    Mio::ID.instance_variable_set(:@last, before) # the ids of the other tests stay in order
   end
 
   # A model is shown the last digits, and may give either form back.

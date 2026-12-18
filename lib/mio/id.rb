@@ -52,7 +52,7 @@ module Mio
       end
 
       # The id as a model is shown it.
-      def short(id) = id && id.to_s[-SHORT..]
+      def short(id) = id && id.to_s.chars.last(SHORT).join
 
       # What a model wrote for an id ("#" before it, spaces and case aside):
       # the id, or its short form, or nil when it is neither.

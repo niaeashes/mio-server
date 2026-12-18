@@ -3,9 +3,9 @@ require "time"
 module Mio
   # LLM sessions: one session is one continuous history sent to a model,
   # made of records (Records). What is logged and inferred for it carries
-  # its number (Logs, Inferences).
+  # its id (Logs, Inferences).
   #
-  # A session is only a number (DB#new_session); what there is to know of
+  # A session is only an id (DB#new_session); what there is to know of
   # one is in its records, and in its task when it is a task's.
   # - a task's: the task is given one when it is made (tasks.session). It
   #   starts from its input (its first record) and goes on until the task

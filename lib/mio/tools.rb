@@ -73,8 +73,8 @@ module Mio
     # definitions(mindset) is refused. context[:task_id]: the task the job
     # carries out (none: the chat). context[:call_id]: the tool call.
     # context[:message_id]: the user message (record id) being answered;
-    # 0 when the job answers none (an event, a job's input), and then some
-    # tools are refused (from_user?). context[:session]: the session
+    # nil when the job answers none (an event, a job's input), and then
+    # some tools are refused (from_user?). context[:session]: the session
     # the job runs in (join_previous_session, fetch_events, start_task).
     # context[:input_at]: when the input being answered came (start_task's
     # limit is per reply).
@@ -101,7 +101,7 @@ module Mio
 
     # Whether the job answers a user message (context[:message_id]; a
     # call without a job counts as one).
-    def self.from_user?(context) = context.fetch(:message_id, 1).to_i.positive?
+    def self.from_user?(context) = !context.key?(:message_id) || !context[:message_id].nil?
 
     # Whether the job is the chat's (context[:mindset]; a call without one
     # counts as the chat): its events and its sessions are only its own.
@@ -123,6 +123,24 @@ module Mio
     def remember(context, data)
       return unless context[:session] && context[:call_id]
       @db.set_tool_memo(context[:session], context[:call_id], data)
+    end
+
+    # An id as a model is shown it: "#" and its short form (ID.short).
+    def self.ref(id) = "##{ID.short(id)}"
+
+    # What an id a model gave (ID.parse: short or full) names, looked up
+    # with the block (DB#tasks_named, DB#said_named) among one kind
+    # (what: "task"; arg: the argument it came in): [the row, nil], or [nil,
+    # the error to give]. missing: the error when there is none, given the
+    # id (default: there is none).
+    def named(given, what, arg: what, missing: nil)
+      id = ID.parse(given) or return [nil, "Error: #{arg} must be a #{what}'s ID as shown (such as #3f9a2c1e)"]
+      rows = yield(id)
+      return [nil, missing ? missing.(id) : "Error: there is no #{what} ##{id}"] if rows.empty?
+      if rows.size > 1
+        return [nil, "Error: ##{id} is the end of more than one #{what}'s ID (#{rows.map { _1["id"] }.join(", ")}); give the one you mean in full"]
+      end
+      [rows.first, nil]
     end
 
     def truncate(text, max) = text.length > max ? "#{text[0, max]}\n…(rest omitted)" : text

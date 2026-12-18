@@ -10,7 +10,6 @@ module Mio
     AROUND_BEFORE = 10
     AROUND_AFTER = 4
     AROUND_MAX = 20
-    NO_LIMIT = 2**62 # "before" when there is no visible window (tests, direct calls)
 
     Tool.define "status", status: "Checking the records", ops: %i[internal_read],
       description: "Shows the current state in one go (read only): how many jobs are running and queued, how many tasks failed in the last 24 hours, " \
@@ -50,7 +49,7 @@ module Mio
       parameters: {
         type: "object",
         properties: {
-          around_id: { type: "integer", description: "A message's ID, such as a hit of search_history or the one get_task names (optional)" },
+          around_id: { type: "string", description: "A message's ID as shown (such as #3f9a2c1e), such as a hit of search_history or the one get_task names (optional)" },
           before: { type: "integer", description: "How many messages up to it, it included (default 10, max 20)" },
           after: { type: "integer", description: "How many messages after it (default 4, max 20; only with around_id)" },
         },
@@ -123,15 +122,19 @@ module Mio
     def self.events_text(events)
       JSON.generate(events.map do |e|
         note = EVENT_NOTES[e["kind"]]&.call(e["body"])
-        { "event" => e["id"], "at" => Agent.stamp(e["created_at"]), "kind" => e["kind"] }.merge(e["body"])
+        body = e["body"].to_h { |k, v| [k, ID_FIELDS.include?(k) && v ? Tools.ref(v) : v] }
+        { "at" => Agent.stamp(e["created_at"]), "kind" => e["kind"] }.merge(body)
           .merge(note ? { "for_the_users" => note } : {})
       end)
     end
 
+    # The fields of an event's body that hold an id: shown short (ref).
+    ID_FIELDS = %w[task].freeze
+
     def search_history(query, before: nil)
       terms = query.split(/[\s　、,]+/).reject(&:empty?).uniq.first(MAX_SEARCH_TERMS)
       return "Error: query is empty" if terms.empty?
-      hits = @db.search_records(terms, before: before || NO_LIMIT, limit: SEARCH_MAX_HITS)
+      hits = @db.search_records(terms, before: before, limit: SEARCH_MAX_HITS)
       return "No earlier conversation containing \"#{query}\" was found." if hits.empty?
       lines = hits.map { format_message(_1, max: SEARCH_HIT_CHARS) }
       "#{truncate(["Found #{hits.size} for \"#{query}\" (best match first, then newest first)", *lines].join("\n"), @history_max_chars)}\n" +
@@ -143,34 +146,36 @@ module Mio
                                    "to them, nor say how you found it.")
 
     # What was said around a message, wherever it is; without around_id,
-    # just before the visible conversation (visible: its first record id).
-    # Oldest first, with how many exchanges lie before these.
+    # just before the visible conversation (visible: its first record id;
+    # nil: none, so the latest). Oldest first, with how many exchanges lie
+    # before these.
     def read_messages(around_id, before, after, visible: nil)
       count = ->(v, default) { (v.to_s[/\d+/]&.to_i || default).clamp(0, AROUND_MAX) }
       up_to = [count.(before, AROUND_BEFORE), 1].max
       id = nil
       if around_id.to_s.strip.empty?
-        said = @db.said_around((visible || NO_LIMIT) - 1, before: up_to, after: 0)
+        said = @db.said_around(visible, before: up_to, after: 0, upto: false)
         return "There is no conversation before this." if said.empty?
         head = visible ? "#{said.size} messages just before the visible conversation" : "the latest #{said.size} messages"
       else
-        id = around_id.to_s[/\A\s*#?(\d+)\s*\z/, 1]&.to_i or return "Error: around_id must be a message's ID"
+        message, error = named(around_id, "message", arg: "around_id") { @db.said_named(_1) }
+        return error if error
+        id = message["id"]
         said = @db.said_around(id, before: up_to, after: count.(after, AROUND_AFTER))
-        return "There is no conversation around ##{id}." if said.empty?
-        head = "#{said.size} messages around ##{id}"
+        head = "#{said.size} messages around #{Tools.ref(id)}"
       end
       rest = @db.said_summary(before: said.first["id"])[:count]
       head += rest.positive? ? "; #{rest} more exchanges before these" : "; nothing before these"
-      lines = said.map { |m| "#{format_message(m)}#{"  <- ##{id}" if id && m["id"] == id}" }
+      lines = said.map { |m| "#{format_message(m)}#{"  <- #{Tools.ref(id)}" if id && m["id"] == id}" }
       "#{truncate(["(#{head}, oldest first)", *lines].join("\n"), @history_max_chars)}\n#{HISTORY_NOTE}"
     end
 
-    # "#12 2026-12-01(Tue) 14:03 Emma: ..." — speaker, time and ID on every message.
+    # "#3f9a2c1e 2026-12-01(Tue) 14:03 Emma: ..." — speaker, time and ID on every message.
     def format_message(m, max: nil)
       who = m["role"] == "assistant" ? (@assistant_name || "Assistant") : (m["speaker_name"] || m["speaker"] || "User")
       text = m["content"].to_s
       text = truncate(text, max) if max
-      "##{m["id"]} #{Agent.stamp(m["created_at"])} #{who}: #{text}"
+      "#{Tools.ref(m["id"])} #{Agent.stamp(m["created_at"])} #{who}: #{text}"
     end
 
     # The chat only: other jobs are sessions of their own (Sessions).

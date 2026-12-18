@@ -68,7 +68,8 @@ class MiscTest < Minitest::Test
     assert_nil db.url_source("https://ex.com/y", message_id: id)
     assert_nil db.url_source("https://ex.com/", message_id: id)
     assert_nil db.url_source("javascript:alert(1)", message_id: id)
-    assert_nil db.url_source("https://ex.com/x", message_id: id + 1, from: id + 1) # outside the range
+    later = Mio::ID.new
+    assert_nil db.url_source("https://ex.com/x", message_id: later, from: later) # outside the range
     assert_equal ["record", id], sub.pop.then { [_1[0], _1[1]["id"]] }
     assert sub.empty?
   end
