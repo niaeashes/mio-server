@@ -1,4 +1,4 @@
-require "securerandom"
+require_relative "id"
 require_relative "flow"
 
 module Mio
@@ -69,10 +69,10 @@ module Mio
     NO_PARAMETERS = { type: "object", properties: {} }.freeze
 
     # The id a call is given by whoever runs it (Agent, Router), in place of
-    # any the model gave: one never given before (UUIDv7), so whatever a
-    # call leaves behind (its result, its memo, an event it posted) is
-    # found by it alone. A model's ids may repeat (call_0 in every answer).
-    def self.call_id = SecureRandom.uuid_v7
+    # any the model gave: one of Mio's (ID), so whatever a call leaves
+    # behind (its result, its memo, an event it posted) is found by it
+    # alone. A model's ids may repeat (call_0 in every answer).
+    def self.call_id = ID.new
 
     @all = []
 
