@@ -35,6 +35,7 @@ module Mio
         speaker      TEXT,                      -- a user message: "user:<id>"
         speaker_name TEXT,
         user_id      TEXT,
+        hidden_from_models TEXT,                -- JSON object: never sent to a model; the server's code and the users' apps read it (Records)
         created_at   TEXT NOT NULL,
         UNIQUE (session_id, seq)
       );
@@ -252,19 +253,23 @@ module Mio
     # --- records (see Records) ----------------------------------------------
 
     # Appends one record at the end of its session. tool_calls: [{id,
-    # function: {name, arguments}}]. A call's result ends its tool's memo
-    # (tool_memo), in the same write.
+    # function: {name, arguments}}]. hidden_from_models: a Hash kept with
+    # it that no model is given (Records). A call's result ends its tool's
+    # memo (tool_memo), in the same write.
     def add_record(session_id:, role:, content: nil, tool_calls: nil, tool_call_id: nil, name: nil, speaker: nil,
-                   speaker_name: nil, user_id: nil)
+                   speaker_name: nil, user_id: nil, hidden_from_models: nil)
       calls = tool_calls && !tool_calls.empty? ? JSON.generate(tool_calls) : nil
+      hidden = hidden_from_models
+      raise ArgumentError, "hidden_from_models must be a Hash" unless hidden.nil? || hidden.is_a?(Hash)
+      hidden = hidden && !hidden.empty? ? JSON.generate(hidden) : nil
       sync do
         id = ID.new
         tx do
           seq = @db.get_first_value("SELECT COALESCE(MAX(seq), 0) + 1 FROM records WHERE session_id = ?", [session_id])
-          @db.execute(<<~SQL, [id, session_id, seq, role, content, calls, tool_call_id, name, speaker, speaker_name, user_id, now])
+          @db.execute(<<~SQL, [id, session_id, seq, role, content, calls, tool_call_id, name, speaker, speaker_name, user_id, hidden, now])
             INSERT INTO records (id, session_id, seq, role, content, tool_calls, tool_call_id, name, speaker, speaker_name, user_id,
-                                 created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                 hidden_from_models, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           SQL
           if role == "tool" && tool_call_id
             @db.execute("DELETE FROM tool_memos WHERE session_id = ? AND tool_call_id = ?", [session_id, tool_call_id])
@@ -968,6 +973,7 @@ module Mio
       r = row(h)
       return nil unless r
       r["tool_calls"] = r["tool_calls"] && JSON.parse(r["tool_calls"])
+      r["hidden_from_models"] = r["hidden_from_models"] && JSON.parse(r["hidden_from_models"])
       r
     end
 

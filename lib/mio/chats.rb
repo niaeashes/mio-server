@@ -13,6 +13,19 @@ module Mio
   # chat's user records), or what Mio said (the chat's assistant records
   # with content, tool calls or not). Nothing else is said: a result, an
   # answer with nothing in it, another job's records (DB::SAID).
+  #
+  # A record may hold a part hidden from models (hidden_from_models: a JSON
+  # object) beside its content: what the users gave that the models must
+  # not read, while that they gave it is in the content (what they wrote
+  # in place of a text Endorse refused, say). No model is sent it: what a
+  # model reads of a record is its content and tool calls
+  # (Agent.llm_message), and the history tools and their index read
+  # content only. The server's code reads it (DB#record,
+  # DB#session_records: a tool's resume is given the session's records),
+  # and so do the users' apps (json). Hidden from models is all it is: no
+  # place for a secret, nor kept any more privately than the rest of the
+  # record. What may be kept nowhere (a credential's value) stays out of
+  # the record, as before.
   module Records
     # The model chose to say nothing (Prompts::NOTHING_TO_SAY): the same as
     # saying nothing, so it is kept as empty content.
@@ -50,9 +63,10 @@ module Mio
       end
     end
 
-    KEYS = %w[id session_id seq role content tool_calls tool_call_id name speaker_name user_id created_at].freeze
+    KEYS = %w[id session_id seq role content tool_calls tool_call_id name speaker_name user_id hidden_from_models created_at].freeze
 
-    # A record as the API gives it.
+    # A record as the API gives it (to the users' apps: what it holds
+    # hidden from models too, which is the users' own).
     def self.json(r) = r.slice(*KEYS)
   end
 

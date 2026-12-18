@@ -388,6 +388,52 @@ class AgentTest < Minitest::Test
     assert_includes @tools.call("search_history", { "query" => %("100%_ OR) }, ctx), "was found"
   end
 
+  # What a record holds hidden from models (Records): the model is not
+  # sent it, nor do the history tools find or show it; a tool's resume
+  # reads it in the session's records.
+  def test_what_a_record_hides_from_models_is_never_given_to_one
+    secret = "the users' own words, kept from the model"
+    old = say(@chats, "Rewrite it")
+    @db.add_record(session_id: session, role: "assistant", content: "",
+                   tool_calls: [{ "id" => "w", "function" => { "name" => "rewrite", "arguments" => {} } }])
+    @db.add_record(session_id: session, role: "tool", tool_call_id: "w", name: "rewrite", content: "The users rewrote it.",
+                   hidden_from_models: { "text" => secret })
+    mio_said(@db, old, "Thanks")
+    said = @db.add_record(session_id: session, role: "user", content: "Here it is", speaker_name: "Emma",
+                          hidden_from_models: { "text" => secret })
+    assert_equal({ "text" => secret }, @db.record(said["id"])["hidden_from_models"])
+    assert_nil @db.record(old["id"])["hidden_from_models"]
+    assert_raises(ArgumentError) { @db.add_record(session_id: session, role: "user", content: "x", hidden_from_models: secret) }
+
+    llm = FakeLLM.new(tool_call("search_history", { "query" => "kept" }), tool_call("read_messages", { "around_id" => ref(said["id"]) }),
+                      answer("Got it."))
+    agent(llm).run(claim)
+    rest
+    sent = JSON.generate(llm.requests.map { _1[:messages] })
+    assert_includes sent, "The users rewrote it."
+    assert_includes sent, "Here it is"
+    refute_includes sent, "kept from the model"
+    ctx = { before: nil }
+    assert_includes @tools.call("search_history", { "query" => "kept from" }, ctx), "was found"
+    assert_includes @tools.call("search_history", { "query" => "own" }, ctx), "was found" # LIKE too
+    out = @tools.call("read_messages", {}, ctx)
+    assert_includes out, "Here it is"
+    refute_includes out, "kept from the model"
+
+    # A call that waits: its tool's resume is given the records, what they hide from models and all.
+    say(@chats, "Again")
+    @db.add_record(session_id: session, role: "assistant", content: "",
+                   tool_calls: [{ "id" => "v", "function" => { "name" => "rewrite", "arguments" => {} } }])
+    seen = nil
+    tools = Object.new
+    tools.define_singleton_method(:resume) do |_name, _args, context|
+      seen = context[:records].filter_map { _1["hidden_from_models"] }
+      Mio::Tools::AWAIT
+    end
+    assert_nil agent(FakeLLM.new, tools: tools).run(claim)
+    assert_equal [{ "text" => secret }] * 2, seen
+  end
+
   def test_model_reads_history_before_the_window
     exchange(@db, @chats, "The dog's name is Pochi", "Cute name")
     say(@chats, "What was the dog's name we talked about?")

@@ -168,7 +168,8 @@ module Mio
     end
 
     # One record as the model sees it: a user message (a user record in
-    # the chat) with the time it was received; the rest as it is.
+    # the chat) with the time it was received; the rest as it is. What it
+    # holds hidden from models is never in it (Records).
     def self.llm_message(r, chat: false)
       case r["role"]
       when "user"
