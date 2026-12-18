@@ -119,6 +119,10 @@ class MiscTest < Minitest::Test
     assert_equal ["a document"], get.("/api/records?session=#{verdict}").map { _1["content"] }
     assert_equal Mio::Records::KEYS, get.("/api/records").first.keys
     assert_equal last["id"], get.("/api/records").last["id"]
+    # What a record hides from models is the users' own: their apps get it.
+    db.add_record(session_id: last["session_id"], role: "tool", tool_call_id: "c", name: "t", content: "done",
+                  hidden_from_models: { "text" => "theirs" })
+    assert_equal [nil, { "text" => "theirs" }], get.("/api/records?limit=2").map { _1["hidden_from_models"] }
   end
 
   def test_tasks_and_status_api
