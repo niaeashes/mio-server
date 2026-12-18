@@ -5,12 +5,13 @@ require_relative "skills"
 require_relative "tool"
 
 module Mio
-  # The tools offered to the inside model (the one that holds the user's
-  # data, and the jobs of tasks). Nothing here talks to the Web: that is
-  # WebTools, which only a task's Mindset has; the chat hands work to it
-  # with start_task.
-  # Each tool is defined (Tool.define) with the code it runs, in
-  # lib/mio/tools/; it returns plain text for a "tool" message.
+  # The tools offered to the models: the chat's (the one that holds the
+  # user's data) and the jobs of tasks'. Those that reach the Web
+  # (tools/web.rb: web_fetch, the user's toolsets') only a task's Mindset
+  # has; the chat hands work to them with start_task.
+  # Each built-in tool is defined (Tool.define) with the code it runs, in
+  # lib/mio/tools/; a toolset's is made from its file (toolset_tool). Each
+  # returns plain text for a "tool" message.
   class Tools
     # What a tool gives when its call is to wait (for the users, say): no
     # result now. Its tool's resume says, whenever the job runs again,
@@ -42,8 +43,15 @@ module Mio
     # recipes: the directory of the recipes (Recipes).
     # setup: a Setup, which checks toolsets and moves the Mindsets' status
     # (one is made from the stores when not given).
+    # clients: the client of a toolset by its name (clients[name]:
+    # HTTPToolset::Client / MCPToolset::Client, nil: none), for its tools:
+    # a Hash, or a callable that makes it as the toolset is now.
+    # fetcher: a Fetcher, for web_fetch.
     def initialize(db:, assistant_name: nil, history_max_chars: 3000, task_desk: nil, documents: nil, sessions: nil,
-                   mindsets: nil, credentials: nil, chats: nil, toolsets: nil, recipes: Recipes::DIR, setup: nil)
+                   mindsets: nil, credentials: nil, chats: nil, toolsets: nil, recipes: Recipes::DIR, setup: nil,
+                   clients: {}, fetcher: nil)
+      @clients = clients
+      @fetcher = fetcher
       @recipes = recipes
       @db = db
       @toolsets = toolsets
@@ -81,9 +89,10 @@ module Mio
     def call(name, args, context = {})
       args = JSON.parse(args) if args.is_a?(String)
       args ||= {}
-      tool = Tool.find(name)
+      mindset = self.class.mindset(context[:mindset] || Mindsets::CHAT)
+      tool = mindset.tool(name)
+      return "Error: #{name} cannot be used now" if !tool && Tool.find(name)
       return "Error: unknown tool #{name}" unless tool&.handler
-      return "Error: #{name} cannot be used now" unless allowed?(name, context[:mindset] || Mindsets::CHAT)
       instance_exec(args, context, &tool.handler)
     rescue JSON::ParserError
       "Error: the arguments cannot be read as JSON"
@@ -91,11 +100,11 @@ module Mio
 
     # What a call with no result comes to as its job runs again (Tool's
     # resume): its result, AWAIT, or nil (it was cut off: a tool without
-    # resume, one not built in, one the Mindset does not have). context: as
-    # call's, and records (the session's), record_id (the call's record).
+    # resume, one the Mindset does not have). context: as call's, and
+    # records (the session's), record_id (the call's record).
     def resume(name, args, context = {})
-      tool = Tool.find(name)
-      return nil unless tool&.resume && allowed?(name, context[:mindset] || Mindsets::CHAT)
+      tool = self.class.mindset(context[:mindset] || Mindsets::CHAT).tool(name)
+      return nil unless tool&.resume
       instance_exec(args.is_a?(Hash) ? args : {}, context, &tool.resume)
     end
 
@@ -164,3 +173,4 @@ require_relative "tools/tasks"
 require_relative "tools/records"
 require_relative "tools/setup"
 require_relative "tools/skills"
+require_relative "tools/web"

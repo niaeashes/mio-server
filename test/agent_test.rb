@@ -163,17 +163,6 @@ class AgentTest < Minitest::Test
     assert_equal Mio::Agent::CUT_CALL, llm.requests.first[:messages].last["content"]
   end
 
-  # A built-in tool changed for a test (Data#with), put back after.
-  def with_tool(name, **changes)
-    all = Mio::Tool.instance_variable_get(:@all)
-    at = all.index { _1.name == name }
-    orig = all[at]
-    all[at] = orig.with(**changes)
-    yield orig
-  ensure
-    all[at] = orig if at
-  end
-
   # A call is recorded as its tool prepared it, and run as recorded
   # (cooo-25): start_task's question is put on one line before it is saved.
   def test_a_call_is_recorded_as_prepared

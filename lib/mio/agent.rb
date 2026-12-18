@@ -88,19 +88,19 @@ module Mio
 
     # llm: the endpoints (LLMs), or one endpoint taken as one that may be
     # given anything.
-    # web: the WebTools (web_fetch, HTTP toolsets) a Mindset may have.
-    # sessions: a Sessions (the chain a chat sees, the note on the session
-    # before). config: the Config from mio.yml (agent.*); required, so that
-    # it is not left to defaults by mistake. on_record: called with each
-    # record a chat job adds (the worker publishes them).
+    # tools: the Tools, which run every call (those that reach the Web too:
+    # web_fetch, the user's toolsets'). sessions: a Sessions (the chain a
+    # chat sees, the note on the session before). config: the Config from
+    # mio.yml (agent.*); required, so that it is not left to defaults by
+    # mistake. on_record: called with each record a chat job adds (the
+    # worker publishes them).
     def initialize(db:, llm:, tools:, persona:, config:, logger: nil, on_status: ->(_) {}, on_record: ->(_) {}, sessions: nil,
-                   web: WebTools.new, clock: -> { Time.now })
+                   clock: -> { Time.now })
       @clock = clock
       @db = db
       @sessions = sessions
       @llms = llm.respond_to?(:for) ? llm : LLMs.single(llm)
       @tools = tools
-      @web = web
       @persona = persona
       @config = config
       @logger = logger
@@ -210,7 +210,6 @@ module Mio
       @mindset = mindset || Mindsets.built_in(job["mindset"]) or raise ArgumentError, "mindset #{job["mindset"]} is unknown"
       @mindset = Mindsets.for_task(@mindset) if job["task_id"]
       session = job.fetch("session")
-      @state = nil
       seed(job, session) unless chat?(job)
       answer = nil
       loop do
@@ -402,13 +401,11 @@ module Mio
     def call_tool(job, session, call, first, error = nil)
       fn = call["function"]
       name = fn["name"]
-      status(Tool.find(name)&.status || "Using a tool")
+      status(@mindset.tool(name)&.status || "Using a tool")
       # What is audited in it is of this call (Audit).
       result = Inferences.with(session: session, tool_call: call["id"]) do
         if (denied = error || authorize(job, name, fn["arguments"]))
           denied
-        elsif @web.handles?(name, @mindset)
-          web_tool(job, name, fn["arguments"])
         else
           input = latest_input(session)
           asker = latest_user(session)
@@ -458,25 +455,6 @@ module Mio
     def given_urls(task_id)
       task = @db.task(task_id)
       Array(task && Tasks.content(task)["urls"]).filter_map { URLs.normalize(_1) }
-    end
-
-    # A tool that reaches the Web; what it may open from now on is kept on
-    # the task (tasks.state), so a job that goes on later still has it.
-    def web_tool(job, name, args)
-      return "Error: #{name} cannot be used now" unless @mindset.allowed?(name)
-      state = web_state(job)
-      result = @web.call(name, args, mindset: @mindset, state: state)
-      @db.set_task_state(job["task_id"], state) if job["task_id"]
-      result
-    end
-
-    # What the job may open on the Web: what its task kept, or at first its
-    # task's urls.
-    def web_state(job)
-      @state ||= begin
-        task = job["task_id"] && @db.task(job["task_id"])
-        task&.dig("state") || WebTools.state(task && Tasks.content(task)["urls"])
-      end
     end
 
     def max_tool_steps = @mindset.max_tool_steps || @config.max_tool_steps

@@ -117,10 +117,12 @@ class MCPToolsetTest < Minitest::Test
     # A job calls it: one session each time.
     server.seen.clear
     mindset = Mio::Mindsets::Mindset.new(name: "m", tools: %w[web_fetch], toolsets: [d.toolset])
-    web = Mio::WebTools.new(http: { "search" => d.client(credentials: @credentials) }, fetcher: FakeFetcher.new)
-    state = Mio::WebTools.state
+    tools = web_tools(@db, clients: { "search" => d.client(credentials: @credentials) })
+    task = @db.add_task(content: { "question" => "q", "urls" => [] })
     out = nil
-    with_server(server) { out = web.call("web-search", { "query" => "tokyo", "extra" => "dropped" }, mindset: mindset, state: state) }
+    with_server(server) do
+      out = tools.call("web-search", { "query" => "tokyo", "extra" => "dropped" }, { mindset: mindset, task_id: task["id"] })
+    end
     assert_equal "Found: tokyo at https://news.example/a.", out
     assert_equal %w[initialize notifications/initialized tools/call], server.seen.map { _1["method"] }
     assert server.seen.all? { _1["auth"] == "Bearer #{KEY}" && _1["host"] == "mcp.example.com" }
@@ -128,7 +130,7 @@ class MCPToolsetTest < Minitest::Test
     assert_equal [nil, M::PROTOCOL_VERSION, M::PROTOCOL_VERSION], server.seen.map { _1["version"] }
     assert_equal "application/json, text/event-stream", server.seen.first["accept"]
     # A URL in what it gave may be fetched now.
-    assert_equal ["https://news.example/a"], state["allowed"]
+    assert_equal ["https://news.example/a"], @db.task(task["id"]).dig("state", "allowed")
     assert_equal 1, @db.audit(kind: "credential_used").count { _1["detail"].values_at("name", "tool") == %w[search web-search] }
   end
 

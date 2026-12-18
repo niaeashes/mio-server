@@ -95,10 +95,10 @@ class ToolsetStoreTest < Minitest::Test
     weather = @toolsets.active("weather")
     picked = Mio::Router.new(llm: FakeLLM.new(answer("forecaster"))).choose({ "question" => "Rain in Tokyo tomorrow?" }, @mindsets.all).mindset
     assert_equal forecaster, picked
-    web = Mio::WebTools.new(http: { "weather" => H::Client.new(weather) })
+    web = web_tools(@db, clients: { "weather" => H::Client.new(weather) })
     result = nil
     sent = with_http(FORECAST) do
-      result = web.call("forecast", { "latitude" => 35.68, "longitude" => 139.69 }, mindset: picked, state: Mio::WebTools.state)
+      result = web.call("forecast", { "latitude" => 35.68, "longitude" => 139.69 }, { mindset: picked })
     end
     assert_equal "/v1/forecast?latitude=35.68&longitude=139.69&daily=temperature_2m_max%2Cprecipitation_probability_max&timezone=auto",
                  sent.first.path

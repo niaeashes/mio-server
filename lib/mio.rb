@@ -18,7 +18,6 @@ require_relative "mio/sessions"
 require_relative "mio/chats"
 require_relative "mio/privacy"
 require_relative "mio/declassify"
-require_relative "mio/web_tools"
 require_relative "mio/mindsets"
 require_relative "mio/mindset_store"
 require_relative "mio/recipes"
@@ -85,15 +84,16 @@ module Mio
     setup = Setup.new(db: db, toolsets: toolsets, credentials: credentials, mindsets: mindsets, chats: chats, logger: logger)
     logger.info("mindsets: #{config.mindsets_dir}#{" (started with the defaults)" if mindsets.seed}")
     desk = TaskDesk.new(db: db, logger: logger, privacy: privacy, lanes: config.workers.count { _1.include?("middle") })
+    # A toolset's tools are called by its client as the toolset is now.
+    clients = ->(name) { toolsets.active(name)&.client(credentials: credentials) }
     tools = Tools.new(db: db, assistant_name: persona.name, task_desk: desk, documents: documents,
-                      sessions: sessions, mindsets: mindsets, credentials: credentials, chats: chats, toolsets: toolsets, setup: setup)
+                      sessions: sessions, mindsets: mindsets, credentials: credentials, chats: chats, toolsets: toolsets, setup: setup,
+                      clients: clients, fetcher: fetcher)
 
-    # A fresh Agent per job: nothing carries over. The user's toolsets as
-    # they are now.
+    # A fresh Agent per job: nothing carries over.
     factory = lambda do |on_status, on_record|
-      http = toolsets.active_all.to_h { [_1.name, _1.client(credentials: credentials)] }
       Agent.new(db: db, llm: llms, tools: tools, persona: persona, config: config, logger: logger, on_status: on_status,
-                on_record: on_record, sessions: sessions, web: WebTools.new(http: http, fetcher: fetcher))
+                on_record: on_record, sessions: sessions)
     end
     # Chooses the Mindset of every job but the chat; proposes a recipe
     # when none fits.

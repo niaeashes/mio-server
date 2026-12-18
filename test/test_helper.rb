@@ -71,21 +71,26 @@ module TestHelpers
     def run(job, mindset) = @blk.call(mindset, job)
   end
 
-  # A Worker for tasks' jobs, run by an Agent on `llm` with these Web tools
-  # (by default a search with no results and a fetcher), or, with
-  # `factory`, handed to it (mindset => anything; it may raise). By default
-  # the user has the web search Mindset.
-  def outside_worker(db:, llm: nil, factory: nil, web: nil, tools: nil, mindsets: StoreOf.new([WEB_SEARCH]),
+  # Tools whose toolsets' clients are these (by default the tavily toolset:
+  # a search with no results) and with a fetcher.
+  def web_tools(db, clients: { "tavily" => FakeSearch.new([]) }, fetcher: FakeFetcher.new, **kw)
+    Mio::Tools.new(db: db, clients: clients, fetcher: fetcher, **kw)
+  end
+
+  # A Worker for tasks' jobs, run by an Agent on `llm` with these tools (by
+  # default web_tools), or, with `factory`, handed to it (mindset =>
+  # anything; it may raise). By default the user has the web search
+  # Mindset.
+  def outside_worker(db:, llm: nil, factory: nil, tools: nil, mindsets: StoreOf.new([WEB_SEARCH]),
                      logger: Logger.new(File::NULL), sessions: nil, clock: -> { Time.now }, **kw)
     agent_factory =
       if factory
         ->(*) { RunWith.new { |m, _| factory.call(m) } }
       else
-        web ||= Mio::WebTools.new(http: { "tavily" => FakeSearch.new([]) }, fetcher: FakeFetcher.new)
-        tools ||= Mio::Tools.new(db: db)
+        tools ||= web_tools(db)
         lambda do |on_status, on_record|
           Mio::Agent.new(db: db, llm: llm, tools: tools, persona: Mio::Persona.new(""), config: Mio::Config.new(config_values),
-                         logger: logger, web: web, on_status: on_status, on_record: on_record, sessions: sessions, clock: clock)
+                         logger: logger, on_status: on_status, on_record: on_record, sessions: sessions, clock: clock)
         end
       end
     Mio::Worker.new(db: db, agent_factory: agent_factory, hub: Mio::Hub.new, logger: logger, mindsets: mindsets, **kw)
@@ -169,6 +174,17 @@ module TestHelpers
 
   # An id as a model is shown it ("#" and its last digits).
   def ref(id) = Mio::Tools.ref(id)
+
+  # A built-in tool changed for a test (Data#with), put back after.
+  def with_tool(name, **changes)
+    all = Mio::Tool.instance_variable_get(:@all)
+    at = all.index { _1.name == name }
+    orig = all[at]
+    all[at] = orig.with(**changes)
+    yield orig
+  ensure
+    all[at] = orig if at
+  end
 
   # The n-th task made (from 1), or nil.
   def nth_task(db, n) = db.tasks(limit: 1000).reverse[n - 1]

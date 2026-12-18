@@ -30,6 +30,9 @@ module Mio
       def initialize(name:, tools:, credentials: [], definitions: [], ops: [])
         super(name:, tools: tools.freeze, credentials: credentials.freeze, definitions: definitions.freeze, ops: Flow.check!(ops).freeze)
       end
+
+      # One of its tools as a Tool (Tools.toolset_tool), or nil.
+      def tool(name) = tools.include?(name) ? Tools.toolset_tool(self, name) : nil
     end
 
     # prompt: what the Mindset is to do, in the frame the Agent builds around
@@ -60,12 +63,16 @@ module Mio
 
       def allowed?(name) = tool_names.include?(name)
 
+      # One of its tools (Tool): a built-in one, or a toolset's; nil for a
+      # tool it does not have.
+      def tool(name)
+        return Tool.find(name) if tools.include?(name)
+        toolset(name)&.tool(name)
+      end
+
       # What a call of one of its tools with these arguments does (Flow);
       # nil for a tool it does not have. context: as Tool#ops_for.
-      def ops_for(name, args = {}, context = {})
-        return Tool.find(name).ops_for(args.is_a?(Hash) ? args : {}, context) if tools.include?(name)
-        toolset(name)&.ops
-      end
+      def ops_for(name, args = {}, context = {}) = tool(name)&.ops_for(args.is_a?(Hash) ? args : {}, context)
 
       # Every operation its tools may do.
       def may = (tools.flat_map { Tool.find(_1).may } + toolsets.flat_map(&:ops)).uniq

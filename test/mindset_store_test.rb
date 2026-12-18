@@ -326,7 +326,7 @@ class MindsetStoreTest < Minitest::Test
     search = FakeSearch.new([])
     search.define_singleton_method(:call) { |*| now += 61; [] }
     outside_worker(db: @db, mindsets: @store, llm: llm, clock: -> { now },
-                   web: Mio::WebTools.new(http: { "tavily" => search })).run(@db.jobs.claim)
+                   tools: web_tools(@db, clients: { "tavily" => search })).run(@db.jobs.claim)
     assert_nil llm.requests[1][:tools]
     assert_equal Mio::Agent::FINISH, llm.requests[1][:messages].last["content"]
   end
