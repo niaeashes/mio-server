@@ -94,7 +94,7 @@ module Mio
       CREATE INDEX IF NOT EXISTS logs_session ON logs(session, id);
       CREATE INDEX IF NOT EXISTS logs_at ON logs(at);
       -- Work the user asked for (see Tasks). content is what the task
-      -- works on. A session that is no task's is the chat's (CHAT_SESSIONS).
+      -- works on. A session that is no task's is the chat's (TASK_SESSIONS, CHAT).
       CREATE TABLE IF NOT EXISTS tasks (
         id             TEXT PRIMARY KEY NOT NULL,
         content        TEXT NOT NULL,         -- JSON {question, urls}
