@@ -13,10 +13,10 @@ module Mio
   # it to see that the server is up (it tells nothing else).
   class App
     # The API level, for apps released separately from the server.
-    # API_VERSION goes up by one when the API gains something an app may
-    # rely on; fields, events and paths stay as they are once released, so
-    # older apps keep working. MIN_APP_API goes up only when that cannot be
-    # kept: apps below it are told to update.
+    # API_VERSION goes up by one when the API changes in a way an app sees;
+    # what changed is listed below. Nothing is kept for older apps: an app
+    # follows the server. MIN_APP_API stays at 1, so no app is told to
+    # update.
     # 2: the chat is the record (GET /api/records, SSE record); messages and
     # their kinds are gone.
     # 3: Mindsets are made, changed and removed by the user
@@ -35,7 +35,7 @@ module Mio
     # 7: every id (a record's, a session's, a task's, a log line's...) is a
     # UUIDv7 string, not a number; after= / before= / session= take them.
     API_VERSION = 7
-    MIN_APP_API = 7
+    MIN_APP_API = 1
 
     MAX_MESSAGE_CHARS = 4000
     RECORDS = 100
