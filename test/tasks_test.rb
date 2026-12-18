@@ -21,7 +21,7 @@ class TasksTest < Minitest::Test
 
   def desk = Mio::TaskDesk.new(db: @db, on_queued: -> { @queued += 1 })
 
-  def tools(desk = self.desk) = Mio::Tools.new(db: @db, task_desk: desk)
+  def tools(desk = self.desk) = web_tools(@db, task_desk: desk)
 
   # A task as the desk leaves it, and its job run with these answers, as
   # the user's web search Mindset. Returns [the model, the task].
@@ -29,8 +29,8 @@ class TasksTest < Minitest::Test
     content = { "question" => question, "urls" => urls }.merge(extra)
     task = @db.add_task(content: content)
     llm = FakeLLM.new(*answers)
-    web = Mio::WebTools.new(http: { "tavily" => search }, fetcher: fetcher)
-    outside_worker(db: @db, llm: llm, web: web, mindsets: StoreOf.new([mindset]), chats: @chats)
+    outside_worker(db: @db, llm: llm, tools: web_tools(@db, clients: { "tavily" => search }, fetcher: fetcher),
+                   mindsets: StoreOf.new([mindset]), chats: @chats)
       .run(@db.jobs.claim)
     [llm, @db.task(task["id"])]
   end
@@ -69,7 +69,7 @@ class TasksTest < Minitest::Test
   # --- the outside -------------------------------------------------------------
 
   def test_outside_has_only_web_tools_and_sees_only_the_task
-    assert_nil Mio::Tool.find("web_fetch").handler # run by WebTools; web search is a toolset
+    assert Mio::Tool.find("web_fetch").handler # run by the Tools as any other; web search is a toolset
     # Built-in tools first, then the ones a toolset brings.
     assert_equal %w[web_fetch web_search], names(WEB_SEARCH.definitions)
     # A job's task carries only its question and urls; anything else on it does not go.
@@ -117,6 +117,49 @@ class TasksTest < Minitest::Test
     fetcher = FakeFetcher.new
     run_task(tool_call("web_fetch", { "url" => "https://pasted.example/a" }), answer("None"), question: "Another question", fetcher: fetcher)
     assert_empty fetcher.urls
+  end
+
+  # The tools that reach the Web are run and resumed as any other
+  # (cooo-38): web_fetch keeps a memo, waits (AWAIT), and its resume goes
+  # on from the memo when the job runs again.
+  def test_a_web_tool_waits_and_resumes_as_any_other
+    ready = false
+    handler = proc do |args, context|
+      remember(context, { "url" => args["url"] })
+      Mio::Tools::AWAIT
+    end
+    resume = proc { |_args, context| ready ? "Fetched #{memo(context)["url"]}" : Mio::Tools::AWAIT }
+    with_tool("web_fetch", handler: handler, resume: resume) do
+      _, task = run_task(tool_call("web_fetch", { "url" => "https://pasted.example/a" }),
+                         question: "Key points of this page", urls: ["https://pasted.example/a"])
+      assert_equal "running", task["status"]
+      assert_nil @db.jobs.get(task["session"]) # it waits
+
+      ready = true
+      @db.instance_variable_set(:@jobs, Mio::Jobs.new(@db)) # a new process: no jobs
+      @db.jobs.restore
+      goes_on = FakeLLM.new(answer("Read it."))
+      outside_worker(db: @db, llm: goes_on, chats: @chats).run(@db.jobs.claim)
+      assert_equal "Fetched https://pasted.example/a", goes_on.requests.first[:messages].last["content"]
+      assert_equal "done", @db.task(task["id"])["status"]
+    end
+  end
+
+  # A toolset's call cut off (no result recorded) is resumed as any other:
+  # its tool has no resume, so it is told it was cut off, not run again.
+  def test_a_toolset_call_cut_off_is_not_run_again
+    task = @db.add_task(content: { "question" => "q", "urls" => [] })
+    @db.set_task_mindset(task["id"], WEB_SEARCH.name)
+    @db.add_record(session_id: task["session"], role: "user", content: "q")
+    @db.add_record(session_id: task["session"], role: "assistant", content: "",
+                   tool_calls: [{ "id" => "c1", "function" => { "name" => "web_search", "arguments" => { "query" => "x" } } }])
+    called = 0
+    search = FakeSearch.new([])
+    search.define_singleton_method(:call) { |*| called += 1; [] }
+    llm = FakeLLM.new(answer("Not sure it went through."))
+    outside_worker(db: @db, llm: llm, tools: web_tools(@db, clients: { "tavily" => search }), chats: @chats).run(@db.jobs.claim)
+    assert_equal 0, called
+    assert_equal Mio::Agent::CUT_CALL, llm.requests.first[:messages].last["content"]
   end
 
   # Past its steps, a job is offered no tool and finishes.

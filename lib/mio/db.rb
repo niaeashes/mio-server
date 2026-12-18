@@ -107,7 +107,7 @@ module Mio
         document       TEXT,                  -- the result's file name (see Documents)
         mindset        TEXT,                  -- the Mindset it runs with, chosen when it starts (Router)
         attribute      TEXT,                  -- JSON: the states it is in (Flow); its changes are in the audit
-        state          TEXT,                  -- JSON: what it may open on the Web (WebTools); cleared when it ends
+        state          TEXT,                  -- JSON: what it may open on the Web (tools/web.rb); cleared when it ends
         error          TEXT,
         created_at     TEXT NOT NULL,
         started_at     TEXT,                  -- when it first started (a Mindset's timeout_seconds counts from it)
@@ -623,7 +623,7 @@ module Mio
 
     def set_task_mindset(id, name) = sync { @db.execute("UPDATE tasks SET mindset = ? WHERE id = ?", [name, id]) }
 
-    # What the task may open on the Web from now on (WebTools).
+    # What the task may open on the Web from now on (tools/web.rb).
     def set_task_state(id, state) = sync { @db.execute("UPDATE tasks SET state = ? WHERE id = ?", [JSON.generate(state), id]) }
 
     # The states the task is in (Flow), as symbols.

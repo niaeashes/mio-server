@@ -66,7 +66,7 @@ class LogsTest < Minitest::Test
     search = FakeSearch.new([{ title: "Weather", url: "https://ex.com/w", content: "Sunny" }])
     outside = FakeLLM.new(tool_call("web_search", { "query" => "Tokyo weather" }), answer("Sunny"))
     outside_worker(db: @db, logger: @log, chats: chats, sessions: sessions, llm: outside,
-                   web: Mio::WebTools.new(http: { "tavily" => search }))
+                   tools: web_tools(@db, clients: { "tavily" => search }))
       .run(task_job)
     outside_session = task_job["session"]
     assert_equal chat_session, sessions.parent(@db.task(task_job["task_id"]))

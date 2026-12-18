@@ -147,14 +147,18 @@ class HTTPToolsetTest < Minitest::Test
     end.new(d)
     mindset = Mio::Mindsets::Mindset.new(name: "m", tools: %w[web_fetch], toolsets: [d.toolset])
     fetcher = FakeFetcher.new
-    web = Mio::WebTools.new(http: { "weather" => client }, fetcher: fetcher)
-    state = Mio::WebTools.state
-    assert web.handles?("forecast", mindset)
-    assert_equal "1. Tokyo\n   https://open.example/a\n   see https://other.example/b", web.call("forecast", {}, mindset:, state:)
-    assert_equal ["https://open.example/a"], state["allowed"]
-    assert_includes web.call("web_fetch", { "url" => "https://other.example/b" }, mindset:, state:), "cannot be fetched"
-    assert_includes web.call("web_fetch", { "url" => "https://open.example/a" }, mindset:, state:), "This is the body."
+    db = Mio::DB.new(":memory:")
+    tools = web_tools(db, clients: { "weather" => client }, fetcher: fetcher)
+    task = db.add_task(content: { "question" => "q", "urls" => [] })
+    context = { mindset: mindset, task_id: task["id"] }
+    assert_equal "Using a tool", mindset.tool("forecast").status
+    assert_equal "1. Tokyo\n   https://open.example/a\n   see https://other.example/b", tools.call("forecast", {}, context)
+    assert_equal ["https://open.example/a"], db.task(task["id"]).dig("state", "allowed") # kept on the task
+    assert_includes tools.call("web_fetch", { "url" => "https://other.example/b" }, context), "cannot be fetched"
+    assert_includes tools.call("web_fetch", { "url" => "https://open.example/a" }, context), "This is the body."
     assert_equal ["https://open.example/a"], fetcher.urls
+    # A Mindset without the toolset cannot call it.
+    assert_includes tools.call("forecast", {}, { mindset: WEB_READING, task_id: task["id"] }), "unknown tool"
   end
 
   # The recipe web-research's definition named name.

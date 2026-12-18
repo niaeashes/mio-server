@@ -1,0 +1,99 @@
+module Mio
+  class Tools
+    # The tools that reach the Web: web_fetch (built in: Fetcher) and the
+    # tools of the user's HTTP and MCP toolsets (toolset_tool), which a job
+    # has only as its Mindset says. What web_fetch may open is the task's
+    # own (openable): its urls, and the URLs that tools returned (fields of
+    # kind url in an HTTP toolset's file; any URL in an MCP tool's text),
+    # kept on the task (tasks.state) so a job that goes on later still has
+    # them.
+
+    # A URL the user gave the task is the user's choice: nothing of the
+    # model's goes out with it. Any other (one a tool result gave) was
+    # chosen by the model among others, which can carry something out: a
+    # query.
+    Tool.define "web_fetch", status: "Reading a page", may: %i[external_fetch external_query],
+      ops: ->(args, context) { Array(context[:given]).include?(URLs.normalize(args["url"].to_s)) ? %i[external_fetch] : %i[external_query] },
+      description: "Returns the body of a Web page as Markdown. Only the task's URLs or URLs that came up in tool results.",
+      parameters: {
+        type: "object",
+        properties: { url: { type: "string", description: "The URL to fetch" } },
+        required: ["url"],
+      } do |args, context|
+      web_fetch(args["url"].to_s, context)
+    end
+
+    # One tool of a toolset (Mindsets::Toolset) as a Tool: what the model
+    # sees of it and what it does (ops) are its file's; a call goes to the
+    # toolset's client (clients).
+    def self.toolset_tool(set, name)
+      fn = set.definitions.map { _1[:function] }.find { _1[:name] == name } || {}
+      Tool.build(name, status: "Using a tool", description: fn[:description].to_s, parameters: fn[:parameters] || Tool::NO_PARAMETERS,
+                       ops: set.ops) do |args, context|
+        toolset_call(set.name, name, args, context)
+      end
+    end
+
+    private
+
+    def web_fetch(url, context)
+      normalized = URLs.normalize(url)
+      return "Error: the URL is not well-formed" unless normalized
+      unless openable(context).include?(normalized)
+        return "Error: this URL cannot be fetched. Only the task's URLs and URLs that came up in tool results can be fetched."
+      end
+      return "Error: web_fetch is not available" unless @fetcher
+      page = @fetcher.fetch(normalized)
+      text = page[:text].to_s
+      return "Error: could not extract the body text" if text.strip.empty?
+      "Title: #{page[:title]}\nURL: #{normalized}\n\n#{text}"
+    rescue StandardError => e
+      "Error: fetching the page failed (#{e.message[0, 200]})"
+    end
+
+    # A tool of the toolset named set, by its client (HTTPToolset::Client,
+    # MCPToolset::Client).
+    def toolset_call(set, name, args, context)
+      client = @clients[set] or return "Error: #{name} is not available"
+      client.is_a?(MCPToolset::Client) ? mcp_tool(client, name, args, context) : http_tool(client, name, args, context)
+    rescue HTTPToolset::Error => e
+      "Error: #{e.message}"
+    rescue StandardError => e
+      "Error: #{name} failed (#{e.class})"
+    end
+
+    # A tool of an MCP toolset: the text it gave. URLs in it may be fetched
+    # from now on, as an HTTP toolset's fields of kind url.
+    def mcp_tool(client, name, args, context)
+      text = client.call(name, args)
+      allow_urls(context, URLs.extract(text))
+      text
+    end
+
+    # A tool of an HTTP toolset: its items, numbered, one field a line.
+    # URLs in fields of kind url may be fetched from now on.
+    def http_tool(client, name, args, context)
+      tool = client.definition.tools[name]
+      items = client.call(name, args)
+      return "No results." if items.empty?
+      fields = tool.fields_of("url")
+      allow_urls(context, items.flat_map { |item| fields.filter_map { URLs.normalize(item[_1].to_s) } })
+      items.each_with_index.map { |item, i| "#{i + 1}. #{tool.fields.keys.map { item[_1] }.join("\n   ")}" }.join("\n")
+    end
+
+    # What the job may open with web_fetch: what its task kept, or at first
+    # its task's urls. A job of no task opens nothing.
+    def openable(context)
+      task = task_of(context) or return []
+      task.dig("state", "allowed") || Array(Tasks.content(task)["urls"]).filter_map { URLs.normalize(_1) }.uniq
+    end
+
+    # These URLs (normalized) may be opened from now on by the task's job.
+    def allow_urls(context, urls)
+      return unless context[:task_id]
+      list = openable(context)
+      added = urls.uniq - list
+      @db.set_task_state(context[:task_id], { "allowed" => list + added }) unless added.empty?
+    end
+  end
+end

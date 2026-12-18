@@ -7,8 +7,10 @@ module Mio
   # operations it does (Flow): may, every one it can do; ops, the ones a
   # call does, as a list or worked out from the call's arguments. Every
   # built-in tool is made with Tool.define, next to the code it runs
-  # (lib/mio/tools/, WebTools), so one place says all there is to know
-  # about it. The tools of the user's HTTP and MCP toolsets are not these.
+  # (lib/mio/tools/), so one place says all there is to know about it.
+  # The tools of the user's HTTP and MCP toolsets are Tools too, made for
+  # each toolset (Tool.build, Tools.toolset_tool) from what its file says,
+  # and run and resumed by the Tools as the built-in ones are.
   #
   # prepare: a callable run on a call's arguments with (args, context)
   # after the model answers and before the call is recorded (Agent#step);
@@ -23,9 +25,9 @@ module Mio
   # nil: the arguments as the model gave them, as for the user's HTTP and
   # MCP toolsets' tools.
   #
-  # handler: a block run on the Tools with (args, context); nil for a tool
-  # another runs (web_fetch: WebTools). chat_only: it means something only
-  # in the user's chat, so no Mindset file may name it.
+  # handler: a block run on the Tools with (args, context). chat_only: it
+  # means something only in the user's chat, so no Mindset file may name
+  # it.
   #
   # resume: what a call of it that has no result comes to when its job
   # runs again (Agent): a callable run on the Tools with (args, context)
@@ -77,16 +79,23 @@ module Mio
     @all = []
 
     class << self
-      # Registers a built-in tool; they are sent in the order they are
-      # defined. ops: a list, or a callable taking the call's arguments and
-      # context (then may lists every operation it can give).
-      def define(name, status:, description:, parameters: NO_PARAMETERS, ops: [], may: nil, chat_only: false, prepare: nil, resume: nil,
-                 &handler)
+      # Registers a built-in tool (build); they are sent in the order they
+      # are defined.
+      def define(name, **fields, &handler)
         raise ArgumentError, "tool #{name} is defined twice" if find(name)
+        @all << build(name, **fields, &handler)
+      end
+
+      # A tool, not registered: a built-in one (define), or one of a
+      # toolset's (Tools.toolset_tool). ops: a list, or a callable taking
+      # the call's arguments and context (then may lists every operation it
+      # can give).
+      def build(name, status:, description:, parameters: NO_PARAMETERS, ops: [], may: nil, chat_only: false, prepare: nil, resume: nil,
+                &handler)
         may ||= ops.respond_to?(:call) ? (raise ArgumentError, "tool #{name}: may is required with ops worked out per call") : ops
         Flow.check!(may)
-        @all << new(name:, description:, parameters:, status:, handler:, may: may.freeze, ops: ops.respond_to?(:call) ? ops : ops.freeze,
-                    chat_only:, prepare:, resume:)
+        new(name:, description:, parameters:, status:, handler:, may: may.freeze, ops: ops.respond_to?(:call) ? ops : ops.freeze,
+            chat_only:, prepare:, resume:)
       end
 
       # Every built-in tool, in the order they are sent.
@@ -97,12 +106,12 @@ module Mio
       # A call (normalized: arguments a Hash) as its tool prepares it
       # (Tool#prepare_call), for any runner of calls (Agent, Router):
       # [the call, the error prepare gave (nil: none)]. A tool the Mindset
-      # does not have, or not a built-in one (the user's toolsets), keeps
+      # does not have, or one without prepare (the user's toolsets'), keeps
       # the arguments as they came.
       def prepare(call, mindset:, **context)
         fn = call["function"]
-        tool = find(fn["name"])
-        return [call, nil] unless tool && mindset.allowed?(fn["name"])
+        tool = mindset.tool(fn["name"])
+        return [call, nil] unless tool
         out = tool.prepare_call(fn["arguments"], { mindset:, **context })
         return [call, out] if out.is_a?(String)
         [call.merge("function" => fn.merge("arguments" => out)), nil]
