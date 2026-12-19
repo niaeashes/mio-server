@@ -9,8 +9,8 @@ module Mio
   # the chat hears of it (an event); what to tell the user, and whether
   # to, is the chat's to decide.
   #
-  # What the task works on (content) is what the chat wrote. Its result is
-  # a document (Documents, unchecked/), whose name the task keeps.
+  # What the task works on (content) is what the chat wrote. What came of
+  # it is the last answer in its session (get_task).
   #
   # Two rules belong to tasks:
   # - what it is given was written by the chat: it starts having read the
@@ -18,8 +18,7 @@ module Mio
   #   cross (declassify).
   # - what a task's job may do follows from its Attribute (Flow): once it
   #   has brought in what was written outside and not endorsed, it changes
-  #   nothing of Mio's nor anything outside. What it writes is an
-  #   unchecked document.
+  #   nothing of Mio's nor anything outside.
   module Tasks
     # Moves the task's Attribute on as the block says (given the one it
     # has, it returns the next), and appends the change to the audit with

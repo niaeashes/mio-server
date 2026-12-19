@@ -78,8 +78,8 @@ module Mio
                         "Not the Mindsets or their names.")
     end
 
-    # The events not fetched yet, delivered to the chat's session. Another
-    # Mindset may name the toolset, but its job has no events of its own.
+    # The events not fetched yet, delivered to the chat's session. Only the
+    # chat calls it (chat_only): a task's job has no events of its own.
     def fetch_events(context)
       return "Error: events are only for the chat" unless context[:session] && self.class.chat?(context)
       self.class.events_text(@db.take_events(context[:session]))
