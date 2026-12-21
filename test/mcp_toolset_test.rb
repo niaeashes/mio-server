@@ -69,7 +69,7 @@ class MCPToolsetTest < Minitest::Test
     @db = Mio::DB.new(":memory:")
     @dir = Dir.mktmpdir
     @toolsets = Mio::HTTPToolset::Store.new(File.join(@dir, "toolsets"), builtin_tools: Mio::Tool.names)
-    @credentials = Mio::Credentials::Store.new(db: @db, cipher: Mio::Credentials::Cipher.new("k" * 32),
+    @credentials = Mio::Credentials::Store.new(db: @db, cipher: Mio::Secrets::Cipher.new("k" * 32),
                                                slots: -> { @toolsets.active_all.filter_map(&:slot) })
   end
 

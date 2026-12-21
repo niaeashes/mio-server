@@ -16,9 +16,40 @@ module Mio
     # What a tool gives when its call is to wait (for the users, say): no
     # result now. Its tool's resume says, whenever the job runs again,
     # whether it still waits (Tool). ask_choice / ask_user /
-    # request_credential wait for the users' answer, which is written as
-    # the result (Chats#choose, answer_task, Setup).
+    # request_credential wait for what the users do. What they did is kept
+    # in the chat's records (their choice; the chat's answer_task for a
+    # task's call), and whatever kept it only wakes the session that
+    # waits: the call's result is its resume's, which may read more (a key
+    # in Secrets).
     AWAIT = Object.new.freeze
+
+    # A Response: what the users gave a call that waited for them, in one
+    # form whatever gave it, so the waiting tool's resume reads it without
+    # knowing who or what gave it. body: what they said, as text (with
+    # declined, why); fields: values by name (an option chosen, say);
+    # declined: they will not give what was asked. Which call it is for is
+    # not in it: that is the giver's to say (answer_task's task, the call
+    # whose button was pressed).
+    RESPONSE_SCHEMA = {
+      type: "object",
+      properties: {
+        body: { type: "string", description: "What they said, as they said it, with nothing added; with declined, why they did not answer" },
+        fields: { type: "object", description: "Values by name, when what was asked has them (optional)" },
+        declined: { type: "boolean", description: "They will not answer, or want it stopped (optional)" },
+      },
+    }.freeze
+
+    # A Response as a Hash with every part ({body, fields, declined}), or
+    # nil: not one, or nothing in it.
+    def self.response(value)
+      value = (JSON.parse(value) rescue nil) if value.is_a?(String)
+      return nil unless value.is_a?(Hash)
+      fields = value["fields"]
+      fields = (JSON.parse(fields) rescue nil) if fields.is_a?(String)
+      out = { "body" => value["body"].to_s.strip, "fields" => fields.is_a?(Hash) ? fields : {},
+              "declined" => [true, "true"].include?(value["declined"]) }
+      out["body"].empty? && out["fields"].empty? && !out["declined"] ? nil : out
+    end
 
     # The labels of a result's second part (docs/writing-guide.md): what to
     # tell the users of it and what not. FOR_USERS in a result the chat

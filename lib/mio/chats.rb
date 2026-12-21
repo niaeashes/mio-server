@@ -35,6 +35,20 @@ module Mio
     # already read).
     def self.said_in_chat?(r) = %w[user assistant].include?(r["role"]) && !r["content"].to_s.strip.empty?
 
+    # A user record with nothing in it is what the users did, not what they
+    # wrote: it is input (the chat goes on from it), but nothing of it is
+    # sent to a model. What they did is in its part hidden from models, for
+    # the tool whose call waited for it to read and tell as that call's
+    # result: {"call" => the call's id, "response" => a Response
+    # (Tools.response)} (Chats#choose).
+    def self.act?(r) = r["role"] == "user" && r["content"].to_s.empty?
+
+    # The Response a record gives the call of this id (an act's), or nil.
+    def self.response_to(r, call_id)
+      return nil unless act?(r) && r.dig("hidden_from_models", "call") == call_id
+      Tools.response(r.dig("hidden_from_models", "response"))
+    end
+
     # The calls of the session's last request with tool calls that have no
     # result yet, each with the id of its record (record_id). records: a
     # session's, in id order. Each one's tool says what it comes to when
@@ -156,23 +170,24 @@ module Mio
       event
     end
 
-    # The users' answer to the chat's ask_choice (an open call:
-    # Records.open_calls, that they have not written after): the call's
-    # result, and the chat goes on from it. choice: the name of one of its
-    # options. Returns the result's record; Error when the chat is not
+    # The users choose for the chat's ask_choice (an open call:
+    # Records.open_calls, that they have neither written nor chosen after):
+    # that they did is kept in the chat as a user record with nothing said
+    # (Records.act?), and the chat is woken. The call's result is its
+    # tool's to give from it (Tools#choice_resumed). choice: the name of one
+    # of its options. Returns the record; Error when the chat is not
     # waiting for this call, or there is no such option.
-    def choose(tool_call_id, choice, speaker_name: nil)
+    def choose(tool_call_id, choice, speaker: nil, speaker_name: nil, user_id: nil)
       rec = @mutex.synchronize do
         session = current or raise Error, "the chat is not waiting for a choice"
         records = @db.session_records([session])
         call = Records.open_calls(records).find { _1["id"] == tool_call_id.to_s && _1.dig("function", "name") == "ask_choice" }
-        raise Error, "the chat is not waiting for this choice" unless call && !Tools.written_after?(records, call["record_id"])
+        raise Error, "the chat is not waiting for this choice" unless call && !Tools.answered_after?(records, call)
         names = Array(call.dig("function", "arguments", "options")).filter_map { _1["name"] if _1.is_a?(Hash) }
         raise NoOption, "there is no option #{choice.to_s.inspect}" unless names.include?(choice.to_s)
-        r = @db.add_record(session_id: session, role: "tool", tool_call_id: call["id"], name: "ask_choice",
-                           content: "#{speaker_name || "The user"} chose #{choice}.\n" +
-                                    Tools.for_users("they chose it themselves with the button: do not tell them back what they chose, " \
-                                                    "nor the question. Go on with it."))
+        r = @db.add_record(session_id: session, role: "user", content: "", speaker: speaker, speaker_name: speaker_name,
+                           user_id: user_id,
+                           hidden_from_models: { "call" => call["id"], "response" => { "fields" => { "option" => choice.to_s } } })
         @db.jobs.wake(session, chat: true)
         r
       end

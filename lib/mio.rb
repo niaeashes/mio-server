@@ -57,7 +57,7 @@ module Mio
     logger.info("toolsets: #{config.toolsets_dir}")
     # Entered by the user in the app, used only as the slots say.
     credentials = Credentials::Store.new(db: db, slots: -> { toolsets.active_all.filter_map(&:slot) }, logger: logger,
-                                         cipher: Credentials::Cipher.load(env: ENV, path: config.credentials_key_path, logger: logger))
+                                         cipher: Secrets::Cipher.load(env: ENV, path: config.credentials_key_path, logger: logger))
     persona = Persona.load(config.persona_path)
     logger.info("persona: #{File.file?(config.persona_path) ? config.persona_path : "none (no #{config.persona_path})"}")
     hub = Hub.new
@@ -79,8 +79,8 @@ module Mio
     # for every job but the chat. The defaults the first time.
     mindsets = Mindsets::Store.new(config.mindsets_dir, privacy: privacy,
                                    toolsets: -> { toolsets.active_all.to_h { [_1.name, _1.toolset] } })
-    # Moves the Mindsets' status after their toolsets'; gives a setup
-    # waiting for a key what became of it.
+    # Moves the Mindsets' status after their toolsets'; tells the chat
+    # when a key is entered or removed.
     setup = Setup.new(db: db, toolsets: toolsets, credentials: credentials, mindsets: mindsets, chats: chats, logger: logger)
     logger.info("mindsets: #{config.mindsets_dir}#{" (started with the defaults)" if mindsets.seed}")
     desk = TaskDesk.new(db: db, logger: logger, privacy: privacy, lanes: config.workers.count { _1.include?("middle") })
@@ -110,7 +110,6 @@ module Mio
     end
     chats.on_input = wake
     desk.on_queued = wake
-    setup.on_wake = wake
 
     # The services' own usage pages (llms.<name>.usage): links for the app.
     usage_links = config.llms.filter_map { { "llm" => _1.name, "url" => _1.usage } if _1.usage }

@@ -34,7 +34,17 @@ module Mio
     # or task.
     # 7: every id (a record's, a session's, a task's, a log line's...) is a
     # UUIDv7 string, not a number; after= / before= / session= take them.
-    API_VERSION = 7
+    # 8: a choice (POST /api/choices) is kept as a user record with no
+    # content, the choice in hidden_from_models ({call, response: {fields:
+    # {option}}}: a Response, Tools.response), and that is the record given
+    # back; the ask_choice call gets its result later, when the chat goes
+    # on (a tool record, as before). A key is no longer declined in the app
+    # (POST /api/credentials/<name>/decline is gone: the users say so in
+    # the chat), and a credential's status is none / requested / set /
+    # expired (no revoked nor declined); requested means a task waits for
+    # it now. A value can be entered for any declared credential, asked for
+    # or not.
+    API_VERSION = 8
     MIN_APP_API = 1
 
     MAX_MESSAGE_CHARS = 4000
@@ -80,7 +90,7 @@ module Mio
       @mindsets = mindsets
       @credentials = credentials
       @setup = setup || (credentials && Setup.new(db: db, toolsets: toolsets, credentials: credentials, mindsets: mindsets,
-                                                   chats: @chats, logger: logger, on_wake: -> { worker&.wake }))
+                                                   chats: @chats, logger: logger))
       @clock = clock
       @usage_links = usage_links
       @auth = auth
@@ -193,23 +203,13 @@ module Mio
         else
           json({ error: "not found" }, 404)
         end
-      # Credentials: write only. A user enters the value that was asked for
-      # (request_credential; the chat hears of it as an event), declines
-      # it, or removes it: what asked for it is told so (Setup). Nothing
-      # returns the value. 409 when it was not waiting for a value.
+      # Credentials: write only. A user enters a value (one asked for by
+      # request_credential, or any declared one) or removes it; the chat
+      # hears of it as an event (Setup). Not entering one is said in the
+      # chat. Nothing returns the value.
       in ["GET", "/api/credentials"] then no_store(json(credentials: @credentials ? @credentials.list : []))
       in ["PUT", %r{\A/api/credentials/([a-z0-9-]+)\z}]
         set_credential(req, credential_name(req), me)
-      in ["POST", %r{\A/api/credentials/([a-z0-9-]+)/decline\z}]
-        name = req.path_info[%r{\A/api/credentials/([a-z0-9-]+)/decline\z}, 1].dup.force_encoding(Encoding::UTF_8)
-        if !@credentials&.slot(name)
-          json({ error: "not found" }, 404)
-        elsif @setup.key_declined(name, by: me[:name])
-          @logger&.info("credential #{name} declined by user #{me[:user_id]}")
-          no_store(json(credential: @credentials.list.find { _1["name"] == name }))
-        else
-          json({ error: "#{name} is not waiting for a value" }, 409)
-        end
       in ["DELETE", %r{\A/api/credentials/([a-z0-9-]+)\z}]
         name = credential_name(req)
         if @credentials&.revoke(name, by: me[:name])
@@ -353,7 +353,7 @@ module Mio
       return json({ error: "bad request" }, 400) unless body.is_a?(Hash)
       @credentials.set(name, body["value"], by: me[:name], expires_at: body["expires_at"])
       @logger&.info("credential #{name} set by user #{me[:user_id]}")
-      # A setup waiting for it goes on, and the chat hears of it; never the value.
+      # The chat hears of it, to tell what asked for it; never the value.
       @setup.key_entered(name, by: me[:name])
       no_store(json(credential: @credentials.list.find { _1["name"] == name }))
     rescue Credentials::Error => e
@@ -423,7 +423,7 @@ module Mio
     def post_choice(req, me)
       body = (JSON.parse(req.body.read) rescue nil)
       return json({ error: "bad request" }, 400) unless body.is_a?(Hash)
-      rec = @chats.choose(body["tool_call_id"], body["choice"], speaker_name: me[:name])
+      rec = @chats.choose(body["tool_call_id"], body["choice"], speaker: me[:login], speaker_name: me[:name], user_id: me[:user_id])
       @worker.publish_status
       json({ record: Records.json(rec) }, 201)
     rescue Chats::Error => e

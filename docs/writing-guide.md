@@ -11,17 +11,17 @@ Follow this guide whenever you add or change a tool, and also for any other text
 ## What this covers
 
 - The result of every built-in tool, errors included.
-- Results that are written somewhere else:
-  - `Chats#choose`: the result of `ask_choice`.
-  - `Tools::NOT_CHOSEN` (what `ask_choice`'s resume gives) and `Agent::CUT_CALL`.
-  - What `answer_task` gives the task's `ask_user`.
+- Results that a tool's resume gives once the users did what its call waited for:
+  - `Tools#choice_resumed`: the result of `ask_choice` (the choice, or `Tools::NOT_CHOSEN`).
+  - `Tools#user_asked`: the result of a task's `ask_user`, from the chat's `answer_task`.
+- `Agent::CUT_CALL`.
 - Events, which reach the chat as the result of `fetch_events` (`Tools.events_text`).
 - What `get_task` says about a task and what came of it.
 
 Some results carry no second part on purpose:
 
 - `read_recipe` and `web_fetch`: the router and a task's job read them as material, and nothing of them reaches the users as it is.
-- What `answer_task` gives a task's `ask_user`: it is the users' own answer.
+- The result of a task's `ask_user` from the chat's `answer_task`: it is the users' own answer.
 - A history search with no hit ("There is no conversation …"): there is nothing to pass on.
 
 ## The two parts
@@ -94,7 +94,7 @@ An error result has the same two parts.
 
 - Bad: only the setup's own answer ("Once the key is entered, it looks things up on the Web").
   The chat reads this as the task waiting for the key.
-- Good: the same answer, followed by `For the users: it is over: nothing of it is paused or waiting, and it does not go on by itself. Tell them what came of it as it bears on what they asked (read the conversation it was asked in). If it says something is still needed from them (a key, a choice), tell them what to do, and that you will take up what they asked once it is done. Do not speak of tasks, events, Mindsets or toolsets.` Since cooo-24, a setup task waits for the key itself: its `request_credential` result is what the user did (entered it, chose not to, removed it), and the setup then tries the toolset (`try_toolset`) and says whether it works (`set_toolset_status`), so it ends saying whether it works, not that a key is still to come.
+- Good: the same answer, followed by `For the users: it is over: nothing of it is paused or waiting, and it does not go on by itself. Tell them what came of it as it bears on what they asked (read the conversation it was asked in). If it says something is still needed from them (a key, a choice), tell them what to do, and that you will take up what they asked once it is done. Do not speak of tasks, events, Mindsets or toolsets.` Since cooo-24, a setup task waits for the key itself: its `request_credential` result is what the user did (entered it or chose not to, as the chat gives it with `answer_task`, checked against whether the key is there), and the setup then tries the toolset (`try_toolset`) and says whether it works (`set_toolset_status`), so it ends saying whether it works, not that a key is still to come.
 
 ## Checklist for a new or changed tool
 

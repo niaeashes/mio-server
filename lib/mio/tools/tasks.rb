@@ -40,17 +40,17 @@ module Mio
     end
 
     Tool.define "answer_task", status: "Giving a task its answer", ops: %i[internal_write], chat_only: true,
-      description: "Gives a task the users' answer to what it asked them (an event says what it asks), and it goes on from it. " \
-                   "Give their answer as they said it, with nothing added. When they will not answer, or want it stopped, give cancel " \
-                   "and why: the task ends there.",
+      description: "Gives a task the users' answer to what it asked them (an event says what it asks: a question, or a key to enter), " \
+                   "and it goes on from it. Give their answer as they said it in response's body, with nothing added; for a key, " \
+                   "that they entered it (never the key itself). When they will not answer, or want it stopped, give response with " \
+                   "declined and why: the task ends there.",
       parameters: {
         type: "object",
         properties: {
           task: { type: "string", description: "The task's ID, as shown (such as #3f9a2c1e)" },
-          answer: { type: "string", description: "Their answer; with cancel, why they did not answer" },
-          cancel: { type: "boolean", description: "They will not answer, or want the task stopped (optional)" },
+          response: RESPONSE_SCHEMA.merge(description: "Their answer"),
         },
-        required: %w[task answer],
+        required: %w[task response],
       } do |args, context|
       answer_task(args, context)
     end
@@ -131,8 +131,9 @@ module Mio
       lines << "Finished at #{Agent.stamp(task["finished_at"])}" if task["finished_at"]
       lines << "Why it failed: #{task["error"]}" if task["error"]
       lines << "Mindset: #{task["mindset"]}" if task["mindset"]
-      if (asked = awaited_question(task["id"]))
-        lines << "Waiting for the users' answer to: #{asked.dig("function", "arguments", "question")} (give it with answer_task)"
+      if (asked = awaited_call(task["id"]))
+        lines << "Waiting for the users' answer to what it asked, as the event it posted says (give it with answer_task): " \
+                 "#{Tools.events_text(@db.events_of_call(asked["id"]))}"
       end
       if task["status"] == "done"
         result = task_result(task["id"])
@@ -148,7 +149,10 @@ module Mio
 
     # How a task stands, as the users are to hear it (get_task).
     def task_telling(task, asked)
-      return "put the question above to them as your own, with what they need to answer it." if asked
+      if asked
+        return "do as the event above says (its for_the_users), and when they have answered, give the task their answer with " \
+               "answer_task. Do not speak of tasks or events."
+      end
       inner = "Do not speak of tasks, events, Mindsets or toolsets."
       case task["status"]
       when "done"
@@ -175,8 +179,9 @@ module Mio
     end
 
     # A task's job asks the users: the chat hears of it (an event, with the
-    # call it answers) and puts it to them; the call waits (AWAIT) until it
-    # gives their answer (answer_task).
+    # call it answers) and puts it to them; the call waits (AWAIT) until the
+    # chat gives their answer (answer_task), and its resume tells it
+    # (user_asked).
     def ask_user(args, context)
       return "Error: ask_user works only in a task's job" if self.class.chat?(context)
       task = task_of(context) or return "Error: ask_user works only in a task's job"
@@ -187,18 +192,27 @@ module Mio
       AWAIT
     end
 
-    # An ask_user with no answer yet waits once the chat was told (the
-    # event it posted is there); cut off before that, it asks now. What the
-    # chat does with the event is the chat's.
-    def user_asked(args, context) = @db.events_of_call(context[:call_id]).empty? ? ask_user(args, context) : AWAIT
+    # An ask_user cut off before the chat was told (no event it posted is
+    # there) asks now. Once told, it waits until the chat gives the users'
+    # answer (the Response of the first answer_task call naming its task
+    # made after it), and tells it as its result. What the chat does with
+    # the event is the chat's.
+    def user_asked(args, context)
+      return ask_user(args, context) if @db.events_of_call(context[:call_id]).empty?
+      r = answer_given(context[:task_id], after: context[:record_id]) or return AWAIT
+      said = [r["body"], *r["fields"].map { |k, v| "#{k}: #{v.is_a?(String) ? v : JSON.generate(v)}" }].reject(&:empty?).join("\n")
+      return "The users answered: #{said}" unless r["declined"]
+      "The users did not answer#{" (#{said})" unless said.empty?}. Do not ask again: stop here, and end with what you did and " \
+        "what is left undone."
+    end
 
-    # The users' answer to what a task asked (ask_user): its call's result,
-    # and the task's job is queued to go on from it. With cancel, it is told
-    # to stop.
+    # The users' answer to what a task asked (ask_user): kept as this call
+    # in the chat, which the task's call reads (user_asked); the task's job
+    # is woken to go on from it. Declined, it is told to stop. Only a call
+    # made in a job counts: its record is where the answer is.
     def answer_task(args, context)
-      return "Error: answer_task works only in the chat" unless self.class.chat?(context)
-      answer = args["answer"].to_s.strip
-      return "Error: answer is empty" if answer.empty?
+      return "Error: answer_task works only in the chat" unless self.class.chat?(context) && context[:call_id]
+      response = Tools.response(args["response"]) or return "Error: response is empty: give their answer in its body"
       not_waiting = lambda do |given|
         "Error: task ##{given} is not waiting for an answer (get_task shows how it stands); the answer went nowhere.\n" +
           Tools.for_users("what they answered has not been passed on. If what they asked still needs doing, start it anew " \
@@ -207,17 +221,13 @@ module Mio
       task, error = named(args["task"], "task", missing: not_waiting) { @db.tasks_named(_1) }
       return error if error
       id = ID.short(task["id"])
-      call = awaited_question(task["id"]) or return not_waiting.(id)
-      cancel = [true, "true"].include?(args["cancel"])
-      content = if cancel
-                  "The users did not answer (#{answer}). Do not ask again: stop here, and end with what you did and what is left undone."
-                else
-                  "The users answered: #{answer}"
-                end
-      @db.add_record(session_id: task["session"], role: "tool", tool_call_id: call["id"], name: "ask_user", content: content)
+      # The first answer the chat gave after the call it waits on is the
+      # one it takes: this one, unless another came before it.
+      asked = waiting_call(task["id"]) or return not_waiting.(id)
+      return not_waiting.(id) unless answering_call(task["id"], after: asked["record_id"])&.dig("id") == context[:call_id]
       @db.jobs.wake(task["session"])
       @task_desk&.wake
-      if cancel
+      if response["declined"]
         "Told task ##{id} to stop; it ends with what it has done.\n" +
           Tools.for_users("it is stopped as they wished. Say so in a few words if they do not know yet; do not speak of tasks.")
       else
@@ -303,11 +313,41 @@ module Mio
       "Error: urls may only hold URLs the user pasted in the message being answered or in the visible conversation (#{bad.join(" ")})"
     end
 
-    # The ask_user call the task's job waits on, or nil.
-    def awaited_question(task_id)
+    # The call of the task that has no result yet, or nil: once its job
+    # has run, one that waits (Records.open_calls), for the users' answer
+    # the chat gives. Which tool it is, and what it makes of the answer,
+    # is its own.
+    def waiting_call(task_id)
       task = @db.task(task_id) or return nil
       return nil unless task["session"]
-      Records.open_calls(@db.session_records([task["session"]])).find { _1.dig("function", "name") == "ask_user" }
+      Records.open_calls(@db.session_records([task["session"]])).first
+    end
+
+    # The call the task's job waits on, or nil: none, or the chat gave it
+    # its answer already (its job has not taken it yet).
+    def awaited_call(task_id)
+      call = waiting_call(task_id)
+      call && !answering_call(task_id, after: call["record_id"]) ? call : nil
+    end
+
+
+    # The first answer_task call of the chat made after record `after` that
+    # gives the task an answer (a Response, naming the task alone, as
+    # answer_task takes it), or nil.
+    def answering_call(task_id, after:)
+      return nil unless task_id && after
+      @db.chat_calls("answer_task", after: after).find do |c|
+        args = c.dig("function", "arguments")
+        next false unless args.is_a?(Hash) && Tools.response(args["response"])
+        named = (id = ID.parse(args["task"])) && @db.tasks_named(id)
+        named&.size == 1 && named.first["id"] == task_id
+      end
+    end
+
+    # The Response of that call (answering_call), or nil.
+    def answer_given(task_id, after:)
+      call = answering_call(task_id, after: after) or return nil
+      Tools.response(call.dig("function", "arguments", "response"))
     end
   end
 end

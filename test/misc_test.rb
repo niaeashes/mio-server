@@ -75,7 +75,9 @@ class MiscTest < Minitest::Test
   end
 
   # The chat's ask_choice is answered by POST /api/choices: the choice is
-  # the call's result, and the chat is woken to go on from it.
+  # kept in the chat (a user record with nothing said, the choice hidden
+  # from models), and the chat is woken to go on from it. The call's result
+  # is its tool's to give.
   def test_post_choice_answers_the_chats_ask_choice
     db = Mio::DB.new(":memory:")
     worker = Struct.new(:woken) { def wake = self.woken = true; def publish_status; end }.new
@@ -97,7 +99,9 @@ class MiscTest < Minitest::Test
     assert_equal 409, post.("/api/choices", { tool_call_id: "c2", choice: "exa" })[0]
     status, res = post.("/api/choices", { tool_call_id: "c1", choice: "exa" })
     assert_equal 201, status
-    assert_equal ["tool", "c1", "ask_choice", "Emma chose exa."], [*res["record"].values_at("role", "tool_call_id", "name"), res["record"]["content"].lines.first.chomp]
+    assert_equal ["user", "", "Emma", { "call" => "c1", "response" => { "fields" => { "option" => "exa" } } }],
+                 res["record"].values_at("role", "content", "speaker_name", "hidden_from_models")
+    assert_equal "c1", Mio::Records.open_calls(db.session_records([job["session"]])).first["id"] # no result written
     assert worker.woken
     assert_equal "queued", db.jobs.status(job["session"])
     assert_equal 409, post.("/api/choices", { tool_call_id: "c1", choice: "tavily" })[0] # answered already

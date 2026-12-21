@@ -30,7 +30,7 @@ class HTTPToolsetTest < Minitest::Test
 
   # A client of the tavily toolset with its credential set.
   def tavily
-    @store ||= Mio::Credentials::Store.new(db: Mio::DB.new(":memory:"), cipher: Mio::Credentials::Cipher.new("k" * 32), slots: [TAVILY.slot])
+    @store ||= Mio::Credentials::Store.new(db: Mio::DB.new(":memory:"), cipher: Mio::Secrets::Cipher.new("k" * 32), slots: [TAVILY.slot])
     @store.request("tavily")
     @store.set("tavily", KEY, by: "Emma")
     H::Client.new(TAVILY, credentials: @store)
@@ -67,7 +67,7 @@ class HTTPToolsetTest < Minitest::Test
   end
 
   def test_a_toolset_that_needs_a_credential_sends_nothing_without_it
-    store = Mio::Credentials::Store.new(db: Mio::DB.new(":memory:"), cipher: Mio::Credentials::Cipher.new("k" * 32), slots: [TAVILY.slot])
+    store = Mio::Credentials::Store.new(db: Mio::DB.new(":memory:"), cipher: Mio::Secrets::Cipher.new("k" * 32), slots: [TAVILY.slot])
     hosts, = with_http do
       e = assert_raises(H::Error) { H::Client.new(TAVILY, credentials: store).call("web_search", { "query" => "q" }) }
       assert_includes e.message, "ask the user for it with request_credential"
@@ -168,7 +168,7 @@ class HTTPToolsetTest < Minitest::Test
   end
 
   def client_of(d, key)
-    store = Mio::Credentials::Store.new(db: Mio::DB.new(":memory:"), cipher: Mio::Credentials::Cipher.new("k" * 32), slots: [d.slot])
+    store = Mio::Credentials::Store.new(db: Mio::DB.new(":memory:"), cipher: Mio::Secrets::Cipher.new("k" * 32), slots: [d.slot])
     store.request(d.name)
     store.set(d.name, key, by: "Emma")
     H::Client.new(d, credentials: store)

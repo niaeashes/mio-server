@@ -311,13 +311,22 @@ class TasksTest < Minitest::Test
 
   def asking_tools = Mio::Tools.new(db: @db, task_desk: desk, chats: @chats)
 
+  # The chat's answer_task, as a chat job makes it: recorded in a chat
+  # session, then run as that call.
+  def answer_task(t, args, session: @chats.current || @db.new_session)
+    call = { "id" => Mio::Tool.call_id, "function" => { "name" => "answer_task", "arguments" => args } }
+    @db.add_record(session_id: session, role: "assistant", content: "", tool_calls: [call])
+    t.call("answer_task", args, { mindset: "chat", session: session, call_id: call["id"] })
+  end
+
   def run_task_job(llm, tools)
     outside_worker(db: @db, llm: llm, tools: tools, chats: @chats, mindsets: StoreOf.new([ASKER])).run(@db.jobs.claim(priorities: %w[middle]))
   end
 
   # ask_user waits: no result, the job waits and its task is still running;
-  # the chat hears the question. The chat gives the users' answer as the
-  # call's result, and the job goes on from it to the end.
+  # the chat hears the question. The chat gives the users' answer (its
+  # answer_task call), which wakes the job; the tool gives it as the call's
+  # result, and the job goes on from it to the end.
   def test_a_task_asks_the_users_and_goes_on_from_their_answer
     t = asking_tools
     t.start_task({ "question" => "Set Mio up for web search" }, {})
@@ -329,24 +338,33 @@ class TasksTest < Minitest::Test
     assert_nil @db.jobs.get(session) # it waits: no job
     event = @db.events.find { _1["kind"] == "task_question" }
     assert_equal({ "task" => task["id"], "asks_the_users" => "Which service: Tavily (free) or Exa ($10 free a month)?" }, event["body"])
-    assert_includes t.get_task(ref(task["id"])), "Waiting for the users' answer to: Which service: Tavily (free) or Exa ($10 free a month)?"
+    waiting = t.get_task(ref(task["id"]))
+    assert_includes waiting, "Waiting for the users' answer to what it asked, as the event it posted says (give it with answer_task)"
+    assert_includes waiting, "\"asks_the_users\":\"Which service: Tavily (free) or Exa ($10 free a month)?\""
+    assert_includes waiting, "For the users: do as the event above says"
 
     # Only the chat answers, and only a task that waits; the task is named
     # as the model is shown it.
-    assert_includes t.call("answer_task", { "task" => ref(task["id"]), "answer" => "Exa" }, { mindset: ASKER }), "cannot be used now"
-    assert_includes t.call("answer_task", { "task" => "#00000000", "answer" => "Exa" }, { mindset: "chat" }), "not waiting"
+    exa = { "body" => "Exa" }
+    assert_includes t.call("answer_task", { "task" => ref(task["id"]), "response" => exa }, { mindset: ASKER }), "cannot be used now"
+    assert_includes answer_task(t, { "task" => "#00000000", "response" => exa }), "not waiting"
+    assert_includes t.call("answer_task", { "task" => ref(task["id"]), "response" => exa }, { mindset: "chat" }), "only in the chat" # no call
+    assert_includes answer_task(t, { "task" => ref(task["id"]), "response" => { "body" => " " } }), "response is empty"
+    assert_includes answer_task(t, { "task" => ref(task["id"]), "answer" => "Exa" }), "response is empty" # not a Response
     queued = @queued
-    gave = t.call("answer_task", { "task" => ref(task["id"]), "answer" => "Exa, please" }, { mindset: "chat" })
+    gave = answer_task(t, { "task" => ref(task["id"]), "response" => { "body" => "Exa, please", "fields" => { "plan" => "free" } } })
     assert_match(/\AGave task #{ref(task["id"])} the answer; it goes on from it.*\nFor the users: they know what they answered/, gave)
     assert_equal "queued", @db.jobs.status(session)
     assert_equal queued + 1, @queued # the workers are woken
-    assert_includes t.call("answer_task", { "task" => task["id"], "answer" => "Tavily" }, { mindset: "chat" }), "not waiting" # once
+    assert_includes answer_task(t, { "task" => task["id"], "response" => { "body" => "Tavily" } }), "not waiting" # once
+    refute_includes t.get_task(ref(task["id"])), "Waiting for the users' answer" # answered, not taken yet
+    assert_equal 1, @db.session_records([session]).count { _1["role"] == "assistant" } # nothing written to the task
 
     goes_on = FakeLLM.new(answer("Saved the exa toolset."))
     run_task_job(goes_on, t)
     assert_equal "done", @db.task(task["id"])["status"]
     assert_equal %w[system user assistant tool], goes_on.requests.first[:messages].map { _1["role"] }
-    assert_equal "The users answered: Exa, please", goes_on.requests.first[:messages].last["content"]
+    assert_equal "The users answered: Exa, please\nplan: free", goes_on.requests.first[:messages].last["content"]
   end
 
   # After a restart, a task whose ask_user has no answer runs again, and
@@ -368,13 +386,43 @@ class TasksTest < Minitest::Test
     assert_equal "running", @db.task(task["id"])["status"]
     assert_nil @db.jobs.get(session) # it waits again
     assert_equal 1, @db.events.count { _1["kind"] == "task_question" }
-    assert_includes t.get_task(task["id"]), "Waiting for the users' answer to: Which service?"
+    assert_includes t.get_task(task["id"]), "\"asks_the_users\":\"Which service?\""
 
-    t.call("answer_task", { "task" => ref(task["id"]), "answer" => "Exa" }, { mindset: "chat" })
+    answer_task(t, { "task" => ref(task["id"]), "response" => { "body" => "Exa" } })
     goes_on = FakeLLM.new(answer("Saved."))
     run_task_job(goes_on, t)
     assert_equal "done", @db.task(task["id"])["status"]
     assert_equal "The users answered: Exa", goes_on.requests.first[:messages].last["content"]
+  end
+
+  # The answer is the chat's call, not a wake: given, then lost with the
+  # process before the task went on, it is still what the task goes on
+  # from after a restart.
+  def test_an_answer_given_before_a_restart_is_taken_after_it
+    t = asking_tools
+    t.start_task({ "question" => "Set Mio up for web search" }, {})
+    run_task_job(FakeLLM.new(tool_call("ask_user", { "question" => "Which service?" })), t)
+    task = nth_task(@db, 1)
+    answer_task(t, { "task" => ref(task["id"]), "response" => { "body" => "Exa" } })
+
+    @db.instance_variable_set(:@jobs, Mio::Jobs.new(@db)) # a new process: no jobs
+    @db.jobs.restore
+    goes_on = FakeLLM.new(answer("Saved."))
+    run_task_job(goes_on, t)
+    assert_equal "done", @db.task(task["id"])["status"]
+    assert_equal "The users answered: Exa", goes_on.requests.first[:messages].last["content"]
+  end
+
+  # A task's job woken while it runs (what it waits for came as it was
+  # about to rest) runs again; one with nothing new rests at once.
+  def test_a_task_woken_while_it_runs_runs_again
+    task = @db.add_task(content: { "question" => "q" })
+    session = task["session"]
+    job = @db.jobs.claim(priorities: %w[middle]) until job&.dig("session") == session
+    refute @db.jobs.wake(session) # running already
+    assert_equal "queued", @db.jobs.rest(session) { false }
+    @db.jobs.claim(priorities: %w[middle])
+    assert_equal "waiting", @db.jobs.rest(session) { false }
   end
 
   # An ask_user cut off before the chat was told (its call recorded, no
@@ -423,14 +471,13 @@ class TasksTest < Minitest::Test
     assert_equal({ "y" => true }, @db.tool_memo(other, "a"))
   end
 
-  # With cancel, the task is told to stop, and ends.
+  # Declined, the task is told to stop, and ends.
   def test_a_task_the_users_will_not_answer_is_told_to_stop
     t = asking_tools
     t.start_task({ "question" => "Set Mio up for web search" }, {})
     run_task_job(FakeLLM.new(tool_call("ask_user", { "question" => "Which service?" })), t)
     task = nth_task(@db, 1)
-    told_to_stop = t.call("answer_task", { "task" => ref(task["id"]), "answer" => "they changed their mind", "cancel" => true },
-                          { mindset: "chat" })
+    told_to_stop = answer_task(t, { "task" => ref(task["id"]), "response" => { "body" => "they changed their mind", "declined" => true } })
     assert_match(/\ATold task #{ref(task["id"])} to stop;.*\nFor the users: it is stopped as they wished/, told_to_stop)
     stops = FakeLLM.new(answer("Stopped; nothing saved."))
     run_task_job(stops, t)
