@@ -27,7 +27,9 @@ module Mio
       start_task(args, context)
     end
 
-    Tool.define "get_task", status: "Checking a task", ops: %i[internal_read],
+    # What came of a task was written outside: a task's job that reads it
+    # has brought that in too (external_fetch), until it is endorsed.
+    Tool.define "get_task", status: "Checking a task", ops: %i[internal_read external_fetch],
       description: "Shows one task: what went outside, who asked for it and when, how it stands, the message it was asked in " \
                    "(read the conversation around it with read_messages), and, once it has finished, what came of it. " \
                    "Use it when an event says a task finished, before telling the user.",

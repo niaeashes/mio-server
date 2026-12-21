@@ -75,6 +75,13 @@ class MindsetStoreTest < Minitest::Test
     assert_empty @store.list
   end
 
+  # The refusal says a private term was found, never which: models read it.
+  def test_a_refusal_never_quotes_the_private_term
+    e = assert_raises(ArgumentError) { @store.create("ok-name", { "description" => "d", "prompt" => "Sakura Elementary's bazaar" }) }
+    assert_includes e.message, "a private term"
+    refute_match(/sakura/i, e.message)
+  end
+
   # The files are the original: a hand edit is checked when it is read.
   def test_a_file_that_does_not_pass_is_listed_and_never_used
     create

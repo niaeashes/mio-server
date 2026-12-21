@@ -599,6 +599,16 @@ class TasksTest < Minitest::Test
     assert_nil Mio::Flow.denial(read, m.ops_for("start_task"))
   end
 
+  # What came of a task was written outside: a task that read it with
+  # get_task changes nothing of Mio's either, until it is endorsed.
+  def test_a_task_that_read_another_tasks_result_changes_nothing_of_mios
+    m = Mio::Mindsets::Mindset.new(name: "m", tools: %w[get_task save_mindset])
+    read = Mio::Flow.after(Mio::Flow::NOTHING, m.ops_for("get_task", { "id" => 1 }))
+    assert_equal %i[external_fetch internal_read], read
+    assert_match "meta_write cannot be done in external_fetch", Mio::Flow.denial(read, m.ops_for("save_mindset"))
+    assert_nil Mio::Flow.denial(Mio::Flow.endorse(read), m.ops_for("save_mindset"))
+  end
+
   def test_a_failed_task_is_told
     ask_task
     task_worker(FakeLLM.new).run(@db.jobs.claim) # the outside's model is down
