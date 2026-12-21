@@ -120,8 +120,7 @@ module Mio
       "# Toolsets (an active one can be named in a mindset's toolsets)\n#{lines.join("\n")}"
     end
 
-    CREDENTIAL_WORDS = { "none" => "not set", "requested" => "asked for", "set" => "set", "expired" => "expired",
-                         "revoked" => "revoked", "declined" => "the user chose not to enter it" }.freeze
+    CREDENTIAL_WORDS = { "none" => "not set", "requested" => "asked for", "set" => "set", "expired" => "expired" }.freeze
 
     # "; credential: tavily (not set)": the name request_credential takes.
     def credential_of(t)

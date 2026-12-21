@@ -189,9 +189,10 @@ module Mio
     end
 
     # A task's job with a call that waits (for the users: ask_user,
-    # request_credential): it waits until the call's result comes
-    # (Tools#answer_task, Setup), then runs on from its records; queued at
-    # once when it came while the job ran.
+    # request_credential): it waits until it is woken (what the users did
+    # was kept: Tools#answer_task, Setup), then runs on from its records,
+    # its call's tool giving the result (Tool's resume); queued at once
+    # when input came while the job ran.
     def await(job)
       status = @jobs.rest(job["session"]) { Records.input_left?(@db.session_records([job["session"]])) }
       @logger.info("session #{job["session"]} #{status == "queued" ? "has its answer already" : "waits for the users' answer"}")

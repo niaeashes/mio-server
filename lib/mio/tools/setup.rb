@@ -7,8 +7,8 @@ module Mio
     Tool.define "request_credential", status: "Asking for a key", ops: %i[meta_write],
       description: "Asks the user for a credential (an API key or the like) that a toolset needs, and waits for them. The chat tells " \
                    "the user what it is for and how to get it, and the app shows a card to enter it in; the value goes from the app straight " \
-                   "to the server, only ever to the place it is for, and you never see it. Its result says what the user did: entered it, " \
-                   "chose not to, or removed it. Whether it works is not known until you try the toolset (try_toolset). " \
+                   "to the server, only ever to the place it is for, and you never see it. Its result says what the users did: entered it, " \
+                   "or chose not to. Whether it works is not known until you try the toolset (try_toolset). " \
                    "Use it when a toolset whose credential is not set is needed (status shows them).",
       parameters: {
         type: "object",
@@ -20,8 +20,8 @@ module Mio
         },
         required: %w[name about url],
       },
-      # A task's job waits for what the user did with it (Setup gives it).
-      resume: ->(_args, context) { context[:task_id] ? AWAIT : nil } do |args, context|
+      # A task's job waits for the users' answer (credential_resumed).
+      resume: ->(args, context) { context[:task_id] ? credential_resumed(args, context) : nil } do |args, context|
       request_credential(args, context)
     end
 
@@ -101,10 +101,11 @@ module Mio
 
     # Asks the user for a declared slot (Credentials): what is asked for,
     # and where its value may go, is the slot's. The chat hears of it (an
-    # event, with the task it was asked in) and tells the user; the app
-    # shows a card to enter it in. A task's job waits (AWAIT) for what the
-    # user does with it (entered, declined, removed), which the server
-    # gives as the result (Setup). A set one is asked for again only with
+    # event, with the task it was asked in, and the call that posted it)
+    # and tells the user; the app shows a card to enter it in. A task's job
+    # waits (AWAIT) for the users' answer, which the chat gives
+    # (answer_task) once they entered it or said they will not
+    # (credential_resumed). A set one is asked for again only with
     # replace: then its value is erased.
     def request_credential(args, context = {})
       return "Error: credentials are not available" unless @credentials
@@ -119,14 +120,35 @@ module Mio
         return "#{name} is already set; nothing was asked. If the service refuses it, ask again with replace.\n" +
                Tools.in_answer("say the key is already there; whether it works is known from trying the toolset.")
       end
-      @credentials.request(name, purpose: about, again: replace)
+      @credentials.request(name, again: replace)
       task = task_of(context)
       @chats&.post_event("credential_requested", { "credential" => name, "about" => about, "url" => url, "origin" => slot.origin,
-                                                   "task" => task&.dig("id") }.compact)
+                                                   "task" => task&.dig("id") }.compact, call: context[:call_id])
       return AWAIT if task
       "Asked the user for #{name}: the chat tells them, and they enter it in the app. " \
         "Its value is sent only to #{slot.origin}, and you will never see it.\n" +
         Tools.in_answer("say the key was asked for, and that what needs it can be used once the users have entered it.")
+    end
+
+    # A request_credential cut off before the chat was told (no event it
+    # posted) asks now. Once told, it waits for the users' answer (the
+    # chat's answer_task: answer_given), and tells it with whether the key
+    # is there now: what the users said is not taken for it.
+    def credential_resumed(args, context)
+      return request_credential(args, context) if @db.events_of_call(context[:call_id]).empty?
+      r = answer_given(context[:task_id], after: context[:record_id]) or return AWAIT
+      name = args["name"].to_s.strip
+      said = r["body"].empty? ? "" : " (#{r["body"]})"
+      if r["declined"]
+        return "The users chose not to enter the key #{name}#{said}.\n" +
+               Tools.in_answer("say it was not set up, as no key was entered, and what is left undone. Do not ask for the key again.")
+      end
+      if @credentials&.usable?(name)
+        return "The users entered the key #{name}#{said}.\n" +
+               Tools.in_answer("say whether what needs it works only from what you found by trying it.")
+      end
+      "The users answered#{said}, but the key #{name} is not set.\n" +
+        Tools.in_answer("say it was not set up, as the key is not there, and what is left undone.")
     end
 
     # Calls the toolset as a job would. Everything it gives back, an error

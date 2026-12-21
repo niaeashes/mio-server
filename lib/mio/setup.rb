@@ -11,27 +11,21 @@ module Mio
   # A credential is only a secret a toolset's setup uses; nothing about it
   # changes a toolset or a Mindset. A task's job that asked for one
   # (request_credential) waits (Tools::AWAIT) without holding a worker,
-  # and what became of the key (entered, declined, removed) is that call's
-  # result: the job is queued to go on from it.
+  # like one that asked the users a question: the chat hears that a key
+  # was entered (an event, with the tasks that asked for it) and gives
+  # each its answer (answer_task); its call's tool tells it from that and
+  # from whether the key is there.
   class Setup
-    # Who wrote a request_credential's result that tells what the user did
-    # (records.speaker): not the call itself.
-    SPEAKER = "setup"
-
-    # on_wake: called after a job was queued to go on (wakes the workers).
-    attr_writer :on_wake
-
     # toolsets: an HTTPToolset::Store. credentials: a Credentials::Store.
     # mindsets: a Mindsets::Store; its readiness is set to this one's.
     # chats: the user's chat (Chats), told when a key was entered or removed.
-    def initialize(db:, toolsets:, credentials:, mindsets: nil, chats: nil, logger: nil, on_wake: -> {})
+    def initialize(db:, toolsets:, credentials:, mindsets: nil, chats: nil, logger: nil)
       @db = db
       @toolsets = toolsets
       @credentials = credentials
       @mindsets = mindsets
       @chats = chats
       @logger = logger
-      @on_wake = on_wake
       @mindsets.readiness = method(:readiness) if @mindsets
     end
 
@@ -72,52 +66,15 @@ module Mio
       refresh(name)
     end
 
-    # The user entered a key (the app): a setup waiting for it goes on, and
-    # the chat hears of it.
+    # The user entered a key (the app): the chat hears of it, with the
+    # tasks that asked for it, to give them their answer.
     def key_entered(name, by: nil)
-      resume(name, "#{by || "The user"} entered the key #{name}.\n" +
-                   Tools.in_answer("say whether what needs it works only from what you found by trying it."))
-      @chats&.post_event("credential_set", { "credential" => name, "by" => by }.compact)
+      @chats&.post_event("credential_set", { "credential" => name, "by" => by, "tasks" => @credentials.asked_by(name) }.compact)
     end
 
-    # The user removed a key (the app): a setup waiting for it goes on, and
-    # the chat hears of it.
+    # The user removed a key (the app): the chat hears of it.
     def key_removed(name, by: nil)
-      resume(name, "#{by || "The user"} removed the key #{name}.\n" +
-                   Tools.in_answer("say it was not set up, as the key was removed, and what is left undone."))
       @chats&.post_event("credential_revoked", { "credential" => name, "by" => by }.compact)
-    end
-
-    # The user will not enter the key asked for (the card's button): a setup
-    # waiting for it goes on. False when it was not asked for.
-    def key_declined(name, by: nil)
-      return false unless @credentials.decline(name, by: by)
-      resume(name, "#{by || "The user"} chose not to enter the key #{name}.\n" +
-                   Tools.in_answer("say it was not set up, as no key was entered, and what is left undone. " \
-                                   "Do not ask for the key again."))
-      true
-    end
-
-    private
-
-    # Gives `text` as the result of every request_credential for this key
-    # that a task waits on (its session's records say so), and queues those
-    # tasks to go on. => the ids of the tasks.
-    def resume(name, text)
-      tasks = @db.open_tasks.filter_map do |task|
-        session = task["session"] or next
-        call = Records.open_calls(@db.session_records([session])).find do |c|
-          c.dig("function", "name") == "request_credential" && c.dig("function", "arguments", "name").to_s.strip == name
-        end
-        next unless call
-        @db.add_record(session_id: session, role: "tool", tool_call_id: call["id"],
-                       name: "request_credential", content: text, speaker: SPEAKER)
-        @db.jobs.wake(session)
-        @logger&.info("task #{task["id"]}: what became of the key #{name} is its result; it goes on")
-        task["id"]
-      end
-      @on_wake.call unless tasks.empty?
-      tasks
     end
   end
 end

@@ -505,7 +505,9 @@ class AgentTest < Minitest::Test
   def call_of(rec) = rec["tool_calls"].find { _1.dig("function", "name") == "ask_choice" }
 
   # The call has no result until the users choose: nothing goes on, the
-  # chat waits. Their choice is its result, and the chat goes on from it.
+  # chat waits. Their choice is kept in the chat and wakes it; the tool
+  # gives it as the call's result, and the chat goes on from it. The choice
+  # itself is not sent.
   def test_ask_choice_waits_for_the_users_and_their_choice_is_its_result
     say(@chats, "Set it up?")
     llm = FakeLLM.new(tool_call("ask_choice", CHOICE))
@@ -523,14 +525,17 @@ class AgentTest < Minitest::Test
     assert_raises(Mio::Chats::NoOption) { @chats.choose(call["id"], "brave", speaker_name: "Emma") }
     assert_raises(Mio::Chats::Error) { @chats.choose("other", "exa", speaker_name: "Emma") }
     rec = @chats.choose(call["id"], "exa", speaker_name: "Emma")
-    assert_equal ["tool", call["id"], "ask_choice", "Emma chose exa."], [*rec.values_at("role", "tool_call_id", "name"), rec["content"].lines.first.chomp]
-    assert_includes rec["content"], "For the users: they chose it themselves"
+    assert_equal ["user", "", { "call" => call["id"], "response" => { "fields" => { "option" => "exa" } } }],
+                 rec.values_at("role", "content", "hidden_from_models")
     assert_equal "queued", @db.jobs.status(session) # woken
-    assert_empty Mio::Records.open_calls(@db.session_records([session]))
+    assert_equal [call["id"]], Mio::Records.open_calls(@db.session_records([session])).map { _1["id"] } # no result yet
     assert_raises(Mio::Chats::Error) { @chats.choose(call["id"], "tavily", speaker_name: "Ken") } # once
 
     goes_on = FakeLLM.new(answer("Exa it is."))
     assert_equal "Exa it is.", agent(goes_on).run(claim)
+    result = @db.session_records([session]).find { _1["role"] == "tool" }
+    assert_equal [call["id"], "ask_choice", "Emma chose exa."], [*result.values_at("tool_call_id", "name"), result["content"].lines.first.chomp]
+    assert_includes result["content"], "For the users: they chose it themselves"
     assert_equal %w[system user assistant tool], goes_on.requests.first[:messages].map { _1["role"] }
     assert_equal "Emma chose exa.", goes_on.requests.first[:messages].last["content"].lines.first.chomp
   end
@@ -566,10 +571,12 @@ class AgentTest < Minitest::Test
     @chats.choose(choice["id"], "tavily")
     llm = FakeLLM.new(answer("Tavily, then."), answer(Mio::Prompts::NOTHING_TO_SAY))
     agent(llm).run(claim)
-    # The choice right after its call, then the event, then the answer.
+    # The choice kept, its result, then the event, then the answer.
     roles = @db.session_records([session]).map { [_1["role"], _1["name"]] }
-    assert_equal [["user", nil], ["assistant", nil], ["tool", "ask_choice"], ["assistant", nil], ["tool", "fetch_events"], ["assistant", nil]],
+    assert_equal [["user", nil], ["assistant", nil], ["user", nil], ["tool", "ask_choice"], ["assistant", nil], ["tool", "fetch_events"],
+                  ["assistant", nil]],
                  roles
+    assert_equal %w[system user assistant tool assistant tool], llm.requests.last[:messages].map { _1["role"] }
   end
 
   # Only the chat asks; a call that is not whole gets an error at once.

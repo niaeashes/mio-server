@@ -104,13 +104,18 @@ module Mio
       },
       "credential_requested" => ->(_) {
         "tell them what the key is for and how to get one (about, url), and that they enter it in the card the app shows, " \
-          "never in the chat (or press its button if they do not want to). Call it an API key for the service; " \
-          "do not speak of credentials, toolsets or tasks."
+          "never in the chat. If they say they will not, give the task (task) a declined response with answer_task. " \
+          "Call it an API key for the service; do not speak of credentials, toolsets or tasks."
       },
-      "credential_set" => ->(_) {
-        "they entered it themselves: do not tell them back, and start nothing for it. What asked for it goes on by itself, and " \
-          "an event says when it ends. Answer only #{Prompts::NOTHING_TO_SAY}."
-      },
+      "credential_set" => lambda do |body|
+        if Array(body["tasks"]).empty?
+          "they entered it themselves: do not tell them back, and start nothing for it. Answer only #{Prompts::NOTHING_TO_SAY}."
+        else
+          "they entered it themselves: do not tell them back. Give each task in tasks their answer with answer_task (response " \
+            "body: that they entered it), and start nothing else for it; an event says when each ends. Then answer only " \
+            "#{Prompts::NOTHING_TO_SAY}."
+        end
+      end,
       "credential_revoked" => ->(_) {
         "they removed it themselves: do not tell them back. Say what Mio can no longer do without it only if it bears on " \
           "what they are doing; else answer only #{Prompts::NOTHING_TO_SAY}."
@@ -122,14 +127,14 @@ module Mio
     def self.events_text(events)
       JSON.generate(events.map do |e|
         note = EVENT_NOTES[e["kind"]]&.call(e["body"])
-        body = e["body"].to_h { |k, v| [k, ID_FIELDS.include?(k) && v ? Tools.ref(v) : v] }
+        body = e["body"].to_h { |k, v| [k, ID_FIELDS.include?(k) && v ? (v.is_a?(Array) ? v.map { Tools.ref(_1) } : Tools.ref(v)) : v] }
         { "at" => Agent.stamp(e["created_at"]), "kind" => e["kind"] }.merge(body)
           .merge(note ? { "for_the_users" => note } : {})
       end)
     end
 
     # The fields of an event's body that hold an id: shown short (ref).
-    ID_FIELDS = %w[task].freeze
+    ID_FIELDS = %w[task tasks].freeze
 
     def search_history(query, before: nil)
       terms = query.split(/[\s　、,]+/).reject(&:empty?).uniq.first(MAX_SEARCH_TERMS)

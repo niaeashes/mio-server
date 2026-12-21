@@ -1,33 +1,28 @@
-require "openssl"
-require "base64"
-require "fileutils"
 require "json"
 require "net/http"
-require "securerandom"
 require "time"
 require "uri"
+require_relative "secrets"
 
 module Mio
-  # Secrets that toolsets use, entered by the user in the app and never
-  # seen by a model.
+  # The secrets toolsets use (Secrets), entered by the user in the app and
+  # never seen by a model.
   #
   # - What a credential is for is fixed in code: a toolset declares a Slot
-  #   (name, how it is used, where it may go). Mio can only ask for a
-  #   declared slot (request_credential), which the chat tells the user of;
-  #   a user enters the value in the app and it goes straight to the
-  #   server (PUT /api/credentials/<name>), never through a message.
+  #   (name, how it is used, where it may go), which is the spec its secret
+  #   is bound to. Mio can only ask for a declared slot (request_credential),
+  #   which the chat tells the user of; a user enters the value in the app
+  #   and it goes straight to the server (PUT /api/credentials/<name>), never
+  #   through a message.
+  # - That it was asked for is the asking call (a request_credential with no
+  #   result yet), not a state kept here: list reads it from there.
   # - Write only: nothing returns the value. The only use is a header on an
   #   https request to the slot's origin, made by HTTP below, for the
   #   toolset the slot belongs to. No body, query, URL or environment.
   # - A different use or origin is a different slot: a set value is never
-  #   re-pointed. The use is bound into the encryption, so editing it in
-  #   the DB makes the value unreadable.
-  # - Every use, and every change of its state, is recorded in the audit
-  #   (Audit), without the value.
-  # - At rest: AES-256-GCM, with a key from the environment
-  #   (MIO_CREDENTIALS_KEY, base64 of 32 bytes) or a key file (made, mode
-  #   0600, when missing). This protects a copied DB or backup, not a taken
-  #   server.
+  #   re-pointed (Secrets binds it to its spec).
+  # - Every use, and every change, is recorded in the audit (Audit),
+  #   without the value.
   module Credentials
     class Error < StandardError; end
 
@@ -57,60 +52,14 @@ module Mio
       nil
     end
 
-    class Cipher
-      # key: 32 bytes.
-      def initialize(key)
-        raise Error, "the credentials key must be 32 bytes" unless key.bytesize == 32
-        @key = key
-      end
-
-      # From MIO_CREDENTIALS_KEY, else the key file (made when missing).
-      def self.load(env:, path:, logger: nil)
-        if (b64 = env["MIO_CREDENTIALS_KEY"].to_s.strip) != ""
-          return new(Base64.strict_decode64(b64))
-        end
-        unless File.exist?(path)
-          FileUtils.mkdir_p(File.dirname(path))
-          File.open(path, File::WRONLY | File::CREAT | File::EXCL, 0o600) { _1.write(Base64.strict_encode64(SecureRandom.bytes(32))) }
-          logger&.info("credentials: made a new key file #{path}")
-        end
-        logger&.warn("credentials: #{path} can be read by others; chmod 600 it") if File.stat(path).mode & 0o077 != 0
-        new(Base64.strict_decode64(File.read(path).strip))
-      rescue ArgumentError
-        raise Error, "the credentials key is not base64 of 32 bytes"
-      end
-
-      # aad: what the value is bound to (its slot's use).
-      def encrypt(plain, aad)
-        c = OpenSSL::Cipher.new("aes-256-gcm").encrypt
-        c.key = @key
-        iv = c.random_iv
-        c.auth_data = aad
-        ct = c.update(plain) + c.final
-        Base64.strict_encode64(iv + c.auth_tag + ct)
-      end
-
-      # nil when it cannot be read (another key, or the use was changed).
-      def decrypt(blob, aad)
-        raw = Base64.strict_decode64(blob)
-        c = OpenSSL::Cipher.new("aes-256-gcm").decrypt
-        c.key = @key
-        c.iv = raw[0, 12]
-        c.auth_tag = raw[12, 16]
-        c.auth_data = aad
-        (c.update(raw[28..]) + c.final).force_encoding("UTF-8")
-      rescue OpenSSL::Cipher::CipherError, ArgumentError
-        nil
-      end
-    end
-
-    # The credentials table. States: requested (a slot waiting for a value)
-    # / set / revoked (the value erased) / declined (the user chose not to
-    # enter one; asking again starts it over).
+    # The credentials: each slot's secret (Secrets), bound to the slot's
+    # spec. A slot stands as none / requested (a request_credential waits
+    # for it) / set / expired.
     class Store
+      # cipher: a Secrets::Cipher.
       def initialize(db:, cipher:, slots:, logger: nil, clock: -> { Time.now })
         @db = db
-        @cipher = cipher
+        @secrets = Secrets::Store.new(db: db, cipher: cipher)
         @slots = slots
         @logger = logger
         @clock = clock
@@ -121,26 +70,22 @@ module Mio
       def slot(name) = slot_map[name]
       def slots = slot_map.values
 
-      # Asks the user for a declared slot. purpose: what it is for and how
-      # to get one, as the asker put it (default: the slot's). Returns the
-      # row; nil for an unknown name. A set one stays as it is (ask again
-      # after revoking), unless again: it did not work, so its value is
-      # erased and a new one asked for.
-      def request(name, purpose: nil, again: false)
-        s = slot(name) or return nil
-        keep = again ? %w[requested] : %w[requested set]
+      # Mio asks the user for a declared slot (request_credential): recorded
+      # in the audit, as nothing else is kept of it. again: the one set did
+      # not work, so its value is erased. False for an unknown name.
+      def request(name, again: false)
+        s = slot(name) or return false
         @db.atomically do
-          row = @db.credential(name)
-          next row if row && keep.include?(row["status"]) && row_spec(row) == s.spec
-          asked = @db.request_credential(name: name, spec: s.spec, purpose: purpose || s.purpose)
-          # Not the purpose: the asker wrote it.
+          was = status(name)
+          @secrets.delete(name) if again
           Audit.record(@db, "credential_requested", { "name" => name, "toolset" => s.toolset, "origin" => s.origin,
-                                                      "again" => again, "was" => status(row) })
-          asked
+                                                      "again" => again, "was" => was })
         end
+        true
       end
 
-      # The user's value (the app). expires_at: ISO8601 or nil.
+      # The user's value (the app), in place of the one there was.
+      # expires_at: ISO8601 or nil.
       def set(name, value, by:, expires_at: nil)
         s = slot(name) or raise Error, "no credential named #{name}"
         value = value.to_s.strip
@@ -153,56 +98,41 @@ module Mio
           raise Error, "expires_at must be an ISO8601 time"
         end
         @db.atomically do
-          row = @db.credential(name)
-          raise Error, "#{name} has not been asked for" unless row && %w[requested set].include?(row["status"])
-          raise Error, "#{name} was asked for another use; ask again" unless row_spec(row) == s.spec
-          @db.set_credential(name, secret: @cipher.encrypt(value, aad(row)), set_by: by, expires_at: expires_at)
+          was = status(name)
+          @secrets.put(name, value, spec: s.spec, by: by, expires_at: expires_at)
           Audit.record(@db, "credential_set", { "name" => name, "toolset" => s.toolset, "origin" => s.origin, "by" => by,
-                                                "expires_at" => expires_at, "was" => status(row) })
-          @db.credential(name)
+                                                "expires_at" => expires_at, "was" => was })
         end
+        entry(s)
       end
 
       # Erases the value. by: who did (a user's name). False when there was
-      # nothing to revoke.
+      # none.
       def revoke(name, by: nil)
         @db.atomically do
-          was = status(@db.credential(name))
-          next false unless @db.revoke_credential(name)
+          was = status(name)
+          next false unless @secrets.delete(name)
           Audit.record(@db, "credential_revoked", { "name" => name, "by" => by, "was" => was })
           true
         end
       end
 
-      # The user will not enter the one asked for. False when it was not
-      # waiting for a value.
-      def decline(name, by: nil)
-        @db.atomically do
-          next false unless @db.decline_credential(name)
-          Audit.record(@db, "credential_declined", { "name" => name, "by" => by })
-          true
-        end
-      end
-
       # What may be shown: no value, ever.
-      def list
-        rows = @db.credentials.to_h { [_1["name"], _1] }
-        slots.map do |s|
-          r = rows[s.name] || {}
-          { "name" => s.name, "toolset" => s.toolset, "purpose" => r["purpose"] || s.purpose, "origin" => s.origin, "header" => s.header,
-            "scheme" => s.scheme, "status" => status(r), "requested_at" => r["requested_at"],
-            "set_by" => r["set_by"], "set_at" => r["set_at"], "expires_at" => r["expires_at"], "last_used_at" => r["last_used_at"] }
+      def list = slots.map { entry(_1) }
+
+      # none / requested / set / expired
+      def status(name)
+        r = @secrets.row(name)
+        if r && (s = slot(name)) && r["spec"] == s.spec
+          return r["expires_at"] && Time.iso8601(r["expires_at"]) <= @clock.call ? "expired" : "set"
         end
+        asking(name) ? "requested" : "none"
       end
 
-      # none / requested / set / expired / revoked / declined
-      def status(row)
-        return "none" if row.nil? || row.empty?
-        return "expired" if row["status"] == "set" && row["expires_at"] && Time.iso8601(row["expires_at"]) <= @clock.call
-        row["status"]
-      end
+      def usable?(name) = status(name) == "set"
 
-      def usable?(name) = status(@db.credential(name)) == "set"
+      # The tasks whose job waits on a request_credential for it (asking).
+      def asked_by(name) = asking_calls(name).map { _1[:task] }
 
       # [header, value] for a request to url by toolset's tool; raises when
       # it may not be used there. Records the use, before it is made: when
@@ -211,12 +141,13 @@ module Mio
         s = slot(name) or raise Error, "no credential named #{name}"
         raise Error, "#{name} belongs to #{s.toolset}, not #{toolset}" unless s.toolset == toolset
         raise Error, "#{name} may only go to #{s.origin}" unless Credentials.origin(url) == s.origin
-        row = @db.credential(name)
-        raise Error, "#{name} is #{status(row)}" unless status(row) == "set"
-        raise Error, "#{name} was asked for another use; ask again" unless row_spec(row) == s.spec
-        value = @cipher.decrypt(row["secret"], aad(row)) or raise Error, "#{name} cannot be read (another key?)"
+        state = status(name)
+        r = @secrets.row(name)
+        raise Error, "#{name} was asked for another use; ask again" if r && r["spec"] != s.spec
+        raise Error, "#{name} is #{state}" unless state == "set"
+        value = @secrets.value(name, spec: s.spec) or raise Error, "#{name} cannot be read (another key?)"
         @db.atomically do
-          @db.touch_credential(name)
+          @secrets.touch(name)
           Audit.record(@db, "credential_used", { "name" => name, "toolset" => toolset, "tool" => tool, "origin" => s.origin })
         end
         [s.header, s.scheme ? "#{s.scheme} #{value}" : value]
@@ -224,9 +155,27 @@ module Mio
 
       private
 
-      def row_spec(row) = JSON.parse(row["spec"])
+      def entry(s)
+        r = @secrets.row(s.name) || {}
+        call = asking(s.name)
+        { "name" => s.name, "toolset" => s.toolset, "purpose" => call&.dig(:about) || s.purpose, "origin" => s.origin,
+          "header" => s.header, "scheme" => s.scheme, "status" => status(s.name), "requested_at" => call&.dig(:at),
+          "set_by" => r["set_by"], "set_at" => r["set_at"], "expires_at" => r["expires_at"], "last_used_at" => r["last_used_at"] }
+      end
 
-      def aad(row) = "#{row["name"]}\n#{row["spec"]}"
+      def asking(name) = asking_calls(name).first
+
+      # The request_credential calls for it that tasks' jobs wait on (no
+      # result yet), oldest first: {task, about, at}.
+      def asking_calls(name)
+        @db.open_tasks.filter_map do |task|
+          next unless task["session"]
+          call = Records.open_calls(@db.session_records([task["session"]])).find do |c|
+            c.dig("function", "name") == "request_credential" && c.dig("function", "arguments", "name").to_s.strip == name
+          end
+          call && { task: task["id"], about: call.dig("function", "arguments", "about"), at: @db.record(call["record_id"])&.dig("created_at") }
+        end
+      end
     end
 
     # The one place a credential is put on the wire: a request over https to

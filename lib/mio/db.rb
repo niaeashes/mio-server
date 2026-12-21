@@ -32,7 +32,7 @@ module Mio
         tool_calls   TEXT,                      -- assistant: JSON [{id, function: {name, arguments}}]
         tool_call_id TEXT,                      -- tool: the call it answers
         name         TEXT,                      -- tool: the tool's name
-        speaker      TEXT,                      -- a user message: "user:<id>"
+        speaker      TEXT,                      -- a user message: "user:<id>"; a result its tool gave as the job ran again: "resume" (Agent::RESUMED)
         speaker_name TEXT,
         user_id      TEXT,
         hidden_from_models TEXT,                -- JSON object: never sent to a model; the server's code and the users' apps read it (Records)
@@ -151,21 +151,18 @@ module Mio
         used_by    TEXT,                      -- users.id of who registered with it
         used_at    TEXT
       );
-      -- Secrets toolsets use (see Credentials). spec: JSON of how it is used
-      -- and where it may go, fixed by the slot; secret: the value, encrypted
-      -- and bound to name and spec. Nothing returns secret.
-      CREATE TABLE IF NOT EXISTS credentials (
-        id           TEXT PRIMARY KEY NOT NULL,
-        name         TEXT NOT NULL UNIQUE,
+      -- Values the users gave that only the code using them reads (see
+      -- Secrets): the one there is now for each name, none when removed.
+      -- spec: JSON of what it may be used for (a credential's slot); sealed:
+      -- the value, encrypted and bound to name and spec. Nothing returns
+      -- sealed.
+      CREATE TABLE IF NOT EXISTS secrets (
+        name         TEXT PRIMARY KEY NOT NULL,
         spec         TEXT NOT NULL,
-        purpose      TEXT,
-        status       TEXT NOT NULL,           -- requested / set / revoked / declined
-        secret       TEXT,
-        requested_at TEXT NOT NULL,
+        sealed       TEXT NOT NULL,
         set_by       TEXT,
-        set_at       TEXT,
+        set_at       TEXT NOT NULL,
         expires_at   TEXT,
-        revoked_at   TEXT,
         last_used_at TEXT
       );
       -- The internal audit (see Audit): what was decided or done that may
@@ -346,6 +343,18 @@ module Mio
 
     def first_said(session_id, user: false)
       sync { record_row(@db.execute("SELECT * FROM records WHERE session_id = ? AND #{SAID} #{USER if user} ORDER BY id LIMIT 1", [session_id]).first) }
+    end
+
+    # The chat's calls of the tool `name` made after record `after`, oldest
+    # first, each with the id of its record (record_id), as open_calls.
+    def chat_calls(name, after:)
+      rows = sync do
+        @db.execute("SELECT * FROM records WHERE #{CHAT} AND role = 'assistant' AND id > ? AND tool_calls LIKE ? ORDER BY id",
+                    [after.to_s, "%#{JSON.generate(name)}%"]).map { record_row(_1) }
+      end
+      rows.flat_map do |r|
+        r["tool_calls"].select { _1.dig("function", "name") == name }.map { _1.merge("record_id" => r["id"]) }
+      end
     end
 
     # Whether a user message came into the session after record `id` (nil:
@@ -700,50 +709,32 @@ module Mio
       end
     end
 
-    # --- credentials (see Credentials) ------------------------------------
+    # --- secrets (see Secrets) --------------------------------------------
 
-    def credential(name) = sync { row(@db.execute("SELECT * FROM credentials WHERE name = ?", [name]).first) }
+    def secret(name) = sync { row(@db.execute("SELECT * FROM secrets WHERE name = ?", [name]).first) }
 
-    def credentials = sync { @db.execute("SELECT * FROM credentials ORDER BY id").map { row(_1) } }
+    def secrets = sync { @db.execute("SELECT * FROM secrets ORDER BY name").map { row(_1) } }
 
-    # A slot waiting for a value; asking again starts it over (no value).
-    def request_credential(name:, spec:, purpose:)
+    # The value for name, in place of the one there was.
+    def put_secret(name, spec:, sealed:, set_by:, expires_at: nil)
       sync do
-        @db.execute(<<~SQL, [ID.new, name, JSON.generate(spec), purpose, now])
-          INSERT INTO credentials (id, name, spec, purpose, status, requested_at) VALUES (?, ?, ?, ?, 'requested', ?)
-          ON CONFLICT(name) DO UPDATE SET spec = excluded.spec, purpose = excluded.purpose, status = 'requested',
-            requested_at = excluded.requested_at, secret = NULL, set_by = NULL,
-            set_at = NULL, expires_at = NULL, revoked_at = NULL
+        @db.execute(<<~SQL, [name, spec, sealed, set_by, now, expires_at])
+          INSERT INTO secrets (name, spec, sealed, set_by, set_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)
+          ON CONFLICT(name) DO UPDATE SET spec = excluded.spec, sealed = excluded.sealed, set_by = excluded.set_by,
+            set_at = excluded.set_at, expires_at = excluded.expires_at, last_used_at = NULL
         SQL
-        row(@db.execute("SELECT * FROM credentials WHERE name = ?", [name]).first)
       end
     end
 
-    def set_credential(name, secret:, set_by:, expires_at: nil)
+    # False when there was none.
+    def delete_secret(name)
       sync do
-        @db.execute("UPDATE credentials SET status = 'set', secret = ?, set_by = ?, set_at = ?, expires_at = ? WHERE name = ?",
-                    [secret, set_by, now, expires_at, name])
-      end
-    end
-
-    # Erases the value; false when there is nothing to revoke.
-    def revoke_credential(name)
-      sync do
-        @db.execute("UPDATE credentials SET status = 'revoked', secret = NULL, revoked_at = ? WHERE name = ? AND status != 'revoked'",
-                    [now, name])
+        @db.execute("DELETE FROM secrets WHERE name = ?", [name])
         @db.changes == 1
       end
     end
 
-    # The user will not enter it; false when it was not asked for.
-    def decline_credential(name)
-      sync do
-        @db.execute("UPDATE credentials SET status = 'declined' WHERE name = ? AND status = 'requested'", [name])
-        @db.changes == 1
-      end
-    end
-
-    def touch_credential(name) = sync { @db.execute("UPDATE credentials SET last_used_at = ? WHERE name = ?", [now, name]) }
+    def touch_secret(name) = sync { @db.execute("UPDATE secrets SET last_used_at = ? WHERE name = ?", [now, name]) }
 
     # --- the audit (see Audit) ------------------------------------------
 
@@ -925,7 +916,7 @@ module Mio
     # digits it ends with.
     NAMED = "(id = ? OR substr(id, -#{ID::SHORT}) = ?)"
     # Where ids are given (ID.past is told the latest of each at open).
-    ID_TABLES = %w[records events inferences logs tasks audit users passkeys auth_tokens invites credentials].freeze
+    ID_TABLES = %w[records events inferences logs tasks audit users passkeys auth_tokens invites].freeze
     private_constant :TASK_SESSIONS, :CHAT, :SAID, :USER, :NAMED, :ID_TABLES
 
     # The latest id of each table, and of the sessions.

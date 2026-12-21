@@ -139,7 +139,7 @@ class ToolsetStoreTest < Minitest::Test
   end
 
   def test_a_toolset_that_needs_a_key_can_ask_for_it_once_approved
-    store = Mio::Credentials::Store.new(db: @db, cipher: Mio::Credentials::Cipher.new("k" * 32),
+    store = Mio::Credentials::Store.new(db: @db, cipher: Mio::Secrets::Cipher.new("k" * 32),
                                         slots: -> { @toolsets.active_all.filter_map(&:slot) })
     keyed = WEATHER.sub("ops:", "credential:\n  purpose: Weather API key\n  header: X-Api-Key\n  scheme:\nops:")
     @toolsets.propose(keyed)
@@ -147,11 +147,11 @@ class ToolsetStoreTest < Minitest::Test
     @toolsets.approve("weather", by: "Ken")
     slot = store.slot("weather")
     assert_equal ["X-Api-Key", nil, "https://api.open-meteo.com"], [slot.header, slot.scheme, slot.origin]
-    assert_equal "requested", store.request("weather")["status"]
+    assert store.request("weather")
     # status names it on the toolset, which is how the chat learns the name.
     out = Mio::Tools.new(db: @db, toolsets: @toolsets, credentials: store).status
-    assert_includes out, "- weather (active; not ready: it has not been tried yet; tools: forecast; credential: weather (asked for)): "
-    assert_includes out, "1 needed by active toolsets: 1 asked for"
+    assert_includes out, "- weather (active; not ready: it has not been tried yet; tools: forecast; credential: weather (not set)): "
+    assert_includes out, "1 needed by active toolsets: 1 not set"
   end
 
   # A mailbox-like API: the user's data, mail written by others, at a

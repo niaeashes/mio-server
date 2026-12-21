@@ -69,6 +69,10 @@ module Mio
 
     WEEKDAYS = %w[Sun Mon Tue Wed Thu Fri Sat].freeze
 
+    # Who wrote a result its tool gave as the job ran again
+    # (records.speaker): what the call waited for came (resume_calls).
+    RESUMED = "resume"
+
     CUT_CALL = "Error: this call was cut off before its result was recorded; it is not known whether it ran.\n" +
                Tools.for_users("do not say it was done. Check how things stand (status, get_task) before you tell them; " \
                                "if you cannot, say you are not sure it went through.")
@@ -231,13 +235,15 @@ module Mio
     # it can read the past). Returns [messages, the id of the first record
     # sent (the history tools read before it; nil: none sent, they read
     # everything), the id of the last record sent].
+    # What the users did (Records.act?) is not sent: their call's result
+    # tells it.
     def conversation(job, session)
       unless chat?(job)
         records = @db.session_records([session])
-        return [records.map { self.class.llm_message(_1) }, nil, records.last&.dig("id")]
+        return [records.reject { Records.act?(_1) }.map { self.class.llm_message(_1) }, nil, records.last&.dig("id")]
       end
       all = @db.session_records(chain(session))
-      records = window(session, self.class.ordered(all))
+      records = window(session, self.class.ordered(all.reject { Records.act?(_1) }))
       first = records.map { _1["id"] }.min
       messages = records.map { self.class.llm_message(_1, chat: true) }
       notes = [previous_session_note(session), older_note(first)].compact
@@ -315,11 +321,13 @@ module Mio
                     record_id: call["record_id"] }
         result = @tools.resume(name, call.dig("function", "arguments"), context)
         next true if result.equal?(Tools::AWAIT)
+        speaker = RESUMED
         unless result
           @logger&.warn("#{name} was cut off in session #{session}; recorded as such")
           result = CUT_CALL
+          speaker = nil
         end
-        rec = @db.add_record(session_id: session, role: "tool", content: result, tool_call_id: call["id"], name: name)
+        rec = @db.add_record(session_id: session, role: "tool", content: result, tool_call_id: call["id"], name: name, speaker: speaker)
         @on_record.call(rec) if chat?(job)
         false
       end.any?
@@ -414,8 +422,7 @@ module Mio
           @tools.call(name, fn["arguments"], context)
         end
       end
-      # Its result is the users' answer, when it comes (Chats#choose,
-      # Tools#answer_task, Setup).
+      # Its result is its tool's resume's, once the users answered (Tool).
       return @logger&.info("tool #{name}: waiting for the users' answer") if result.equal?(Tools::AWAIT)
       @logger&.info("tool #{name} #{fn["arguments"].inspect} -> #{result.length} chars")
       add(job, session, role: "tool", content: result, tool_call_id: call["id"], name: name)
@@ -490,12 +497,10 @@ module Mio
          .count { _1["role"] == "assistant" && _1["tool_calls"] }
     end
 
-    # ask_user has a result only from the users (Tools#answer_task); a
-    # request_credential's is theirs when the server gave it (Setup), not
-    # when the call answered at once.
-    def users_answer?(r)
-      r["role"] == "tool" && (r["name"] == "ask_user" || (r["name"] == "request_credential" && r["speaker"] == Setup::SPEAKER))
-    end
+    # A result its tool gave as the job ran again after the call waited
+    # (resume_calls: RESUMED): what the users answered (ask_user,
+    # request_credential), not a call that answered at once.
+    def users_answer?(r) = r["role"] == "tool" && r["speaker"] == RESUMED
 
     # What every call goes through before its tool prepares it: an id of
     # its own (Tool.call_id), and its arguments read as a Hash.

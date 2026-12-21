@@ -26,7 +26,7 @@ module Mio
 
     Tool.define "ask_choice", status: "Asking to choose", ops: %i[internal_write], chat_only: true,
       description: "Asks the users to choose one of a few options, and waits for it: the app shows the question with a button for each option, " \
-                   "and the option they choose is this call's result. Nothing goes on until they choose (or write a message instead). " \
+                   "and this call's result says which they chose. Nothing goes on until they choose (or write a message instead). " \
                    "Put in each option what they need to know to choose (what it is, what it costs them). Do not ask the same in words too.",
       parameters: {
         type: "object",
@@ -79,12 +79,27 @@ module Mio
       AWAIT
     end
 
-    # It waits until the users choose (Chats#choose gives the result); a
-    # message they wrote after it closes it instead (NOT_CHOSEN).
-    def choice_resumed(context) = self.class.written_after?(context[:records], context[:record_id]) ? NOT_CHOSEN : AWAIT
+    # It waits until the users answer it, the first way they do after it:
+    # their choice (Chats#choose keeps it in the chat) is its result; a
+    # message they wrote closes it instead (NOT_CHOSEN).
+    def choice_resumed(context)
+      r = self.class.answer_after(context[:records], { "id" => context[:call_id], "record_id" => context[:record_id] })
+      return AWAIT unless r
+      response = Records.response_to(r, context[:call_id])
+      return NOT_CHOSEN unless (option = response&.dig("fields", "option"))
+      "#{r["speaker_name"] || "The user"} chose #{option}.\n" +
+        Tools.for_users("they chose it themselves with the button: do not tell them back what they chose, nor the question. Go on with it.")
+    end
 
-    # Whether the users wrote in the session (its records) after the record
-    # of this id.
-    def self.written_after?(records, id) = records.any? { _1["role"] == "user" && _1["id"] > id }
+    # What answers an ask_choice call (open_calls' {id, record_id}) in the
+    # session (its records): the first user record after it that is a
+    # message they wrote or a Response to it, or nil.
+    def self.answer_after(records, call)
+      records.find do |r|
+        r["role"] == "user" && r["id"] > call["record_id"] && (Records.said_in_chat?(r) || Records.response_to(r, call["id"]))
+      end
+    end
+
+    def self.answered_after?(records, call) = !answer_after(records, call).nil?
   end
 end

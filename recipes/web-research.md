@@ -111,7 +111,7 @@ tools:
      - Search with the search tool of the web search toolset, then read the pages that look most useful with web_fetch. Search again with other words when the first results do not answer it.
      - Answer from what the pages say, and give the URLs you used. Say what you could not find out; do not fill it in from your own knowledge.
 
-5. The service needs an API key, which only the user can get. If read_mindsets shows web-research as usable, it is set up already: end saying Mio can look things up on the Web. If status shows the credential of the web search toolset as set, go on to step 6. Else ask for it with request_credential. It waits for the user, and its result says what they did: entered it, chose not to, or removed it. If they did not enter it, end saying the Web search is not set up, as no key was entered.
+5. The service needs an API key, which only the user can get. If read_mindsets shows web-research as usable, it is set up already: end saying Mio can look things up on the Web. If status shows the credential of the web search toolset as set, go on to step 6. Else ask for it with request_credential. It waits for the user, and its result says what they did: entered it, or chose not to. If they did not enter it, or it is not there, end saying the Web search is not set up, as no key was entered.
    - tavily:
      - name: tavily
      - about: An API key for Tavily, the Web search Mio uses to look things up. Sign up at Tavily and copy the API key it gives you.

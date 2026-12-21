@@ -32,12 +32,17 @@ module Mio
     # tried again). chat: whether the caller knows it as the chat's (Chats);
     # else it is a task's. Returns true when it was queued now, false when
     # it was queued or running already (a running one sees the input when
-    # it rests: rest), or is not what it was woken as.
+    # it rests: rest), or is not what it was woken as. A task's job may be
+    # woken for what its records do not show as input (what a call waits
+    # for was kept elsewhere): a running one runs again. Waking one that
+    # has nothing new does no harm: a call that waits still waits (its
+    # tool's resume), and the job rests at once.
     def wake(session, chat: false)
       return false unless session
       @mutex.synchronize do
         job = @jobs[session]
         if job
+          job["again"] = true if job["status"] == "running" && job["kind"] == "task"
           next false unless job["status"] == "failed"
           job.merge!("status" => "queued", "error" => nil)
           next true
@@ -71,16 +76,16 @@ module Mio
       end
     end
 
-    # A running job done with its run: queued again when the block (asked
-    # with the lock held, so no input slips between it and the change)
-    # says there is input left, else gone (its session waits). Input is
-    # written before its wake, so what came during the run is seen here.
-    # Returns "queued" / "waiting", or nil when it was not running.
+    # A running job done with its run: queued again when it was woken while
+    # it ran (a task's: wake) or the block (asked with the lock held, so no input
+    # slips between it and the change) says there is input left, else gone
+    # (its session waits). Returns "queued" / "waiting", or nil when it was
+    # not running.
     def rest(session)
       @mutex.synchronize do
         job = @jobs[session]
         next nil unless job && job["status"] == "running"
-        if yield
+        if job.delete("again") | yield
           job["status"] = "queued"
           "queued"
         else

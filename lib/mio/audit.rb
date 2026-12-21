@@ -13,8 +13,8 @@ module Mio
   #   the job, which is only for while it runs.
   #
   # Kinds:
-  # - credential_requested / credential_set / credential_revoked /
-  #   credential_declined: a key's state changed (Credentials::Store).
+  # - credential_requested / credential_set / credential_revoked: a key
+  #   was asked for, entered or removed (Credentials::Store).
   # - credential_used: a key went out on a request (Credentials::Store).
   # - tool_denied: Flow refused a task's tool call (Agent#authorize).
   # - llm_denied: no endpoint in llms may be given what a job holds, and
@@ -25,7 +25,7 @@ module Mio
   #   what and by what: created, tool_call, declassify or endorse
   #   (Tasks.change_attribute).
   module Audit
-    KINDS = %w[credential_requested credential_set credential_revoked credential_declined credential_used
+    KINDS = %w[credential_requested credential_set credential_revoked credential_used
                tool_denied llm_denied declassify endorse attribute_changed].freeze
 
     # Appends one row. where: session / task / tool_call, over the
