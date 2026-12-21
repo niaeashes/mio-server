@@ -128,9 +128,9 @@ module Mio
       lines = ["Task #{Tools.ref(task["id"])}: #{task["status"]}",
                "Question: #{content["question"]}"]
       lines << "URL: #{Array(content["urls"]).join(" ")}" unless Array(content["urls"]).empty?
-      lines << "Requested at #{Agent.stamp(task["created_at"])}"
+      lines << "Requested at #{Prompts.stamp(task["created_at"])}"
       lines << "Asked in message #{Tools.ref(task["reply_to"])} (read around it with read_messages)" if task["reply_to"]
-      lines << "Finished at #{Agent.stamp(task["finished_at"])}" if task["finished_at"]
+      lines << "Finished at #{Prompts.stamp(task["finished_at"])}" if task["finished_at"]
       lines << "Why it failed: #{task["error"]}" if task["error"]
       lines << "Mindset: #{task["mindset"]}" if task["mindset"]
       if (asked = awaited_call(task["id"]))

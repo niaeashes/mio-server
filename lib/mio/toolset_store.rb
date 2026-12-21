@@ -3,6 +3,8 @@ require "fileutils"
 require "time"
 
 module Mio
+  # HTTPToolset::Store only (both kinds of toolset files: HTTPToolset and
+  # MCPToolset); HTTPToolset itself is in http_toolset.rb.
   class HTTPToolset
     # The user's HTTP and MCP toolsets (type: http, the default, or mcp:
     # MCPToolset), as definition files (YAML), read afresh every time:

@@ -1,4 +1,4 @@
-require "yaml"
+require_relative "front_matter"
 
 module Mio
   # persona.md = YAML front matter (name, avatar, fixed phrases) + the prompt body.
@@ -13,12 +13,7 @@ module Mio
     def self.load(path) = new(File.file?(path) ? File.read(path) : "")
 
     def initialize(text)
-      meta = {}
-      body = text
-      if (m = text.match(/\A---\s*\n(.*?)\n---\s*\n/m))
-        meta = YAML.safe_load(m[1]) || {}
-        body = m.post_match
-      end
+      meta, body = FrontMatter.split(text, strict: true)
       @name = meta["name"]&.to_s&.strip.then { _1.nil? || _1.empty? ? nil : _1 }
       @avatar = meta.fetch("avatar", "/avatar.svg")
       @acks = Array(meta["acks"]).then { _1.empty? ? DEFAULT_ACKS : _1 }

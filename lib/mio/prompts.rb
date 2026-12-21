@@ -11,6 +11,13 @@ module Mio
 
     WEEKDAYS = %w[Sun Mon Tue Wed Thu Fri Sat].freeze
 
+    # A time as the model is shown it, local: "2026-12-18(Fri) 13:45".
+    # time: a Time, or an ISO 8601 string (as stored).
+    def self.stamp(time)
+      t = (time.is_a?(String) ? Time.iso8601(time) : time).getlocal
+      t.strftime("%Y-%m-%d(#{WEEKDAYS[t.wday]}) %H:%M")
+    end
+
     TASK = <<~MD
       Carry out this task with the tools you have.
       If you could not find out, say so. Do not fill gaps with guesses.
@@ -20,14 +27,14 @@ module Mio
     # else), the time, and what to do.
     def self.task_input(content, now: Time.now)
       lines = Tasks.lines(content)
-      lines << "(Current date and time: #{now.strftime("%Y-%m-%d")}(#{WEEKDAYS[now.wday]}) #{now.strftime("%H:%M")})"
+      lines << "(Current date and time: #{stamp(now)})"
       "#{lines.join("\n")}\n\n#{TASK}"
     end
 
     # The event for a task that ended: [kind, body]. Failed: why, in a few
     # words.
     def self.task_event(task)
-      body = { "task" => task["id"], "question" => Tasks.question(task), "requested_at" => Agent.stamp(task["created_at"]),
+      body = { "task" => task["id"], "question" => Tasks.question(task), "requested_at" => stamp(task["created_at"]),
                "status" => task["status"] }
       body["error"] = task["error"].to_s.empty? ? "it could not be done" : task["error"] unless task["status"] == "done"
       ["task_finished", body]

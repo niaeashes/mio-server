@@ -3,6 +3,8 @@ require "fileutils"
 require "time"
 
 module Mio
+  # Mindsets::Store only; the Mindset and the built-in ones are in
+  # mindsets.rb.
   module Mindsets
     # Every Mindset but the built-in ones (chat, router), as Markdown files
     # in one directory (the original, like documents; read afresh every

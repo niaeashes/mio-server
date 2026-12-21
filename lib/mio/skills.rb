@@ -1,4 +1,4 @@
-require "yaml"
+require_relative "front_matter"
 
 module Mio
   # How to handle a situation (a request Mio is not sure it can carry out,
@@ -33,10 +33,8 @@ module Mio
 
     # [front matter, body]
     def self.parse(path)
-      text = File.read(path, encoding: "UTF-8")
-      m = text.match(/\A---\r?\n(.*?)^---[ \t]*\r?\n?/m)
-      meta = m && (YAML.safe_load(m[1], permitted_classes: [], aliases: false) rescue nil)
-      meta.is_a?(Hash) ? [meta, m.post_match.strip] : [{}, text.strip]
+      meta, body = FrontMatter.split(File.read(path, encoding: "UTF-8"))
+      [meta, body.strip]
     end
   end
 end

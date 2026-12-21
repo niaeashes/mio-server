@@ -128,7 +128,7 @@ module Mio
       JSON.generate(events.map do |e|
         note = EVENT_NOTES[e["kind"]]&.call(e["body"])
         body = e["body"].to_h { |k, v| [k, ID_FIELDS.include?(k) && v ? (v.is_a?(Array) ? v.map { Tools.ref(_1) } : Tools.ref(v)) : v] }
-        { "at" => Agent.stamp(e["created_at"]), "kind" => e["kind"] }.merge(body)
+        { "at" => Prompts.stamp(e["created_at"]), "kind" => e["kind"] }.merge(body)
           .merge(note ? { "for_the_users" => note } : {})
       end)
     end
@@ -180,7 +180,7 @@ module Mio
       who = m["role"] == "assistant" ? (@assistant_name || "Assistant") : (m["speaker_name"] || m["speaker"] || "User")
       text = m["content"].to_s
       text = truncate(text, max) if max
-      "#{Tools.ref(m["id"])} #{Agent.stamp(m["created_at"])} #{who}: #{text}"
+      "#{Tools.ref(m["id"])} #{Prompts.stamp(m["created_at"])} #{who}: #{text}"
     end
 
     # The chat only: other jobs are sessions of their own (Sessions).
@@ -191,7 +191,7 @@ module Mio
       prev = @sessions.join_previous(context[:session])
       return "Error: there is no previous session to join (only the session just before can be joined, and only once). Read earlier conversation with read_messages / search_history" unless prev
       # Its result is what joins it (Sessions::JOINED).
-      "#{Sessions::JOINED} (from #{Agent.stamp(prev["started_at"])}). Its conversation is visible from now on.\n" +
+      "#{Sessions::JOINED} (from #{Prompts.stamp(prev["started_at"])}). Its conversation is visible from now on.\n" +
         Tools.for_users("nothing to tell of this; answer their message with what you can now see.")
     end
   end
