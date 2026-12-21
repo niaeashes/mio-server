@@ -19,7 +19,7 @@ module Mio
       status
     end
 
-    Tool.define "read_mindsets", status: "Checking what Mio can do",
+    Tool.define "read_mindsets", status: "Checking what Mio can do", ops: %i[internal_read],
       description: "Lists the Mindsets, each with its description: what tasks can do now, and which cannot be used and why. " \
                    "Use it when you are asked whether Mio can do something." do |_args, _context|
       read_mindsets

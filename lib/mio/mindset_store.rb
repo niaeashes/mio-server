@@ -225,8 +225,12 @@ module Mio
         sets = names_in(meta, "toolsets", available.keys)
         steps = limit(meta, "max_tool_steps", MAX_TOOL_STEPS)
         timeout = limit(meta, "timeout_seconds", MAX_TIMEOUT_SECONDS)
-        if @privacy && (reason = Declassify.denial([prompt, description], privacy: @privacy))
-          raise ArgumentError, "it contains something that must not go outside (#{reason})"
+        # Says what kind was found, never the private term itself: the error
+        # is shown to models (read_mindsets, save_mindset).
+        if @privacy && (found = Declassify.judge([prompt, description], privacy: @privacy))
+          kind, why = found
+          why = "it contains a private term" if kind == "private_term"
+          raise ArgumentError, "it contains something that must not go outside (#{why})"
         end
         Mindset.new(name:, prompt:, tools:, toolsets: sets.map { available.fetch(_1) }, max_tool_steps: steps,
                     timeout_seconds: timeout, description:)
