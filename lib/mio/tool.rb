@@ -37,10 +37,24 @@ module Mio
   # call is one cut off. Whether a call waits is its tool's to say alone,
   # from what it kept in the call's memo (Tools#memo) as it ran.
   #
+  # asking: what a call of it that waits asks the users for, as their app
+  # is to show it: a callable run on the Tools with (args, context)
+  # (Tools#asking), giving a Hash with its kind ("kind": what it asks for,
+  # so the app can draw each kind its own way) and what the app needs to
+  # show it, or nil: it asks nothing now (not yet, or no more). It reads
+  # the call's arguments and memo only, and changes nothing. It is how the
+  # users are shown what the chat's model must not read (what a task
+  # found, what would go outside, text from outside): a tool that asks
+  # for such a thing keeps it in the memo before it waits, and tells the
+  # chat (an event) only that its call asks, and what kind of thing; the
+  # app reads the rest by the call's id (GET /api/asking/<id>). Which
+  # call asks what is the tool's alone: the server only finds the call
+  # and its tool by name. nil (the default): its calls ask nothing.
+  #
   # What a tool returns follows docs/writing-guide.md: what happened, for
   # the model, then what to tell the users of it and what not
   # (Tools::FOR_USERS, Tools::IN_ANSWER).
-  Tool = Data.define(:name, :description, :parameters, :status, :handler, :may, :ops, :chat_only, :prepare, :resume) do
+  Tool = Data.define(:name, :description, :parameters, :status, :handler, :may, :ops, :chat_only, :prepare, :resume, :asking) do
     # What the model is shown of it.
     def definition = { type: "function", function: { name:, description:, parameters: } }
 
@@ -91,11 +105,11 @@ module Mio
       # the call's arguments and context (then may lists every operation it
       # can give).
       def build(name, status:, description:, parameters: NO_PARAMETERS, ops: [], may: nil, chat_only: false, prepare: nil, resume: nil,
-                &handler)
+                asking: nil, &handler)
         may ||= ops.respond_to?(:call) ? (raise ArgumentError, "tool #{name}: may is required with ops worked out per call") : ops
         Flow.check!(may)
         new(name:, description:, parameters:, status:, handler:, may: may.freeze, ops: ops.respond_to?(:call) ? ops : ops.freeze,
-            chat_only:, prepare:, resume:)
+            chat_only:, prepare:, resume:, asking:)
       end
 
       # Every built-in tool, in the order they are sent.

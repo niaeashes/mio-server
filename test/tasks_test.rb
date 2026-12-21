@@ -342,6 +342,11 @@ class TasksTest < Minitest::Test
     assert_includes waiting, "Waiting for the users' answer to what it asked, as the event it posted says (give it with answer_task)"
     assert_includes waiting, "\"asks_the_users\":\"Which service: Tavily (free) or Exa ($10 free a month)?\""
     assert_includes waiting, "For the users: do as the event above says"
+    # The app reads what it asks by the call's id (Tool's asking).
+    call_id = Mio::Records.open_calls(@db.session_records([session])).first["id"]
+    assert_equal({ "tool_call_id" => call_id, "task" => task["id"], "kind" => "question",
+                   "question" => "Which service: Tavily (free) or Exa ($10 free a month)?" }, t.asking(call_id))
+    assert_equal [{ "tool_call_id" => call_id, "task" => task["id"], "kind" => "question" }], t.askings
 
     # Only the chat answers, and only a task that waits; the task is named
     # as the model is shown it.
@@ -358,6 +363,8 @@ class TasksTest < Minitest::Test
     assert_equal queued + 1, @queued # the workers are woken
     assert_includes answer_task(t, { "task" => task["id"], "response" => { "body" => "Tavily" } }), "not waiting" # once
     refute_includes t.get_task(ref(task["id"])), "Waiting for the users' answer" # answered, not taken yet
+    assert_nil t.asking(call_id) # it asks no more
+    assert_empty t.askings
     assert_equal 1, @db.session_records([session]).count { _1["role"] == "assistant" } # nothing written to the task
 
     goes_on = FakeLLM.new(answer("Saved the exa toolset."))

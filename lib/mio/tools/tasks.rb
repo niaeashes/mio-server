@@ -66,7 +66,8 @@ module Mio
         properties: { question: { type: "string", description: "The question, with what they need to answer it" } },
         required: %w[question],
       },
-      resume: ->(args, context) { user_asked(args, context) } do |args, context|
+      resume: ->(args, context) { user_asked(args, context) },
+      asking: ->(args, context) { user_asking(args, context) } do |args, context|
       ask_user(args, context)
     end
 
@@ -206,6 +207,14 @@ module Mio
       return "The users answered: #{said}" unless r["declined"]
       "The users did not answer#{" (#{said})" unless said.empty?}. Do not ask again: stop here, and end with what you did and " \
         "what is left undone."
+    end
+
+    # What the app shows while the chat has not given the users' answer
+    # (Tool's asking): the question (kind question). Nothing before the
+    # chat was told (user_asked asks then).
+    def user_asking(args, context)
+      return nil if @db.events_of_call(context[:call_id]).empty? || answer_given(context[:task_id], after: context[:record_id])
+      { "kind" => "question", "question" => args["question"].to_s.strip }
     end
 
     # The users' answer to what a task asked (ask_user): kept as this call

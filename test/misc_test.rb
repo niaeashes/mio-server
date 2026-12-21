@@ -81,11 +81,12 @@ class MiscTest < Minitest::Test
   def test_post_choice_answers_the_chats_ask_choice
     db = Mio::DB.new(":memory:")
     worker = Struct.new(:woken) { def wake = self.woken = true; def publish_status; end }.new
-    app = signed_in_app(db: db, hub: Mio::Hub.new, worker: worker, persona: persona)
+    app = signed_in_app(db: db, hub: Mio::Hub.new, worker: worker, persona: persona, tools: Mio::Tools.new(db: db))
     post = lambda do |path, body|
       status, _, res = app.call(Rack::MockRequest.env_for(path, method: "POST", input: JSON.generate(body)))
       [status, JSON.parse(res.join)]
     end
+    get = ->(path) { app.call(Rack::MockRequest.env_for(path)).then { [_1[0], JSON.parse(_1[2].join)] } }
     post.("/api/messages", { content: "Set it up?" })
     job = db.jobs.claim
     options = [{ "name" => "tavily", "label" => "Tavily" }, { "name" => "exa", "label" => "Exa" }]
@@ -94,6 +95,10 @@ class MiscTest < Minitest::Test
     db.jobs.rest(job["session"]) { Mio::Records.input_left?(db.session_records([job["session"]])) }
     assert_nil db.jobs.get(job["session"]) # it waits for the choice
     worker.woken = false
+    # What it asks, for the app to draw (Tool's asking).
+    assert_equal [200, { "asking" => { "tool_call_id" => "c1", "task" => nil, "kind" => "choice", "question" => "Which?",
+                                       "options" => options } }], get.("/api/asking/c1")
+    assert_equal 404, get.("/api/asking/c2")[0]
 
     assert_equal 422, post.("/api/choices", { tool_call_id: "c1", choice: "brave" })[0]
     assert_equal 409, post.("/api/choices", { tool_call_id: "c2", choice: "exa" })[0]
@@ -105,6 +110,7 @@ class MiscTest < Minitest::Test
     assert worker.woken
     assert_equal "queued", db.jobs.status(job["session"])
     assert_equal 409, post.("/api/choices", { tool_call_id: "c1", choice: "tavily" })[0] # answered already
+    assert_equal 404, get.("/api/asking/c1")[0] # it asks no more
   end
 
   # The chat's records: the latest, after an id, or one session's (any kind).
