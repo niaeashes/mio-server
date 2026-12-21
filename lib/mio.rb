@@ -122,7 +122,7 @@ module Mio
     logger.warn("sign-in: #{Auth::DEBUG_ENV}=1, so client tokens (bin/client) sign in without a passkey") if auth.client_tokens?
     App.new(db: db, hub: hub, worker: worker, persona: persona, documents: documents, chats: chats,
             sessions: sessions, usage_links: usage_links, auth: auth, logger: logger,
-            mindsets: mindsets, credentials: credentials, toolsets: toolsets, setup: setup)
+            mindsets: mindsets, credentials: credentials, toolsets: toolsets, setup: setup, tools: tools)
   end
 
   # Build one inference client from a named Config::LLM. It answers

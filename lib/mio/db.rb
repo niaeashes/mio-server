@@ -345,6 +345,21 @@ module Mio
       sync { record_row(@db.execute("SELECT * FROM records WHERE session_id = ? AND #{SAID} #{USER if user} ORDER BY id LIMIT 1", [session_id]).first) }
     end
 
+    # The newest call of this id in any session (a model's tool call, as
+    # open_calls gives it: with record_id, and its record's session_id), or
+    # nil: none.
+    def tool_call(id)
+      r = sync do
+        record_row(@db.execute(<<~SQL, [id.to_s]).first)
+          SELECT records.* FROM records, json_each(records.tool_calls) AS c
+          WHERE records.role = 'assistant' AND records.tool_calls IS NOT NULL AND json_extract(c.value, '$.id') = ?
+          ORDER BY records.id DESC LIMIT 1
+        SQL
+      end
+      call = r && r["tool_calls"].find { _1["id"] == id.to_s }
+      call&.merge("record_id" => r["id"], "session_id" => r["session_id"])
+    end
+
     # The chat's calls of the tool `name` made after record `after`, oldest
     # first, each with the id of its record (record_id), as open_calls.
     def chat_calls(name, after:)
