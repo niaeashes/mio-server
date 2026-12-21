@@ -184,10 +184,11 @@ module Mio
         else
           json({ error: "not found" }, 404)
         end
-      # Toolsets (HTTP APIs as tools): like Mindsets, Mio proposes and a
-      # user approves, declines or retires. Each carries its tools, what
-      # they do (ops) and credential, or why it cannot be used (error); one read
-      # alone carries its definition.
+      # Toolsets (HTTP APIs as tools): Mio saves one straight to active/
+      # (save_toolset); one in proposed/ is used only once a user approves
+      # it, and a user removes one in either state. Each carries its tools,
+      # what they do (ops) and credential, or why it cannot be used (error);
+      # one read alone carries its definition.
       in ["GET", "/api/toolsets"] then json(toolsets: @toolsets ? @toolsets.list : [])
       in ["GET", %r{\A/api/toolsets/([a-z]+)/([^/]+)\z}]
         state, name = req.path_info.match(%r{\A/api/toolsets/([a-z]+)/([^/]+)\z}).captures
@@ -237,8 +238,9 @@ module Mio
       { login: "user:#{user["id"]}", name: user["name"], user_id: user["id"] }
     end
 
-    # What the app shows of a task: what it works on, and its document's
-    # title. url_sources stays inside.
+    # What the app shows of a task: what it works on. document and
+    # document_title stay in the API but are nil, as nothing sets a task's
+    # document now. url_sources stays inside.
     def self.task_json(t, document_titles = {})
       content = Tasks.content(t)
       t.slice(*TASK_KEYS).merge("question" => Tasks.question(t),
