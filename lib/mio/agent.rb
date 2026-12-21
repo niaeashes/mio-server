@@ -68,8 +68,6 @@ module Mio
       - Reply in your own voice, as yourself. About %<chars>s characters; at most %<max>s.
     MD
 
-    WEEKDAYS = %w[Sun Mon Tue Wed Thu Fri Sat].freeze
-
     # Who wrote a result its tool gave as the job ran again
     # (records.speaker): what the call waited for came (resume_calls).
     RESUMED = "resume"
@@ -149,11 +147,6 @@ module Mio
         end
     end
 
-    def self.stamp(iso)
-      t = Time.iso8601(iso).localtime
-      t.strftime("%Y-%m-%d(#{WEEKDAYS[t.wday]}) %H:%M")
-    end
-
     # 1500 -> "1d 1h"
     def self.duration(minutes)
       days, rest = minutes.divmod(24 * 60)
@@ -178,7 +171,7 @@ module Mio
     def self.llm_message(r, chat: false)
       case r["role"]
       when "user"
-        { "role" => "user", "content" => chat ? "[#{stamp(r["created_at"])}]\n#{r["content"]}" : r["content"].to_s }
+        { "role" => "user", "content" => chat ? "[#{Prompts.stamp(r["created_at"])}]\n#{r["content"]}" : r["content"].to_s }
       when "assistant"
         m = { "role" => "assistant", "content" => r["content"].to_s }
         m["tool_calls"] = r["tool_calls"] unless Array(r["tool_calls"]).empty?
@@ -527,7 +520,7 @@ module Mio
       now = @db.first_said(session)&.dig("created_at") || Time.now.iso8601
       gap = self.class.duration(((Time.iso8601(now) - Time.iso8601(said.last["created_at"])) / 60).floor.clamp(0, nil))
       excerpt = last.map { |m| "\"#{m["content"].to_s.gsub(/\s+/, " ")[0, PREVIOUS_SESSION_EXCERPT]}\"" }.join(" -> ")
-      "(A new session starts here. The session before had #{count} exchanges, up to #{gap} before (#{self.class.stamp(said.last["created_at"])}); " \
+      "(A new session starts here. The session before had #{count} exchanges, up to #{gap} before (#{Prompts.stamp(said.last["created_at"])}); " \
         "the last were #{excerpt}. If the current topic continues it, join it with join_previous_session to see it.)"
     end
 

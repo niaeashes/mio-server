@@ -2,6 +2,7 @@ require "yaml"
 require "date"
 require "fileutils"
 require "time"
+require_relative "front_matter"
 
 module Mio
   # Documents: Markdown files, which are the original. The DB only knows
@@ -146,19 +147,8 @@ module Mio
 
     # {meta:, body:}. A broken or missing front matter is no front matter.
     def parse(text)
-      text = text.delete_prefix("﻿")
-      if (m = text.match(/\A---\r?\n(.*?)^---[ \t]*\r?\n?/m))
-        meta = begin
-          YAML.safe_load(m[1], permitted_classes: [Time, Date], aliases: false)
-        rescue Psych::Exception
-          nil
-        end
-        if meta.is_a?(Hash)
-          meta = meta.to_h { |k, v| [k.to_s, v.is_a?(Time) || v.is_a?(Date) ? v.iso8601 : v] }
-          return { meta: meta, body: m.post_match }
-        end
-      end
-      { meta: {}, body: text }
+      meta, body = FrontMatter.split(text, permitted_classes: [Time, Date])
+      { meta: meta.transform_values { _1.is_a?(Time) || _1.is_a?(Date) ? _1.iso8601 : _1 }, body: body }
     end
 
     def title(doc, name)

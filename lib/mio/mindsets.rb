@@ -1,4 +1,4 @@
-require "yaml"
+require_relative "front_matter"
 require_relative "prompts"
 require_relative "flow"
 
@@ -21,6 +21,8 @@ module Mio
   # never changed nor removed, and never chosen. Every other Mindset is a
   # file in the Store, all alike (assistant is only the one there from the
   # start).
+  #
+  # Mindsets::Store, the user's Mindset files, is in mindset_store.rb.
   module Mindsets
     # One of the user's HTTP and MCP toolsets, as a Mindset has it: its
     # tools, what the model sees of them (definitions) and what a call of
@@ -95,11 +97,8 @@ module Mio
 
     # [meta, prompt] of a Mindset file: YAML front matter, then the prompt.
     def self.read_file(path)
-      text = File.read(path, encoding: "UTF-8").scrub.delete_prefix("﻿")
-      m = text.match(/\A---\r?\n(.*?)^---[ \t]*\r?\n?/m)
-      meta = m && (YAML.safe_load(m[1], permitted_classes: [], aliases: false) rescue nil)
-      return [{}, text.strip] unless meta.is_a?(Hash)
-      [meta.transform_keys(&:to_s), m.post_match.strip]
+      meta, prompt = FrontMatter.split(File.read(path, encoding: "UTF-8").scrub)
+      [meta, prompt.strip]
     end
 
     def self.shipped(name)

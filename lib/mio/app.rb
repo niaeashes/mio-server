@@ -59,6 +59,8 @@ module Mio
     LOGS = 200
     MAX_LOGS = 1000
     LOG_KEYS = %w[id at level session text].freeze
+    # The sign-in page's files (public/), served at these paths.
+    PUBLIC_DIR = File.expand_path("../../public", __dir__)
     AUTH_FILES = {
       "/auth/login" => ["login.html", "text/html; charset=utf-8"],
       "/auth/login.js" => ["login.js", "text/javascript; charset=utf-8"],
@@ -305,7 +307,7 @@ module Mio
     # from the page itself (Origin).
     def auth_route(req)
       if req.get? && (file = AUTH_FILES[req.path_info])
-        body = File.read(File.join(__dir__, "auth", file[0]))
+        body = File.read(File.join(PUBLIC_DIR, file[0]))
         return [200, AUTH_PAGE_HEADERS.merge("content-type" => file[1]), [body]]
       end
       return not_found unless req.post?
