@@ -42,7 +42,7 @@ module Mio
   # boundary: what it sees, the tools it has (the history and the persona
   # for the chat; the Web for a task's). Each inference runs on an
   # endpoint of llms that may be given what it is given (LLMs). A task's
-  # job sees its task only.
+  # job is given its task only; what else it reads is through its tools.
   # Every inference is recorded (Inferences::Meter), and so is every log
   # line from the DB on (Logs::Recorder).
   def self.boot(config: nil, logger: Logger.new($stdout))

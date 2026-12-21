@@ -40,7 +40,7 @@ module Mio
         UNIQUE (session_id, seq)
       );
       -- Full-text index over what may be said (user and assistant records
-      -- with content; searches keep to the conversation, see CONVERSATION).
+      -- with content; searches keep to the chat, see SAID).
       -- trigram works for Japanese, which has no spaces; terms shorter than 3
       -- characters fall back to LIKE (see search_records). FTS5 keys on an
       -- integer: the records' rowid, which nothing else uses.
@@ -104,7 +104,7 @@ module Mio
         reply_to       TEXT,                  -- the user message (records.id) it was asked after
         url_sources    TEXT,                  -- JSON {url => records.id of the user message it was pasted in}; stays inside
         status         TEXT NOT NULL,         -- queued / running / done / failed
-        document       TEXT,                  -- the result's file name (see Documents)
+        document       TEXT,                  -- the result's file name (see Documents); nothing sets it now
         mindset        TEXT,                  -- the Mindset it runs with, chosen when it starts (Router)
         attribute      TEXT,                  -- JSON: the states it is in (Flow); its changes are in the audit
         state          TEXT,                  -- JSON: what it may open on the Web (tools/web.rb); cleared when it ends

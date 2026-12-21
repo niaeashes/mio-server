@@ -5,7 +5,8 @@ module Mio
   # Runs a job (Jobs) with its Mindset: the user's chat (Chats), or a job
   # that starts from its input (a task's job). The Mindset is the boundary:
   # what the job sees, and the tools it has. A job that is not the chat
-  # sees its own session only (no persona, no history).
+  # is given its own session only (no persona, no history); it reads the
+  # history only through tools its Mindset names (search_history).
   #
   # Everything goes into the record (Records), one entry at a time as it
   # happens: each answer of the model, each tool call and its result. The
