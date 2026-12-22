@@ -69,6 +69,12 @@ class SessionsTest < Minitest::Test
     assert_equal third["session_id"], @db.latest_chat_session
   end
 
+  # An event of a kind the users are told nothing of is not kept.
+  def test_an_event_of_no_known_kind_is_refused
+    assert_raises(ArgumentError) { @chats.post_event("approval_requested", { "task" => 1 }) }
+    assert_empty @db.events
+  end
+
   # Events neither keep a chat alive nor wait for one: they make one.
   def test_an_event_goes_to_the_chat_alive_or_a_new_one
     say(@chats, "Hi")
