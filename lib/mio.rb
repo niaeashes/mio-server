@@ -70,8 +70,7 @@ module Mio
     llms = LLMs.new(config.llms, build: ->(c) { Inferences::Meter.new(self.llm(c, logger: logger), db: db, name: c.name, logger: logger) })
 
     # --- the Web (web_fetch) ---
-    fetcher = Fetcher.new(runtime: config.container_runtime, image: config.fetcher_image,
-                          max_chars: config.fetch_max_chars, timeout: config.fetch_timeout, logger: logger)
+    fetcher = Fetcher.new(max_chars: config.fetch_max_chars, timeout: config.fetch_timeout, logger: logger)
 
     # --- jobs (in memory: db.jobs) ---
     # The LLM sessions: a task's own, or the chat's, cut by time.

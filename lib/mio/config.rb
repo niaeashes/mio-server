@@ -127,13 +127,8 @@ module Mio
       @credentials["key_file"] = string(@credentials, "key_file", "credentials.key_file").to_s
       raise Error, "credentials.key_file: is required" if @credentials["key_file"].empty?
 
-      @fetch = section(values, "fetch", { "runtime" => nil, "image" => "mio-fetcher", "max_chars" => 3000, "timeout" => 60 })
-      string(@fetch, "image", "fetch.image")
+      @fetch = section(values, "fetch", { "max_chars" => 3000, "timeout" => 60 })
       numbers(@fetch, "fetch", { "max_chars" => :integer, "timeout" => :integer })
-      runtime = string(@fetch, "runtime", "fetch.runtime")
-      unless runtime.nil? || %w[docker podman].include?(runtime)
-        raise Error, "fetch.runtime: must be docker or podman, got #{runtime.inspect}"
-      end
 
       @logs = section(values, "logs", { "keep_days" => 14 })
       numbers(@logs, "logs", { "keep_days" => :integer })
@@ -175,8 +170,6 @@ module Mio
     def credentials_key_path = project_path(@credentials["key_file"])
     # Words that must never leave the house (Privacy).
     attr_reader :private_terms_path
-    def container_runtime = @fetch["runtime"]
-    def fetcher_image = @fetch["image"]
     def fetch_max_chars = @fetch["max_chars"]
     def fetch_timeout = @fetch["timeout"]
     def max_tool_steps = @agent["max_tool_steps"]
