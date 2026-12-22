@@ -107,6 +107,11 @@ module Mio
           "never in the chat. If they say they will not, give the task (task) a declined response with answer_task. " \
           "Call it an API key for the service; do not speak of credentials, toolsets or tasks."
       },
+      "declassify_asked" => ->(_) {
+        "something Mio is about to send outside may hold their private data, and it waits for their leave: the app shows " \
+          "them what and where, and they allow or refuse it there. Tell them so in a few words. You do not know what it is, " \
+          "and you cannot give their answer (not with answer_task): do not ask them what they choose."
+      },
       "credential_set" => lambda do |body|
         if Array(body["tasks"]).empty?
           "they entered it themselves: do not tell them back, and start nothing for it. Answer only #{Prompts::NOTHING_TO_SAY}."

@@ -5,7 +5,9 @@ module Mio
   # Whether what the inside wrote may cross as declassified
   # (Flow.declassify: the task's internal_read becomes declassified_read),
   # as if it held nothing of the users': taken in by a task that may then
-  # query outside, or given to an endpoint not marked private. The
+  # query outside, or given to an endpoint not marked private; and whether
+  # what one tool call would send outside may go without asking the users
+  # (Tools#declassify_hold), which leaves the task as it is. The
   # judgment is this one function, as Endorse's is for what comes in; what
   # it looks at can grow without changing who relies on it. For now it
   # looks at one thing, privacy (Privacy), with fixed rules.

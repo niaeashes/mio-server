@@ -51,7 +51,11 @@ module Mio
     # 10: those are requests: GET /api/requests/<tool_call_id> gives
     # {request: {tool_call_id, task, kind, ...}} and GET /api/requests
     # gives {requests: [...]}. /api/asking is gone.
-    API_VERSION = 10
+    # 11: a call may ask leave to send something outside (kind declassify:
+    # {found, to, texts}); POST /api/declassify {tool_call_id, allow}
+    # answers it, kept as a user record with no content in the chat, as a
+    # choice is. An event of kind declassify_asked says one asks.
+    API_VERSION = 11
     MIN_APP_API = 1
 
     MAX_MESSAGE_CHARS = 4000
@@ -161,6 +165,10 @@ module Mio
       # result, and the chat goes on. 409 when the chat is not waiting for
       # it, 422 for an option it does not have.
       in ["POST", "/api/choices"] then post_choice(req, me)
+      # A call that asks leave to send something outside (kind declassify)
+      # is answered: {tool_call_id, allow: true / false}. Its job is woken
+      # and its tool sends, or not. 409 when no call waits for it.
+      in ["POST", "/api/declassify"] then post_declassify(req, me)
       # What a call that waits asks the users for (Tool's request), for the
       # app to show: each kind its own way. The chat's model is told only
       # that a call asks (an event), not what: the app reads it here, by the
@@ -453,6 +461,18 @@ module Mio
       json({ record: Records.json(rec) }, 201)
     rescue Chats::Error => e
       json({ error: e.message }, e.is_a?(Chats::NoOption) ? 422 : 409)
+    end
+
+    def post_declassify(req, me)
+      body = (JSON.parse(req.body.read) rescue nil)
+      return json({ error: "bad request" }, 400) unless body.is_a?(Hash) && [true, false].include?(body["allow"])
+      return json({ error: "not found" }, 404) unless @tools
+      rec = @tools.declassify_answer(body["tool_call_id"].to_s, body["allow"],
+                                     speaker: me[:login], speaker_name: me[:name], user_id: me[:user_id])
+      @worker&.publish_status
+      json({ record: Records.json(rec) }, 201)
+    rescue Chats::Error => e
+      json({ error: e.message }, 409)
     end
 
     def events

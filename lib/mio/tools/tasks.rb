@@ -135,8 +135,12 @@ module Mio
       lines << "Why it failed: #{task["error"]}" if task["error"]
       lines << "Mindset: #{task["mindset"]}" if task["mindset"]
       if (asked = awaited_call(task["id"]))
-        lines << "Waiting for the users' answer to what it asked, as the event it posted says (give it with answer_task): " \
-                 "#{Tools.events_text(@db.events_of_call(asked["id"]))}"
+        lines << if leave_asked?(asked)
+                   "Waiting for the users' leave to send something outside: they give it in the app, and answer_task cannot."
+                 else
+                   "Waiting for the users' answer to what it asked, as the event it posted says (give it with answer_task): " \
+                     "#{Tools.events_text(@db.events_of_call(asked["id"]))}"
+                 end
       end
       if task["status"] == "done"
         result = task_result(task["id"])
@@ -152,6 +156,10 @@ module Mio
 
     # How a task stands, as the users are to hear it (get_task).
     def task_telling(task, asked)
+      if asked && leave_asked?(asked)
+        return "it waits for them to allow or refuse, in the app, what it would send outside; you do not know what it is. " \
+               "If they ask, tell them to answer it there. Do not speak of tasks or events."
+      end
       if asked
         return "do as the event above says (its for_the_users), and when they have answered, give the task their answer with " \
                "answer_task. Do not speak of tasks or events."
@@ -235,6 +243,11 @@ module Mio
       # The first answer the chat gave after the call it waits on is the
       # one it takes: this one, unless another came before it.
       asked = waiting_call(task["id"]) or return not_waiting.(id)
+      if leave_asked?(asked)
+        return "Error: task ##{id} waits for the users' leave to send something outside, which they give in the app; " \
+               "answer_task cannot give it, and the answer went nowhere.\n" +
+               Tools.for_users("if they mean to answer it, tell them to do so in the app; do not say it was passed on.")
+      end
       return not_waiting.(id) unless answering_call(task["id"], after: asked["record_id"])&.dig("id") == context[:call_id]
       @db.jobs.wake(task["session_id"])
       @task_desk&.wake
@@ -333,6 +346,10 @@ module Mio
       return nil unless task["session_id"]
       Records.open_calls(@db.session_records([task["session_id"]])).first
     end
+
+    # Whether the call waits for the users' leave to send something outside
+    # (declassify_hold), which only they give, in the app.
+    def leave_asked?(call) = request(call["id"])&.dig("kind") == DECLASSIFY
 
     # The call the task's job waits on, or nil: none, or the chat gave it
     # its answer already (its job has not taken it yet).

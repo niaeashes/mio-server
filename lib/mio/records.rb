@@ -38,7 +38,9 @@ module Mio
     # sent to a model. What they did is in its part hidden from models, for
     # the tool whose call waited for it to read and tell as that call's
     # result: {"call" => the call's id, "response" => a Response
-    # (Tools.response)} (Chats#choose).
+    # (Tools.response)} (Chats#choose, Chats#respond). It is input only
+    # for the session whose call it answers (input_left?): one kept in the
+    # chat for a task's call is that task's to read.
     def self.act?(r) = r["role"] == "user" && r["content"].to_s.empty?
 
     # The Response a record gives the call of this id (an act's), or nil.
@@ -67,9 +69,11 @@ module Mio
     # call is open (open_calls: while one waits, only its result is input,
     # and once it is there the call waits no more). A user message is input
     # even then: the call's tool says what it comes to (ask_choice's closes).
+    # What the users did (act?) is input when it answers one of its calls.
     def self.input_left?(records)
-      case records.last&.dig("role")
-      when "user" then true
+      last = records.last
+      case last&.dig("role")
+      when "user" then !act?(last) || open_calls(records).any? { response_to(last, _1["id"]) }
       when "tool" then open_calls(records).empty?
       else false
       end

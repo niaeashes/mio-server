@@ -16,11 +16,12 @@ module Mio
     # What a tool gives when its call is to wait (for the users, say): no
     # result now. Its tool's resume says, whenever the job runs again,
     # whether it still waits (Tool). ask_choice / ask_user /
-    # request_credential wait for what the users do. What they did is kept
-    # in the chat's records (their choice; the chat's answer_task for a
-    # task's call), and whatever kept it only wakes the session that
-    # waits: the call's result is its resume's, which may read more (a key
-    # in Secrets).
+    # request_credential, and a call held for the users' leave to send
+    # something outside (declassify_hold), wait for what the users do. What
+    # they did is kept in the chat's records (their choice or leave; the
+    # chat's answer_task for a task's question), and whatever kept it only
+    # wakes the session that waits: the call's result is its resume's,
+    # which may read more (a key in Secrets).
     AWAIT = Object.new.freeze
 
     # A Response: what the users gave a call that waited for them, in one
@@ -116,7 +117,8 @@ module Mio
     # some tools are refused (from_user?). context[:session]: the session
     # the job runs in (join_previous_session, fetch_events, start_task).
     # context[:input_at]: when the input being answered came (start_task's
-    # limit is per reply).
+    # limit is per reply). The tool is given context[:tool], its own name
+    # (for the audit: declassify_hold).
     def call(name, args, context = {})
       args = JSON.parse(args) if args.is_a?(String)
       args ||= {}
@@ -124,7 +126,7 @@ module Mio
       tool = mindset.tool(name)
       return "Error: #{name} cannot be used now" if !tool && Tool.find(name)
       return "Error: unknown tool #{name}" unless tool&.handler
-      instance_exec(args, context, &tool.handler)
+      instance_exec(args, context.merge(tool: name), &tool.handler)
     rescue JSON::ParserError
       "Error: the arguments cannot be read as JSON"
     end
@@ -136,7 +138,7 @@ module Mio
     def resume(name, args, context = {})
       tool = self.class.mindset(context[:mindset] || Mindsets::CHAT).tool(name)
       return nil unless tool&.resume
-      instance_exec(args.is_a?(Hash) ? args : {}, context, &tool.resume)
+      instance_exec(args.is_a?(Hash) ? args : {}, context.merge(tool: name), &tool.resume)
     end
 
     # What the open call of this id asks the users for (Tool's request), as
@@ -177,14 +179,16 @@ module Mio
 
     # An open call (with record_id, session_id) as its tool's request gives
     # it (request), or nil. context: as resume's, without the Mindset (the
-    # tool is found by name among the built-in ones: a toolset's has no
-    # request).
+    # tool is found by name among the built-in ones, or else among the
+    # tools of its task's Mindset: a toolset's).
     def request_of(call, records)
-      tool = Tool.find(call.dig("function", "name").to_s)
-      return nil unless tool&.request
+      name = call.dig("function", "name").to_s
       session = call["session_id"]
-      context = { task_id: @db.task_of_session(session)&.dig("id"), session: session, call_id: call["id"], records: records,
-                  record_id: call["record_id"] }
+      task = @db.task_of_session(session)
+      tool = Tool.find(name) || task_mindset(task)&.tool(name)
+      return nil unless tool&.request
+      context = { task_id: task&.dig("id"), session: session, call_id: call["id"], records: records,
+                  record_id: call["record_id"], tool: name }
       args = call.dig("function", "arguments")
       out = instance_exec(args.is_a?(Hash) ? args : {}, context, &tool.request)
       return nil unless out.is_a?(Hash)
@@ -192,6 +196,13 @@ module Mio
       raise ArgumentError, "tool #{tool.name}: request gave no kind" if out["kind"].to_s.empty?
       { "tool_call_id" => call["id"], "task" => context[:task_id], "kind" => out["kind"].to_s }
         .merge(out.except("tool_call_id", "task", "kind"))
+    end
+
+    # The Mindset the task runs with, or nil (none yet, or gone).
+    def task_mindset(task)
+      name = task&.dig("mindset").to_s
+      return nil if name.empty?
+      Mindsets.built_in(name) || @mindsets&.get(name)
     end
 
     # What this call's tool keeps for it (DB#tool_memo: a Hash), or nil:
@@ -250,3 +261,4 @@ require_relative "tools/records"
 require_relative "tools/setup"
 require_relative "tools/skills"
 require_relative "tools/web"
+require_relative "tools/declassify"

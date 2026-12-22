@@ -11,7 +11,7 @@ module Mio
     # A URL the user gave the task is the user's choice: nothing of the
     # model's goes out with it. Any other (one a tool result gave) was
     # chosen by the model among others, which can carry something out: a
-    # query.
+    # query. Such a URL is checked before it is opened (declassify_hold).
     Tool.define "web_fetch", status: "Reading a page", may: %i[external_fetch external_query],
       ops: ->(args, context) { Array(context[:given]).include?(URLs.normalize(args["url"].to_s)) ? %i[external_fetch] : %i[external_query] },
       description: "Returns a Web page as the server sends it (HTML as it is), cut at a length. Only the task's URLs or URLs that came up in tool results.",
@@ -19,30 +19,56 @@ module Mio
         type: "object",
         properties: { url: { type: "string", description: "The URL to fetch" } },
         required: ["url"],
-      } do |args, context|
+      },
+      resume: ->(args, context) {
+        (url = URLs.normalize(args["url"].to_s)) && declassify_resumed(context, [url]) { web_fetch(url, context, checked: true) }
+      },
+      request: ->(_args, context) { declassify_request(context) } do |args, context|
       web_fetch(args["url"].to_s, context)
     end
 
     # One tool of a toolset (Mindsets::Toolset) as a Tool: what the model
     # sees of it and what it does (ops) are its file's; a call goes to the
-    # toolset's client (clients).
+    # toolset's client (clients), once what it sends (its arguments) is
+    # checked (declassify_hold).
     def self.toolset_tool(set, name)
       fn = set.definitions.map { _1[:function] }.find { _1[:name] == name } || {}
+      to = "#{name} of the toolset #{set.name}"
       Tool.build(name, status: "Using a tool", description: fn[:description].to_s, parameters: fn[:parameters] || Tool::NO_PARAMETERS,
-                       ops: set.ops) do |args, context|
-        toolset_call(set.name, name, args, context)
+                       ops: set.ops,
+                       resume: ->(args, context) {
+                         declassify_resumed(context, Tools.leaves(args)) { toolset_call(set.name, name, args, context) }
+                       },
+                       request: ->(_args, context) { declassify_request(context) }) do |args, context|
+        declassify_hold(context, Tools.leaves(args), to: to) || toolset_call(set.name, name, args, context)
+      end
+    end
+
+    # The strings in a call's arguments, at any depth (what it would send),
+    # in order; other values as JSON gives them.
+    def self.leaves(value)
+      case value
+      when Hash then value.values.flat_map { leaves(_1) }
+      when Array then value.flat_map { leaves(_1) }
+      when String then [value]
+      when nil then []
+      else [JSON.generate(value)]
       end
     end
 
     private
 
-    def web_fetch(url, context)
+    # checked: what it sends was let out already (declassify_resumed).
+    def web_fetch(url, context, checked: false)
       normalized = URLs.normalize(url)
       return "Error: the URL is not well-formed" unless normalized
       unless openable(context).include?(normalized)
         return "Error: this URL cannot be fetched. Only the task's URLs and URLs that came up in tool results can be fetched."
       end
       return "Error: web_fetch is not available" unless @fetcher
+      unless checked || given_urls(context).include?(normalized)
+        held = declassify_hold(context, [normalized], to: normalized) and return held
+      end
       text = @fetcher.fetch(normalized).to_s
       return "Error: the page is empty" if text.strip.empty?
       "URL: #{normalized}\n\n#{text}"
@@ -85,6 +111,12 @@ module Mio
     def openable(context)
       task = task_of(context) or return []
       task.dig("state", "allowed") || Array(Tasks.content(task)["urls"]).filter_map { URLs.normalize(_1) }.uniq
+    end
+
+    # The URLs the user gave the task (its urls), normalized.
+    def given_urls(context)
+      task = task_of(context) or return []
+      Array(Tasks.content(task)["urls"]).filter_map { URLs.normalize(_1) }
     end
 
     # These URLs (normalized) may be opened from now on by the task's job.

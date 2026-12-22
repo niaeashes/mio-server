@@ -56,7 +56,7 @@ module Mio
       -- of fetch_events.
       CREATE TABLE IF NOT EXISTS events (
         id           TEXT PRIMARY KEY NOT NULL,
-        kind         TEXT NOT NULL,             -- task_finished / task_question / credential_requested / credential_set / credential_revoked
+        kind         TEXT NOT NULL,             -- task_finished / task_question / credential_requested / credential_set / credential_revoked / declassify_asked
         body         TEXT NOT NULL,             -- JSON
         created_at   TEXT NOT NULL,
         session_id   TEXT,                      -- the chat session it was delivered to; NULL: not yet
@@ -358,6 +358,18 @@ module Mio
       end
       call = r && r["tool_calls"].find { _1["id"] == id.to_s }
       call&.merge("record_id" => r["id"], "session_id" => r["session_id"])
+    end
+
+    # The first record of what the users did (Records.act?) for the call of
+    # this id, in any session, or nil: none.
+    def act_for(call_id)
+      sync do
+        record_row(@db.execute(<<~SQL, [call_id.to_s]).first)
+          SELECT * FROM records
+          WHERE role = 'user' AND COALESCE(content, '') = '' AND json_extract(hidden_from_models, '$.call') = ?
+          ORDER BY id LIMIT 1
+        SQL
+      end
     end
 
     # The chat's calls of the tool `name` made after record `after`, oldest

@@ -21,6 +21,10 @@ module Mio
   #   it was stopped before anything was sent (Agent#endpoint).
   # - declassify / endorse: whether a whole task may cross / be taken in
   #   (Tasks.declassify, Tasks.endorse).
+  # - declassify_call: a tool's own check of what one call would send
+  #   outside found something (Tools#declassify_hold): what kind of thing
+  #   (Privacy#match), and the decision: held (the users are asked),
+  #   allowed or refused.
   # - attribute_changed: a task's Attribute (Flow) moved on, from what to
   #   what and by what: created, tool_call, declassify or endorse
   #   (Tasks.change_attribute).
@@ -34,7 +38,7 @@ module Mio
   # not by the wording of a result.
   module Audit
     KINDS = %w[credential_requested credential_set credential_revoked credential_used
-               tool_denied llm_denied declassify endorse attribute_changed session_joined toolset_tried].freeze
+               tool_denied llm_denied declassify declassify_call endorse attribute_changed session_joined toolset_tried].freeze
 
     # Appends one row. where: session / task / tool_call, over the
     # context's.
