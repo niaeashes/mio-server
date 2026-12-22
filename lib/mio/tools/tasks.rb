@@ -42,17 +42,18 @@ module Mio
     end
 
     Tool.define "answer_task", status: "Giving a task its answer", ops: %i[internal_write], chat_only: true,
-      description: "Gives a task the users' answer to what it asked them (an event says what it asks: a question, or a key to enter), " \
-                   "and it goes on from it. Give their answer as they said it in response's body, with nothing added; for a key, " \
+      description: "Gives a task the users' answer to what one of its calls asked them (an event says what it asks, a question or a key " \
+                   "to enter, and which call asks: call), and the task goes on from it. Name that call. " \
+                   "Give their answer as they said it in response's body, with nothing added; for a key, " \
                    "that they entered it (never the key itself). When they will not answer, or want it stopped, give response with " \
                    "declined and why: the task ends there.",
       parameters: {
         type: "object",
         properties: {
-          task: { type: "string", description: "The task's ID, as shown (such as #3f9a2c1e)" },
+          call: { type: "string", description: "The ID of the call that asks, as the event shows it (such as #3f9a2c1e)" },
           response: RESPONSE_SCHEMA.merge(description: "Their answer"),
         },
-        required: %w[task response],
+        required: %w[call response],
       } do |args, context|
       answer_task(args, context)
     end
@@ -138,7 +139,7 @@ module Mio
         lines << if leave_asked?(asked)
                    "Waiting for the users' leave to send something outside: they give it in the app, and answer_task cannot."
                  else
-                   "Waiting for the users' answer to what it asked, as the event it posted says (give it with answer_task): " \
+                   "Waiting for the users' answer to what it asked, as the event it posted says (give it with answer_task, naming its call): " \
                      "#{Tools.events_text(@db.events_of_call(asked["id"]))}"
                  end
       end
@@ -199,18 +200,19 @@ module Mio
       return "Error: the chat is not available" unless @chats
       question = args["question"].to_s.strip
       return "Error: question is empty" if question.empty?
-      @chats.post_event("task_question", { "task" => task["id"], "asks_the_users" => question }, call: context[:call_id])
+      @chats.post_event("task_question", { "task" => task["id"], "call" => context[:call_id], "asks_the_users" => question },
+                        call: context[:call_id])
       AWAIT
     end
 
     # An ask_user cut off before the chat was told (no event it posted is
     # there) asks now. Once told, it waits until the chat gives the users'
-    # answer (the Response of the first answer_task call naming its task
-    # made after it), and tells it as its result. What the chat does with
-    # the event is the chat's.
+    # answer (the Response of the first answer_task call naming this call
+    # made after it began), and tells it as its result. What the chat does
+    # with the event is the chat's.
     def user_asked(args, context)
       return ask_user(args, context) if @db.events_of_call(context[:call_id]).empty?
-      r = answer_given(context[:task_id], after: context[:record_id]) or return AWAIT
+      r = answer_given(context[:call_id], after: context[:since]) or return AWAIT
       said = [r["body"], *r["fields"].map { |k, v| "#{k}: #{v.is_a?(String) ? v : JSON.generate(v)}" }].reject(&:empty?).join("\n")
       return "The users answered: #{said}" unless r["declined"]
       "The users did not answer#{" (#{said})" unless said.empty?}. Do not ask again: stop here, and end with what you did and " \
@@ -221,41 +223,44 @@ module Mio
     # (Tool's request): the question (kind question). Nothing before the
     # chat was told (user_asked asks then).
     def user_request(args, context)
-      return nil if @db.events_of_call(context[:call_id]).empty? || answer_given(context[:task_id], after: context[:record_id])
+      return nil if @db.events_of_call(context[:call_id]).empty? || answer_given(context[:call_id], after: context[:since])
       { "kind" => "question", "question" => args["question"].to_s.strip }
     end
 
-    # The users' answer to what a task asked (ask_user): kept as this call
+    # The users' answer to what a task's call asked (ask_user,
+    # request_credential), given to that call by its id: kept as this call
     # in the chat, which the task's call reads (user_asked); the task's job
     # is woken to go on from it. Declined, it is told to stop. Only a call
     # made in a job counts: its record is where the answer is.
     def answer_task(args, context)
       return "Error: answer_task works only in the chat" unless self.class.chat?(context) && context[:call_id]
       response = Tools.response(args["response"]) or return "Error: response is empty: give their answer in its body"
-      not_waiting = lambda do |given|
-        "Error: task ##{given} is not waiting for an answer (get_task shows how it stands); the answer went nowhere.\n" +
-          Tools.for_users("what they answered has not been passed on. If what they asked still needs doing, start it anew " \
-                          "(start_task); do not say it was passed on.")
-      end
-      task, error = named(args["task"], "task", missing: not_waiting) { @db.tasks_named(_1) }
-      return error if error
-      id = ID.short(task["id"])
-      # The first answer the chat gave after the call it waits on is the
-      # one it takes: this one, unless another came before it.
-      asked = waiting_call(task["id"]) or return not_waiting.(id)
+      given = ID.parse(args["call"]) or
+        return "Error: call: the ID of the call that asks, as the event shows it (such as #3f9a2c1e)"
+      not_waiting = "Error: no call ##{ID.short(given)} waits for an answer (get_task shows how a task stands); the answer went nowhere.\n" +
+                    Tools.for_users("what they answered has not been passed on. If what they asked still needs doing, start it anew " \
+                                    "(start_task); do not say it was passed on.")
+      found = waiting_calls.select { named_call?(_1["id"], given) }
+      return not_waiting if found.empty?
+      return "Error: call ##{ID.short(given)} names more than one call; give its whole ID" if found.size > 1
+      asked = found.first
+      task = asked["task"]
+      shown = "call #{Tools.ref(asked["id"])} (task #{Tools.ref(task["id"])})"
       if leave_asked?(asked)
-        return "Error: task ##{id} waits for the users' leave to send something outside, which they give in the app; " \
+        return "Error: #{shown} waits for the users' leave to send something outside, which they give in the app; " \
                "answer_task cannot give it, and the answer went nowhere.\n" +
                Tools.for_users("if they mean to answer it, tell them to do so in the app; do not say it was passed on.")
       end
-      return not_waiting.(id) unless answering_call(task["id"], after: asked["record_id"])&.dig("id") == context[:call_id]
+      # The first answer the chat gave the call after it began is the one
+      # it takes: this one, unless another came before it.
+      return not_waiting unless answering_call(asked["id"], after: asked["since"])&.dig("id") == context[:call_id]
       @db.jobs.wake(task["session_id"])
       @task_desk&.wake
       if response["declined"]
-        "Told task ##{id} to stop; it ends with what it has done.\n" +
+        "Told #{shown} to stop; the task ends with what it has done.\n" +
           Tools.for_users("it is stopped as they wished. Say so in a few words if they do not know yet; do not speak of tasks.")
       else
-        "Gave task ##{id} the answer; it goes on from it, and an event says when it ends.\n" +
+        "Gave #{shown} the answer; the task goes on from it, and an event says when it ends.\n" +
           Tools.for_users("they know what they answered; do not repeat it. Say in a few words that you go on with it now; " \
                           "the result is not known yet. Do not speak of tasks or events.")
       end
@@ -337,15 +342,28 @@ module Mio
       "Error: urls may only hold URLs the user pasted in the message being answered or in the visible conversation (#{bad.join(" ")})"
     end
 
-    # The call of the task that has no result yet, or nil: once its job
-    # has run, one that waits (Records.open_calls), for the users' answer
-    # the chat gives. Which tool it is, and what it makes of the answer,
-    # is its own.
+    # The call the task's job waits on (Records.waiting_call), or nil: one
+    # that waits for the users' answer the chat gives, or their leave.
+    # Which tool it is, and what it makes of the answer, is its own.
     def waiting_call(task_id)
       task = @db.task(task_id) or return nil
       return nil unless task["session_id"]
-      Records.open_calls(@db.session_records([task["session_id"]])).first
+      Records.waiting_call(@db.session_records([task["session_id"]]))
     end
+
+    # The calls the jobs of the tasks not ended yet wait on, each with its
+    # task (task).
+    def waiting_calls
+      @db.open_tasks.filter_map do |task|
+        next unless task["session_id"]
+        call = Records.waiting_call(@db.session_records([task["session_id"]]))
+        call&.merge("task" => task)
+      end
+    end
+
+    # Whether the call's id is the one a model gave (ID.parse: whole, or
+    # its short form).
+    def named_call?(id, given) = id == given || (given.length == ID::SHORT && ID.short(id) == given)
 
     # Whether the call waits for the users' leave to send something outside
     # (declassify_hold), which only they give, in the app.
@@ -355,26 +373,24 @@ module Mio
     # its answer already (its job has not taken it yet).
     def awaited_call(task_id)
       call = waiting_call(task_id)
-      call && !answering_call(task_id, after: call["record_id"]) ? call : nil
+      call && !answering_call(call["id"], after: call["since"]) ? call : nil
     end
 
-
     # The first answer_task call of the chat made after record `after` that
-    # gives the task an answer (a Response, naming the task alone, as
+    # gives the call of this id an answer (a Response, naming the call, as
     # answer_task takes it), or nil.
-    def answering_call(task_id, after:)
-      return nil unless task_id && after
+    def answering_call(call_id, after:)
+      return nil unless call_id && after
       @db.chat_calls("answer_task", after: after).find do |c|
         args = c.dig("function", "arguments")
         next false unless args.is_a?(Hash) && Tools.response(args["response"])
-        named = (id = ID.parse(args["task"])) && @db.tasks_named(id)
-        named&.size == 1 && named.first["id"] == task_id
+        (given = ID.parse(args["call"])) && named_call?(call_id, given)
       end
     end
 
     # The Response of that call (answering_call), or nil.
-    def answer_given(task_id, after:)
-      call = answering_call(task_id, after: after) or return nil
+    def answer_given(call_id, after:)
+      call = answering_call(call_id, after: after) or return nil
       Tools.response(call.dig("function", "arguments", "response"))
     end
   end

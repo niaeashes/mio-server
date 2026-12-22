@@ -86,7 +86,7 @@ class DeclassifyCallTest < Minitest::Test
     assert_equal [{ "tool" => "web_search", "found" => "private_term", "decision" => "held" }], audit
 
     # The chat cannot answer it for them.
-    out = @tools.call("answer_task", { "task" => ref(@task["id"]), "response" => { "body" => "yes" } },
+    out = @tools.call("answer_task", { "call" => ref(call["id"]), "response" => { "body" => "yes" } },
                       { session: @chats.latest || Mio::ID.new, call_id: Mio::ID.new })
     assert_includes out, "they give in the app"
     assert_includes @tools.get_task(ref(@task["id"])), "they give it in the app"

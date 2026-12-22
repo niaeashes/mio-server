@@ -86,18 +86,19 @@ module Mio
       event
     end
 
-    # The users choose for the chat's ask_choice (an open call:
-    # Records.open_calls, that they have neither written nor chosen after):
-    # that they did is kept in the chat as a user record with nothing said
-    # (Records.act?), and the chat is woken. The call's result is its
-    # tool's to give from it (Tools#choice_resumed). choice: the name of one
-    # of its options. Returns the record; Error when the chat is not
-    # waiting for this call, or there is no such option.
+    # The users choose for the chat's ask_choice (the call the chat waits
+    # on: Records.waiting_call, that they have neither written nor chosen
+    # after): that they did is kept in the chat as a user record with
+    # nothing said (Records.act?), and the chat is woken. The call's result
+    # is its tool's to give from it (Tools#choice_resumed). choice: the
+    # name of one of its options. Returns the record; Error when the chat
+    # is not waiting for this call, or there is no such option.
     def choose(tool_call_id, choice, user_id: nil, speaker_name: nil)
       rec = @mutex.synchronize do
         session = current or raise Error, "the chat is not waiting for a choice"
         records = @db.session_records([session])
-        call = Records.open_calls(records).find { _1["id"] == tool_call_id.to_s && _1.dig("function", "name") == "ask_choice" }
+        call = Records.waiting_call(records)
+        call = nil unless call && call["id"] == tool_call_id.to_s && call.dig("function", "name") == "ask_choice"
         raise Error, "the chat is not waiting for this choice" unless call && !Tools.answered_after?(records, call)
         names = Array(call.dig("function", "arguments", "options")).filter_map { _1["name"] if _1.is_a?(Hash) }
         raise NoOption, "there is no option #{choice.to_s.inspect}" unless names.include?(choice.to_s)

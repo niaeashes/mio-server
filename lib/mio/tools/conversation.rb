@@ -84,7 +84,7 @@ module Mio
     # their choice (Chats#choose keeps it in the chat) is its result; a
     # message they wrote closes it instead (NOT_CHOSEN).
     def choice_resumed(context)
-      r = self.class.answer_after(context[:records], { "id" => context[:call_id], "record_id" => context[:record_id] })
+      r = self.class.answer_after(context[:records], { "id" => context[:call_id], "since" => context[:since] })
       return AWAIT unless r
       response = Records.response_to(r, context[:call_id])
       return NOT_CHOSEN unless (option = response&.dig("fields", "option"))
@@ -96,17 +96,17 @@ module Mio
     # the question and its options (kind choice), as the chat's model gave
     # them; POST /api/choices answers it.
     def choice_request(args, context)
-      return nil if self.class.answered_after?(context[:records], { "id" => context[:call_id], "record_id" => context[:record_id] })
+      return nil if self.class.answered_after?(context[:records], { "id" => context[:call_id], "since" => context[:since] })
       { "kind" => "choice", "question" => args["question"].to_s, "options" => args["options"], "recommended" => args["recommended"],
         "why" => args["why"] }.compact
     end
 
-    # What answers an ask_choice call (open_calls' {id, record_id}) in the
-    # session (its records): the first user record after it that is a
-    # message they wrote or a Response to it, or nil.
+    # What answers an ask_choice call (open_calls' {id, since}) in the
+    # session (its records): the first user record after it began that is
+    # a message they wrote or a Response to it, or nil.
     def self.answer_after(records, call)
       records.find do |r|
-        r["role"] == "user" && r["id"] > call["record_id"] && (Records.said_in_chat?(r) || Records.response_to(r, call["id"]))
+        r["role"] == "user" && r["id"] > call["since"] && (Records.said_in_chat?(r) || Records.response_to(r, call["id"]))
       end
     end
 
