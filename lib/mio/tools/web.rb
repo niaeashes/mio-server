@@ -14,7 +14,7 @@ module Mio
     # query.
     Tool.define "web_fetch", status: "Reading a page", may: %i[external_fetch external_query],
       ops: ->(args, context) { Array(context[:given]).include?(URLs.normalize(args["url"].to_s)) ? %i[external_fetch] : %i[external_query] },
-      description: "Returns the body of a Web page as Markdown. Only the task's URLs or URLs that came up in tool results.",
+      description: "Returns a Web page as the server sends it (HTML as it is), cut at a length. Only the task's URLs or URLs that came up in tool results.",
       parameters: {
         type: "object",
         properties: { url: { type: "string", description: "The URL to fetch" } },
@@ -43,10 +43,9 @@ module Mio
         return "Error: this URL cannot be fetched. Only the task's URLs and URLs that came up in tool results can be fetched."
       end
       return "Error: web_fetch is not available" unless @fetcher
-      page = @fetcher.fetch(normalized)
-      text = page[:text].to_s
-      return "Error: could not extract the body text" if text.strip.empty?
-      "Title: #{page[:title]}\nURL: #{normalized}\n\n#{text}"
+      text = @fetcher.fetch(normalized).to_s
+      return "Error: the page is empty" if text.strip.empty?
+      "URL: #{normalized}\n\n#{text}"
     rescue StandardError => e
       "Error: fetching the page failed (#{e.message[0, 200]})"
     end

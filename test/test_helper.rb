@@ -110,7 +110,7 @@ module TestHelpers
 
     def fetch(url)
       @urls << url
-      { title: "Page", text: "This is the body." }
+      "This is the body."
     end
   end
 

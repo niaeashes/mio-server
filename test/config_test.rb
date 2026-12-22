@@ -91,8 +91,7 @@ class ConfigTest < Minitest::Test
     remote = config(llms: { other: { url: "http://x", model: "m", data: "private" } })
     assert_equal 180, remote.llms.first.timeout
     assert_equal [6, 4000, 80], [cfg.max_tool_steps, cfg.history_tokens, cfg.reply_target_chars]
-    assert_nil cfg.container_runtime
-    assert_equal ["mio-fetcher", 3000, 60], [cfg.fetcher_image, cfg.fetch_max_chars, cfg.fetch_timeout]
+    assert_equal [3000, 60], [cfg.fetch_max_chars, cfg.fetch_timeout]
     assert_equal File.join(Mio::Config.root, "data/mio.sqlite3"), cfg.db_path
     assert_equal File.join(Mio::Config.root, "persona.md"), cfg.persona_path
     assert_equal "Asia/Tokyo", cfg.time_zone
@@ -103,6 +102,7 @@ class ConfigTest < Minitest::Test
     assert_equal 80, warning({ agent: { reply_char: 100 } }, "agent.reply_char").reply_target_chars
     warning({ llms: { local: { url: "http://x", model: "m", modle: "m", data: "private" } } }, "llms.local.modle")
     warning({ fetch: { max_char: 3000 } }, "fetch.max_char")
+    warning({ fetch: { image: "mio-fetcher" } }, "fetch.image") # web_fetch runs no container now
     warning({ heartbeat: { interval: 7200 } }, "heartbeat")
     prices = { input: 0.35, cached_input: 0.04, cached: 0.04 }
     cfg = warning({ llms: { local: { url: "http://x", model: "m", data: "private", prices: prices } } }, "llms.local.prices.cached")

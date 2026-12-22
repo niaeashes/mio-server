@@ -51,9 +51,7 @@ toolsets:
 credentials:                     # API keys the user enters in the app (asked for with request_credential)
   key_file: data/credentials.key # encrypts them in the DB; made (mode 600) when missing. MIO_CREDENTIALS_KEY (base64 of 32 bytes) wins
 
-fetch:
-  runtime:                      # docker / podman; empty means autodetect
-  image: mio-fetcher
+fetch:                          # web_fetch: the page as it is, cut at max_chars; public addresses only
   max_chars: 3000
   timeout: 60
 
