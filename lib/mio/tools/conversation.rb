@@ -47,7 +47,7 @@ module Mio
         required: %w[question options],
       },
       resume: ->(_args, context) { choice_resumed(context) },
-      asking: ->(args, context) { choice_asking(args, context) } do |args, context|
+      request: ->(args, context) { choice_request(args, context) } do |args, context|
       ask_choice(args, context)
     end
 
@@ -92,10 +92,10 @@ module Mio
         Tools.for_users("they chose it themselves with the button: do not tell them back what they chose, nor the question. Go on with it.")
     end
 
-    # What the app shows while the users have not answered (Tool's asking):
+    # What the app shows while the users have not answered (Tool's request):
     # the question and its options (kind choice), as the chat's model gave
     # them; POST /api/choices answers it.
-    def choice_asking(args, context)
+    def choice_request(args, context)
       return nil if self.class.answered_after?(context[:records], { "id" => context[:call_id], "record_id" => context[:record_id] })
       { "kind" => "choice", "question" => args["question"].to_s, "options" => args["options"], "recommended" => args["recommended"],
         "why" => args["why"] }.compact

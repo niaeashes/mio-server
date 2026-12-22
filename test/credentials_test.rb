@@ -189,9 +189,9 @@ class CredentialsTest < Minitest::Test
     assert_equal [["credential_requested", { "credential" => "tavily", "about" => ABOUT["about"], "url" => "https://app.tavily.com",
                                              "origin" => "https://api.tavily.com", "task" => task["id"] }, "c1"]],
                  @db.events.map { _1.values_at("kind", "body", "tool_call_id") }
-    # The app reads what it asks by the call's id (Tool's asking).
+    # The app reads what it asks by the call's id (Tool's request).
     assert_equal({ "tool_call_id" => "c1", "task" => task["id"], "kind" => "credential", "credential" => "tavily",
-                   "about" => ABOUT["about"], "url" => "https://app.tavily.com", "origin" => "https://api.tavily.com" }, tools.asking("c1"))
+                   "about" => ABOUT["about"], "url" => "https://app.tavily.com", "origin" => "https://api.tavily.com" }, tools.request("c1"))
     assert_includes tools.status, "# Credentials (ask for one with request_credential)\n1 needed by active toolsets: 1 asked for"
     # Outside a task's job, nothing waits.
     out = tools.call("request_credential", ABOUT, { mindset: KEYS })

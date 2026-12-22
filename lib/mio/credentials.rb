@@ -14,7 +14,7 @@ module Mio
   #   which the chat tells the user of; a user enters the value in the app
   #   and it goes straight to the server (PUT /api/credentials/<name>), never
   #   through a message.
-  # - That it was asked for is the asking call (a request_credential with no
+  # - That it was asked for is the waiting call (a request_credential with no
   #   result yet), not a state kept here: list reads it from there.
   # - Write only: nothing returns the value. The only use is a header on an
   #   https request to the slot's origin, made by HTTP below, for the
@@ -126,13 +126,13 @@ module Mio
         if r && (s = slot(name)) && r["spec"] == s.spec
           return r["expires_at"] && Time.iso8601(r["expires_at"]) <= @clock.call ? "expired" : "set"
         end
-        asking(name) ? "requested" : "none"
+        waiting_call(name) ? "requested" : "none"
       end
 
       def usable?(name) = status(name) == "set"
 
-      # The tasks whose job waits on a request_credential for it (asking).
-      def asked_by(name) = asking_calls(name).map { _1[:task] }
+      # The tasks whose job waits on a request_credential for it (waiting_calls).
+      def asked_by(name) = waiting_calls(name).map { _1[:task] }
 
       # [header, value] for a request to url by toolset's tool; raises when
       # it may not be used there. Records the use, before it is made: when
@@ -157,17 +157,17 @@ module Mio
 
       def entry(s)
         r = @secrets.row(s.name) || {}
-        call = asking(s.name)
+        call = waiting_call(s.name)
         { "name" => s.name, "toolset" => s.toolset, "purpose" => call&.dig(:about) || s.purpose, "origin" => s.origin,
           "header" => s.header, "scheme" => s.scheme, "status" => status(s.name), "requested_at" => call&.dig(:at),
           "set_by" => r["set_by_name"], "set_at" => r["set_at"], "expires_at" => r["expires_at"], "last_used_at" => r["last_used_at"] }
       end
 
-      def asking(name) = asking_calls(name).first
+      def waiting_call(name) = waiting_calls(name).first
 
       # The request_credential calls for it that tasks' jobs wait on (no
       # result yet), oldest first: {task, about, at}.
-      def asking_calls(name)
+      def waiting_calls(name)
         @db.open_tasks.filter_map do |task|
           next unless task["session_id"]
           call = Records.open_calls(@db.session_records([task["session_id"]])).find do |c|

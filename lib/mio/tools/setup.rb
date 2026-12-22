@@ -22,7 +22,7 @@ module Mio
       },
       # A task's job waits for the users' answer (credential_resumed).
       resume: ->(args, context) { context[:task_id] ? credential_resumed(args, context) : nil },
-      asking: ->(args, context) { credential_asking(args, context) } do |args, context|
+      request: ->(args, context) { credential_request(args, context) } do |args, context|
       request_credential(args, context)
     end
 
@@ -153,10 +153,10 @@ module Mio
     end
 
     # What the app shows while a task's call waits for the users' answer
-    # (Tool's asking): which credential, what it is for, where to get it,
+    # (Tool's request): which credential, what it is for, where to get it,
     # and where its value goes (kind credential); the value is entered with
     # PUT /api/credentials/<name>. Nothing before the chat was told.
-    def credential_asking(args, context)
+    def credential_request(args, context)
       return nil unless context[:task_id] && @credentials
       return nil if @db.events_of_call(context[:call_id]).empty? || answer_given(context[:task_id], after: context[:record_id])
       name = args["name"].to_s.strip

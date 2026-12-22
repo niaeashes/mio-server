@@ -67,7 +67,7 @@ module Mio
         required: %w[question],
       },
       resume: ->(args, context) { user_asked(args, context) },
-      asking: ->(args, context) { user_asking(args, context) } do |args, context|
+      request: ->(args, context) { user_request(args, context) } do |args, context|
       ask_user(args, context)
     end
 
@@ -210,9 +210,9 @@ module Mio
     end
 
     # What the app shows while the chat has not given the users' answer
-    # (Tool's asking): the question (kind question). Nothing before the
+    # (Tool's request): the question (kind question). Nothing before the
     # chat was told (user_asked asks then).
-    def user_asking(args, context)
+    def user_request(args, context)
       return nil if @db.events_of_call(context[:call_id]).empty? || answer_given(context[:task_id], after: context[:record_id])
       { "kind" => "question", "question" => args["question"].to_s.strip }
     end
