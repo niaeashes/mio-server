@@ -319,6 +319,10 @@ class TasksTest < Minitest::Test
     t.call("answer_task", args, { mindset: "chat", session: session, call_id: call["id"] })
   end
 
+  # The call a task's job waits on, as the chat is shown it (the event's
+  # call).
+  def asking(task) = ref(Mio::Records.waiting_call(@db.session_records([task["session_id"]]))["id"])
+
   def run_task_job(llm, tools)
     outside_worker(db: @db, llm: llm, tools: tools, chats: @chats, mindsets: StoreOf.new([ASKER])).run(@db.jobs.claim(priorities: %w[middle]))
   end
@@ -337,31 +341,35 @@ class TasksTest < Minitest::Test
     assert_equal "running", task["status"]
     assert_nil @db.jobs.get(session) # it waits: no job
     event = @db.events.find { _1["kind"] == "task_question" }
-    assert_equal({ "task" => task["id"], "asks_the_users" => "Which service: Tavily (free) or Exa ($10 free a month)?" }, event["body"])
+    call_id = Mio::Records.waiting_call(@db.session_records([session]))["id"]
+    assert_equal({ "task" => task["id"], "call" => call_id, "asks_the_users" => "Which service: Tavily (free) or Exa ($10 free a month)?" },
+                 event["body"])
     waiting = t.get_task(ref(task["id"]))
-    assert_includes waiting, "Waiting for the users' answer to what it asked, as the event it posted says (give it with answer_task)"
+    assert_includes waiting, "Waiting for the users' answer to what it asked, as the event it posted says (give it with answer_task, naming its call)"
+    assert_includes waiting, "\"call\":\"#{ref(call_id)}\""
     assert_includes waiting, "\"asks_the_users\":\"Which service: Tavily (free) or Exa ($10 free a month)?\""
     assert_includes waiting, "For the users: do as the event above says"
     # The app reads what it asks by the call's id (Tool's request).
-    call_id = Mio::Records.open_calls(@db.session_records([session])).first["id"]
     assert_equal({ "tool_call_id" => call_id, "task" => task["id"], "kind" => "question",
                    "question" => "Which service: Tavily (free) or Exa ($10 free a month)?" }, t.request(call_id))
     assert_equal [{ "tool_call_id" => call_id, "task" => task["id"], "kind" => "question" }], t.requests
 
-    # Only the chat answers, and only a task that waits; the task is named
+    # Only the chat answers, and only a call that waits; the call is named
     # as the model is shown it.
     exa = { "body" => "Exa" }
-    assert_includes t.call("answer_task", { "task" => ref(task["id"]), "response" => exa }, { mindset: ASKER }), "cannot be used now"
-    assert_includes answer_task(t, { "task" => "#00000000", "response" => exa }), "not waiting"
-    assert_includes t.call("answer_task", { "task" => ref(task["id"]), "response" => exa }, { mindset: "chat" }), "only in the chat" # no call
-    assert_includes answer_task(t, { "task" => ref(task["id"]), "response" => { "body" => " " } }), "response is empty"
-    assert_includes answer_task(t, { "task" => ref(task["id"]), "answer" => "Exa" }), "response is empty" # not a Response
+    assert_includes t.call("answer_task", { "call" => ref(call_id), "response" => exa }, { mindset: ASKER }), "cannot be used now"
+    assert_includes answer_task(t, { "call" => "#00000000", "response" => exa }), "waits for an answer"
+    assert_includes answer_task(t, { "call" => ref(task["id"]), "response" => exa }), "waits for an answer" # a task is not a call
+    assert_includes answer_task(t, { "task" => ref(task["id"]), "response" => exa }), "Error: call:"
+    assert_includes t.call("answer_task", { "call" => ref(call_id), "response" => exa }, { mindset: "chat" }), "only in the chat" # no call
+    assert_includes answer_task(t, { "call" => ref(call_id), "response" => { "body" => " " } }), "response is empty"
+    assert_includes answer_task(t, { "call" => ref(call_id), "answer" => "Exa" }), "response is empty" # not a Response
     queued = @queued
-    gave = answer_task(t, { "task" => ref(task["id"]), "response" => { "body" => "Exa, please", "fields" => { "plan" => "free" } } })
-    assert_match(/\AGave task #{ref(task["id"])} the answer; it goes on from it.*\nFor the users: they know what they answered/, gave)
+    gave = answer_task(t, { "call" => ref(call_id), "response" => { "body" => "Exa, please", "fields" => { "plan" => "free" } } })
+    assert_match(/\AGave call #{ref(call_id)} \(task #{ref(task["id"])}\) the answer; the task goes on from it.*\nFor the users: they know what they answered/, gave)
     assert_equal "queued", @db.jobs.status(session)
     assert_equal queued + 1, @queued # the workers are woken
-    assert_includes answer_task(t, { "task" => task["id"], "response" => { "body" => "Tavily" } }), "not waiting" # once
+    assert_includes answer_task(t, { "call" => call_id, "response" => { "body" => "Tavily" } }), "waits for an answer" # once
     refute_includes t.get_task(ref(task["id"])), "Waiting for the users' answer" # answered, not taken yet
     assert_nil t.request(call_id) # it asks no more
     assert_empty t.requests
@@ -395,7 +403,7 @@ class TasksTest < Minitest::Test
     assert_equal 1, @db.events.count { _1["kind"] == "task_question" }
     assert_includes t.get_task(task["id"]), "\"asks_the_users\":\"Which service?\""
 
-    answer_task(t, { "task" => ref(task["id"]), "response" => { "body" => "Exa" } })
+    answer_task(t, { "call" => asking(task), "response" => { "body" => "Exa" } })
     goes_on = FakeLLM.new(answer("Saved."))
     run_task_job(goes_on, t)
     assert_equal "done", @db.task(task["id"])["status"]
@@ -410,7 +418,7 @@ class TasksTest < Minitest::Test
     t.start_task({ "question" => "Set Mio up for web search" }, {})
     run_task_job(FakeLLM.new(tool_call("ask_user", { "question" => "Which service?" })), t)
     task = nth_task(@db, 1)
-    answer_task(t, { "task" => ref(task["id"]), "response" => { "body" => "Exa" } })
+    answer_task(t, { "call" => asking(task), "response" => { "body" => "Exa" } })
 
     @db.instance_variable_set(:@jobs, Mio::Jobs.new(@db)) # a new process: no jobs
     @db.jobs.restore
@@ -418,6 +426,41 @@ class TasksTest < Minitest::Test
     run_task_job(goes_on, t)
     assert_equal "done", @db.task(task["id"])["status"]
     assert_equal "The users answered: Exa", goes_on.requests.first[:messages].last["content"]
+  end
+
+  # Two calls that wait, in one request, run one after another: the second
+  # begins only once the first has its answer, so each asks in turn and
+  # each answer, given to its call by its ID, goes to that call alone.
+  def test_calls_in_one_request_wait_one_after_another
+    t = asking_tools
+    t.start_task({ "question" => "Set Mio up for web search" }, {})
+    both = { "message" => { "content" => "", "tool_calls" => [
+      { "function" => { "name" => "ask_user", "arguments" => { "question" => "Which service?" } } },
+      { "function" => { "name" => "ask_user", "arguments" => { "question" => "Which plan?" } } },
+    ] } }
+    run_task_job(FakeLLM.new(both), t)
+    task = nth_task(@db, 1)
+    session = task["session_id"]
+    first, second = @db.session_records([session]).find { _1["role"] == "assistant" }["tool_calls"].map { _1["id"] }
+    asked = -> { @db.events.select { _1["kind"] == "task_question" }.map { _1["body"].values_at("call", "asks_the_users") } }
+    assert_equal [[first, "Which service?"]], asked.call # the second has not begun
+    assert_nil t.request(second)
+    assert_equal [first], t.requests.map { _1["tool_call_id"] }
+    assert_includes answer_task(t, { "call" => ref(second), "response" => { "body" => "Free" } }), "waits for an answer"
+
+    answer_task(t, { "call" => ref(first), "response" => { "body" => "Exa" } })
+    run_task_job(idle = FakeLLM.new, t) # the first takes its answer; the second asks and waits
+    assert_empty idle.requests
+    assert_equal [[first, "Which service?"], [second, "Which plan?"]], asked.call
+    assert_equal [second], t.requests.map { _1["tool_call_id"] }
+    assert_equal "running", @db.task(task["id"])["status"]
+
+    answer_task(t, { "call" => ref(second), "response" => { "body" => "Free" } })
+    goes_on = FakeLLM.new(answer("Saved."))
+    run_task_job(goes_on, t)
+    assert_equal "done", @db.task(task["id"])["status"]
+    results = goes_on.requests.first[:messages].select { _1["role"] == "tool" }.map { _1.values_at("tool_call_id", "content") }
+    assert_equal [[first, "The users answered: Exa"], [second, "The users answered: Free"]], results
   end
 
   # A task's job woken while it runs (what it waits for came as it was
@@ -434,7 +477,8 @@ class TasksTest < Minitest::Test
 
   # An ask_user cut off before the chat was told (its call recorded, no
   # event of it): its resume asks now, once, and it waits. The event says
-  # which call posted it, and the chat does not read that.
+  # which call posted it, and the chat is shown it (to name it in its
+  # answer).
   def test_an_ask_user_cut_off_before_the_chat_was_told_asks_when_resumed
     t = asking_tools
     t.start_task({ "question" => "Set Mio up for web search" }, {})
@@ -449,9 +493,10 @@ class TasksTest < Minitest::Test
 
     run_task_job(idle = FakeLLM.new, t)
     assert_empty idle.requests
-    assert_equal [[{ "task" => task["id"], "asks_the_users" => "Which service?" }, "q"]], @db.events.map { _1.values_at("body", "tool_call_id") }
+    assert_equal [[{ "task" => task["id"], "call" => "q", "asks_the_users" => "Which service?" }, "q"]],
+                 @db.events.map { _1.values_at("body", "tool_call_id") }
     assert_nil @db.jobs.get(session) # it waits
-    refute_includes Mio::Tools.events_text(@db.events), "\"q\""
+    assert_includes Mio::Tools.events_text(@db.events), "\"call\":\"#{ref("q")}\""
 
     @db.jobs.wake(session)
     run_task_job(FakeLLM.new, t)
@@ -484,8 +529,9 @@ class TasksTest < Minitest::Test
     t.start_task({ "question" => "Set Mio up for web search" }, {})
     run_task_job(FakeLLM.new(tool_call("ask_user", { "question" => "Which service?" })), t)
     task = nth_task(@db, 1)
-    told_to_stop = answer_task(t, { "task" => ref(task["id"]), "response" => { "body" => "they changed their mind", "declined" => true } })
-    assert_match(/\ATold task #{ref(task["id"])} to stop;.*\nFor the users: it is stopped as they wished/, told_to_stop)
+    call = asking(task)
+    told_to_stop = answer_task(t, { "call" => call, "response" => { "body" => "they changed their mind", "declined" => true } })
+    assert_match(/\ATold call #{call} \(task #{ref(task["id"])}\) to stop;.*\nFor the users: it is stopped as they wished/, told_to_stop)
     stops = FakeLLM.new(answer("Stopped; nothing saved."))
     run_task_job(stops, t)
     assert_equal "done", @db.task(task["id"])["status"]

@@ -107,12 +107,12 @@ module Mio
 
     # Asks the user for a declared slot (Credentials): what is asked for,
     # and where its value may go, is the slot's. The chat hears of it (an
-    # event, with the task it was asked in, and the call that posted it)
-    # and tells the user; the app shows a card to enter it in. A task's job
-    # waits (AWAIT) for the users' answer, which the chat gives
-    # (answer_task) once they entered it or said they will not
-    # (credential_resumed). A set one is asked for again only with
-    # replace: then its value is erased.
+    # event, with the task it was asked in, and the call that posted it,
+    # which the chat's answer names) and tells the user; the app shows a
+    # card to enter it in. A task's job waits (AWAIT) for the users'
+    # answer, which the chat gives (answer_task) once they entered it or
+    # said they will not (credential_resumed). A set one is asked for
+    # again only with replace: then its value is erased.
     def request_credential(args, context = {})
       return "Error: credentials are not available" unless @credentials
       name = args["name"].to_s.strip
@@ -129,7 +129,8 @@ module Mio
       @credentials.request(name, again: replace)
       task = task_of(context)
       @chats&.post_event("credential_requested", { "credential" => name, "about" => about, "url" => url, "origin" => slot.origin,
-                                                   "task" => task&.dig("id") }.compact, call: context[:call_id])
+                                                   "task" => task&.dig("id"), "call" => task && context[:call_id] }.compact,
+                         call: context[:call_id])
       return AWAIT if task
       "Asked the user for #{name}: the chat tells them, and they enter it in the app. " \
         "Its value is sent only to #{slot.origin}, and you will never see it.\n" +
@@ -138,11 +139,12 @@ module Mio
 
     # A request_credential cut off before the chat was told (no event it
     # posted) asks now. Once told, it waits for the users' answer (the
-    # chat's answer_task: answer_given), and tells it with whether the key
-    # is there now: what the users said is not taken for it.
+    # chat's answer_task naming this call: answer_given), and tells it
+    # with whether the key is there now: what the users said is not taken
+    # for it.
     def credential_resumed(args, context)
       return request_credential(args, context) if @db.events_of_call(context[:call_id]).empty?
-      r = answer_given(context[:task_id], after: context[:record_id]) or return AWAIT
+      r = answer_given(context[:call_id], after: context[:since]) or return AWAIT
       name = args["name"].to_s.strip
       said = r["body"].empty? ? "" : " (#{r["body"]})"
       if r["declined"]
@@ -163,7 +165,7 @@ module Mio
     # PUT /api/credentials/<name>. Nothing before the chat was told.
     def credential_request(args, context)
       return nil unless context[:task_id] && @credentials
-      return nil if @db.events_of_call(context[:call_id]).empty? || answer_given(context[:task_id], after: context[:record_id])
+      return nil if @db.events_of_call(context[:call_id]).empty? || answer_given(context[:call_id], after: context[:since])
       name = args["name"].to_s.strip
       slot = @credentials.slot(name) or return nil
       { "kind" => "credential", "credential" => name, "about" => args["about"].to_s.gsub(/\s+/, " ").strip,

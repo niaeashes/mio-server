@@ -100,11 +100,11 @@ module Mio
       end,
       "task_question" => ->(_) {
         "put this question to them as your own, with what they need to answer it (ask_choice for a choice among a few options). " \
-          "Do not say a task asks it."
+          "Give their answer to the call that asks (call) with answer_task. Do not say a task asks it."
       },
       "credential_requested" => ->(_) {
         "tell them what the key is for and how to get one (about, url), and that they enter it in the card the app shows, " \
-          "never in the chat. If they say they will not, give the task (task) a declined response with answer_task. " \
+          "never in the chat. If they say they will not, give the call that asks (call) a declined response with answer_task. " \
           "Call it an API key for the service; do not speak of credentials, toolsets or tasks."
       },
       "declassify_asked" => ->(_) {
@@ -113,10 +113,10 @@ module Mio
           "and you cannot give their answer (not with answer_task): do not ask them what they choose."
       },
       "credential_set" => lambda do |body|
-        if Array(body["tasks"]).empty?
+        if Array(body["calls"]).empty?
           "they entered it themselves: do not tell them back, and start nothing for it. Answer only #{Prompts::NOTHING_TO_SAY}."
         else
-          "they entered it themselves: do not tell them back. Give each task in tasks their answer with answer_task (response " \
+          "they entered it themselves: do not tell them back. Give each call in calls their answer with answer_task (response " \
             "body: that they entered it), and start nothing else for it; an event says when each ends. Then answer only " \
             "#{Prompts::NOTHING_TO_SAY}."
         end
@@ -139,7 +139,7 @@ module Mio
     end
 
     # The fields of an event's body that hold an id: shown short (ref).
-    ID_FIELDS = %w[task tasks].freeze
+    ID_FIELDS = %w[task tasks call calls].freeze
 
     def search_history(query, before: nil)
       terms = query.split(/[\s　、,]+/).reject(&:empty?).uniq.first(MAX_SEARCH_TERMS)

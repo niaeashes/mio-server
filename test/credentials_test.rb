@@ -185,9 +185,9 @@ class CredentialsTest < Minitest::Test
     listed = @store.list.first
     assert_equal ["requested", ABOUT["about"]], listed.values_at("status", "purpose")
     refute_nil listed["requested_at"]
-    assert_equal [task["id"]], @store.asked_by("tavily")
+    assert_equal ["c1"], @store.asked_by("tavily")
     assert_equal [["credential_requested", { "credential" => "tavily", "about" => ABOUT["about"], "url" => "https://app.tavily.com",
-                                             "origin" => "https://api.tavily.com", "task" => task["id"] }, "c1"]],
+                                             "origin" => "https://api.tavily.com", "task" => task["id"], "call" => "c1" }, "c1"]],
                  @db.events.map { _1.values_at("kind", "body", "tool_call_id") }
     # The app reads what it asks by the call's id (Tool's request).
     assert_equal({ "tool_call_id" => "c1", "task" => task["id"], "kind" => "credential", "credential" => "tavily",
@@ -228,7 +228,7 @@ class CredentialsTest < Minitest::Test
     refute_includes body, KEY
     refute_includes call.("/api/credentials")[1], KEY
     # The chat hears of it (it may have asked for it); never the value.
-    assert_equal [["credential_set", { "credential" => "tavily", "by" => "Emma", "tasks" => [] }]], @db.events.map { _1.values_at("kind", "body") }
+    assert_equal [["credential_set", { "credential" => "tavily", "by" => "Emma", "calls" => [] }]], @db.events.map { _1.values_at("kind", "body") }
     assert_equal 204, call.("/api/credentials/tavily", "DELETE")[0]
     assert_equal 404, call.("/api/credentials/tavily", "DELETE")[0]
     assert_equal "none", @store.list.first["status"]

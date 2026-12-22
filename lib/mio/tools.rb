@@ -29,7 +29,7 @@ module Mio
     # knowing who or what gave it. body: what they said, as text (with
     # declined, why); fields: values by name (an option chosen, say);
     # declined: they will not give what was asked. Which call it is for is
-    # not in it: that is the giver's to say (answer_task's task, the call
+    # not in it: that is the giver's to say (answer_task's call, the call
     # whose button was pressed).
     RESPONSE_SCHEMA = {
       type: "object",
@@ -134,7 +134,9 @@ module Mio
     # What a call with no result comes to as its job runs again (Tool's
     # resume): its result, AWAIT, or nil (it was cut off: a tool without
     # resume, one the Mindset does not have). context: as call's, and
-    # records (the session's), record_id (the call's record).
+    # records (the session's), record_id (the call's record), since (the
+    # record after which it began: Records.open_calls). What the users did
+    # for it comes after since.
     def resume(name, args, context = {})
       tool = self.class.mindset(context[:mindset] || Mindsets::CHAT).tool(name)
       return nil unless tool&.resume
@@ -150,20 +152,21 @@ module Mio
     def request(call_id)
       call = @db.tool_call(call_id) or return nil
       records = @db.session_records([call["session_id"]])
-      return nil unless Records.open_calls(records).any? { _1["id"] == call["id"] }
-      request_of(call, records)
+      waiting = Records.waiting_call(records)
+      return nil unless waiting && waiting["id"] == call["id"]
+      request_of(waiting.merge("session_id" => call["session_id"]), records)
     end
 
-    # The open calls that ask the users for something now, in the chat
-    # alive now and in the tasks not ended yet: each {"tool_call_id",
-    # "task", "kind"} (what each asks is read by its id: request).
+    # The calls that ask the users for something now (one a session waits
+    # on: Records.waiting_call), in the chat alive now and in the tasks not
+    # ended yet: each {"tool_call_id", "task", "kind"} (what each asks is
+    # read by its id: request).
     def requests
       sessions = [@chats&.current, *@db.open_tasks.map { _1["session_id"] }].compact.uniq
-      sessions.flat_map do |session|
+      sessions.filter_map do |session|
         records = @db.session_records([session])
-        Records.open_calls(records).filter_map do |call|
-          request_of(call.merge("session_id" => session), records)&.slice("tool_call_id", "task", "kind")
-        end
+        call = Records.waiting_call(records) or next
+        request_of(call.merge("session_id" => session), records)&.slice("tool_call_id", "task", "kind")
       end
     end
 
@@ -177,7 +180,7 @@ module Mio
 
     private
 
-    # An open call (with record_id, session_id) as its tool's request gives
+    # The call a session waits on (with record_id, since, session_id) as its tool's request gives
     # it (request), or nil. context: as resume's, without the Mindset (the
     # tool is found by name among the built-in ones, or else among the
     # tools of its task's Mindset: a toolset's).
@@ -188,7 +191,7 @@ module Mio
       tool = Tool.find(name) || task_mindset(task)&.tool(name)
       return nil unless tool&.request
       context = { task_id: task&.dig("id"), session: session, call_id: call["id"], records: records,
-                  record_id: call["record_id"], tool: name }
+                  record_id: call["record_id"], since: call["since"], tool: name }
       args = call.dig("function", "arguments")
       out = instance_exec(args.is_a?(Hash) ? args : {}, context, &tool.request)
       return nil unless out.is_a?(Hash)

@@ -131,8 +131,9 @@ module Mio
 
       def usable?(name) = status(name) == "set"
 
-      # The tasks whose job waits on a request_credential for it (waiting_calls).
-      def asked_by(name) = waiting_calls(name).map { _1[:task] }
+      # The request_credential calls for it that tasks' jobs wait on
+      # (waiting_calls): their ids.
+      def asked_by(name) = waiting_calls(name).map { _1[:call] }
 
       # [header, value] for a request to url by toolset's tool; raises when
       # it may not be used there. Records the use, before it is made: when
@@ -165,15 +166,16 @@ module Mio
 
       def waiting_call(name) = waiting_calls(name).first
 
-      # The request_credential calls for it that tasks' jobs wait on (no
-      # result yet), oldest first: {task, about, at}.
+      # The request_credential calls for it that tasks' jobs wait on
+      # (Records.waiting_call), oldest first: {call, task, about, at}.
       def waiting_calls(name)
         @db.open_tasks.filter_map do |task|
           next unless task["session_id"]
-          call = Records.open_calls(@db.session_records([task["session_id"]])).find do |c|
-            c.dig("function", "name") == "request_credential" && c.dig("function", "arguments", "name").to_s.strip == name
-          end
-          call && { task: task["id"], about: call.dig("function", "arguments", "about"), at: @db.record(call["record_id"])&.dig("created_at") }
+          call = Records.waiting_call(@db.session_records([task["session_id"]]))
+          next unless call && call.dig("function", "name") == "request_credential" &&
+                      call.dig("function", "arguments", "name").to_s.strip == name
+          { call: call["id"], task: task["id"], about: call.dig("function", "arguments", "about"),
+            at: @db.record(call["since"])&.dig("created_at") }
         end
       end
     end

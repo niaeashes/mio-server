@@ -302,29 +302,37 @@ module Mio
       add(job, session, role: "user", content: job["input"])
     end
 
-    # The session's calls that have no result (Records.open_calls), each
-    # as its tool resumes it (Tools#resume): its result is recorded; one
-    # that waits (AWAIT) is left as it is; one its tool will not go on
-    # with was cut off (a crash) and gets an error, not a second run.
+    # The session's calls that have no result (Records.open_calls), in
+    # order. The one that began, as its tool resumes it (Tools#resume): its
+    # result is recorded; one that waits (AWAIT) is left as it is; one its
+    # tool will not go on with was cut off (a crash) and gets an error, not
+    # a second run. Once it has its result, the calls after it, which had
+    # not begun, run one by one as in step, up to one that waits.
     # => whether one waits.
     def resume_calls(job, session)
       records = @db.session_records([session])
-      Records.open_calls(records).map do |call|
-        name = call.dig("function", "name")
-        context = { mindset: @mindset, task_id: job["task_id"], session: session, call_id: call["id"], records: records,
-                    record_id: call["record_id"] }
-        result = @tools.resume(name, call.dig("function", "arguments"), context)
-        next true if result.equal?(Tools::AWAIT)
-        speaker = RESUMED
-        unless result
-          @logger&.warn("#{name} was cut off in session #{session}; recorded as such")
-          result = CUT_CALL
-          speaker = nil
-        end
-        rec = @db.add_record(session_id: session, role: "tool", content: result, tool_call_id: call["id"], name: name, speaker: speaker)
-        @on_record.call(rec) if chat?(job)
-        false
-      end.any?
+      began, *later = Records.open_calls(records)
+      return false unless began
+      name = began.dig("function", "name")
+      context = { mindset: @mindset, task_id: job["task_id"], session: session, call_id: began["id"], records: records,
+                  record_id: began["record_id"], since: began["since"] }
+      result = @tools.resume(name, began.dig("function", "arguments"), context)
+      return true if result.equal?(Tools::AWAIT)
+      speaker = RESUMED
+      unless result
+        @logger&.warn("#{name} was cut off in session #{session}; recorded as such")
+        result = CUT_CALL
+        speaker = nil
+      end
+      add(job, session, role: "tool", content: result, tool_call_id: began["id"], name: name, speaker: speaker)
+      return false if later.empty?
+      first = chat?(job) ? conversation(job, session)[1] : nil
+      later.any? do |call|
+        # Its tool prepared it as it was recorded; an error prepare gave
+        # then, it gives again.
+        _, error = Tool.prepare(call, mindset: @mindset, task_id: job["task_id"], session: session)
+        call_tool(job, session, call, first, error, made_in: call["record_id"]).equal?(Tools::AWAIT)
+      end
     end
 
     # The events not delivered yet, as a call of fetch_events and its result.
@@ -363,7 +371,9 @@ module Mio
       return answer(job, session, msg["content"].to_s.strip) if calls.empty?
       calls, errors = calls.map { Tool.prepare(_1, mindset: @mindset, task_id: job["task_id"], session: session) }.transpose
       add(job, session, role: "assistant", content: said_with(msg["content"].to_s, calls), tool_calls: calls)
-      calls.zip(errors).each { |call, error| call_tool(job, session, call, first, error) }
+      # One after another: a call that waits holds back the rest, which run
+      # once it has its result (resume_calls).
+      calls.zip(errors).each { |call, error| break if call_tool(job, session, call, first, error).equal?(Tools::AWAIT) }
       nil
     end
 
@@ -400,7 +410,10 @@ module Mio
     end
 
     # A call prepare refused (error) is not run: the error is its result.
-    def call_tool(job, session, call, first, error = nil)
+    # It runs as answering what its request answered (made_in: the
+    # request's record; nil: the latest), though it may run later.
+    # => the record of its result, or AWAIT.
+    def call_tool(job, session, call, first, error = nil, made_in: nil)
       fn = call["function"]
       name = fn["name"]
       status(@mindset.tool(name)&.status || "Using a tool")
@@ -409,15 +422,18 @@ module Mio
         if (denied = error || authorize(job, name, fn["arguments"]))
           denied
         else
-          input = latest_input(session)
-          asker = latest_user(session)
+          input = latest_input(session, upto: made_in)
+          asker = latest_user(session, upto: made_in)
           context = { before: first, mindset: @mindset, task_id: job["task_id"], call_id: call["id"],
                       message_id: asker&.dig("id"), session: session, input_at: input&.dig("created_at") }
           @tools.call(name, fn["arguments"], context)
         end
       end
       # Its result is its tool's resume's, once the users answered (Tool).
-      return @logger&.info("tool #{name}: waiting for the users' answer") if result.equal?(Tools::AWAIT)
+      if result.equal?(Tools::AWAIT)
+        @logger&.info("tool #{name}: waiting for the users' answer")
+        return result
+      end
       @logger&.info("tool #{name} #{fn["arguments"].inspect} -> #{result.length} chars")
       add(job, session, role: "tool", content: result, tool_call_id: call["id"], name: name)
     end
@@ -470,16 +486,19 @@ module Mio
     # input, when it is a user message (a user record in the chat; not an
     # event, which may tell of what came from outside). Only then may a tool
     # act on the user's word (Tools.from_user?). A job that is not the
-    # chat answers none: its user record is its input.
-    def latest_user(session)
+    # chat answers none: its user record is its input. upto: as of that
+    # record (nil: now).
+    def latest_user(session, upto: nil)
       return nil unless @mindset.name == Mindsets::CHAT.name
-      input = latest_input(session)
+      input = latest_input(session, upto: upto)
       input if input && input["role"] == "user"
     end
 
     # The session's latest input: a user record (a user message, a job's
-    # input) or events fetched.
-    def latest_input(session) = @db.session_records([session]).reverse.find { input?(_1) }
+    # input) or events fetched. upto: as of that record (nil: now).
+    def latest_input(session, upto: nil)
+      @db.session_records([session]).reverse.find { (upto.nil? || _1["id"] <= upto) && input?(_1) }
+    end
 
     def input?(r) = r["role"] == "user" || (r["role"] == "tool" && r["name"] == "fetch_events" && r["content"] != "[]")
 

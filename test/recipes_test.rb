@@ -102,7 +102,7 @@ class RecipesTest < Minitest::Test
     session = task["session_id"]
     job = @db.jobs.claim(priorities: %w[middle]) until job&.dig("session") == session # past the tasks before it
     @db.start_task(task["id"])
-    call = "c#{task["id"]}"
+    call = Mio::Tool.call_id
     @db.add_record(session_id: session, role: "assistant", content: "",
                    tool_calls: [{ "id" => call, "function" => { "name" => "request_credential", "arguments" => args } }])
     assert_same Mio::Tools::AWAIT, @tools.call("request_credential", args, { mindset: @mindsets.get("assistant"), task_id: task["id"],
@@ -114,11 +114,12 @@ class RecipesTest < Minitest::Test
 
   def result_of(task) = @db.session_records([task["session_id"]]).last.values_at("role", "name", "content")
 
-  # The chat gives the task the users' answer (answer_task), as a chat job
-  # makes the call.
+  # The chat gives the call the task waits on the users' answer
+  # (answer_task), as a chat job makes the call.
   def answer_task(task, response)
     session = @db.new_session
-    args = { "task" => task["id"], "response" => response }
+    asking = Mio::Records.waiting_call(@db.session_records([task["session_id"]]))
+    args = { "call" => asking["id"], "response" => response }
     call = { "id" => Mio::Tool.call_id, "function" => { "name" => "answer_task", "arguments" => args } }
     @db.add_record(session_id: session, role: "assistant", content: "", tool_calls: [call])
     @tools.call("answer_task", args, { mindset: "chat", session: session, call_id: call["id"] })
@@ -177,8 +178,9 @@ class RecipesTest < Minitest::Test
     assert_includes @tools.status, "1 usable, 1 not usable yet"
     event = @db.events.find { _1["kind"] == "credential_requested" }
     assert_equal ["tavily", task["id"]], event["body"].values_at("credential", "task")
+    assert_equal event["tool_call_id"], event["body"]["call"] # the chat names it in its answer
 
-    # The user enters it: the chat hears of it, with the task that asked,
+    # The user enters it: the chat hears of it, with the call that asked,
     # and nothing else moves; the task still waits.
     hosts = with_server(MCPToolsetTest::FakeServer.new) do
       status, = app.call(Rack::MockRequest.env_for("/api/credentials/tavily", method: "PUT", input: JSON.generate(value: "tvly-0123456789abcdef")))
@@ -189,14 +191,15 @@ class RecipesTest < Minitest::Test
     assert_equal "pending", @mindsets.read("web-research")["status"]
     assert_nil @db.jobs.get(task["session_id"])
     set = @db.events.find { _1["kind"] == "credential_set" }
-    assert_equal({ "credential" => "tavily", "by" => "Emma", "tasks" => [task["id"]] }, set["body"])
+    asking = Mio::Records.waiting_call(@db.session_records([task["session_id"]]))
+    assert_equal({ "credential" => "tavily", "by" => "Emma", "calls" => [asking["id"]] }, set["body"])
     waiting = @tools.get_task(task["id"])
     assert_includes waiting, "Waiting for the users' answer to what it asked, as the event it posted says"
     assert_includes waiting, "\"kind\":\"credential_requested\",\"credential\":\"tavily\""
 
     # The chat gives the task the users' answer; its call tells it, with
     # whether the key is there.
-    assert_includes answer_task(task, { "body" => "I entered it." }), "Gave task"
+    assert_includes answer_task(task, { "body" => "I entered it." }), "Gave call"
     assert_equal "queued", @db.jobs.status(task["session_id"])
 
     # It goes on: tries the toolset as a job would, and says it works.

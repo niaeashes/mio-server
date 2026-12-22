@@ -50,19 +50,34 @@ module Mio
     end
 
     # The calls of the session's last request with tool calls that have no
-    # result yet, each with the id of its record (record_id). records: a
-    # session's, in id order. Each one's tool says what it comes to when
-    # the job runs (Agent: Tool's resume), so once a job has run, a call
-    # left open is one that waits (for the users, say: ask_choice, ask_user,
-    # request_credential); before, it may be one a crash cut off too.
+    # result yet, in the order they were made, each with the id of its
+    # record (record_id) and since: the record after which it began (its
+    # request's, or the result of the call before it there). records: a
+    # session's, in id order. The calls of a request run one after another
+    # (Agent), each once the one before has its result, so the first is
+    # the one that began: once a job has run, it waits (for the users, say:
+    # ask_choice, ask_user, request_credential); before, a crash may have
+    # cut it off. The others have not begun (waiting_call).
     def self.open_calls(records)
       open = []
+      since = nil
       records.each do |r|
-        open = r["tool_calls"].map { _1.merge("record_id" => r["id"]) } if r["role"] == "assistant" && r["tool_calls"]
-        open.reject! { _1["id"] == r["tool_call_id"] } if r["role"] == "tool"
+        if r["role"] == "assistant" && r["tool_calls"]
+          open = r["tool_calls"].map { _1.merge("record_id" => r["id"]) }
+          since = r["id"]
+        elsif r["role"] == "tool" && open.first&.dig("id") == r["tool_call_id"]
+          open.shift
+          since = r["id"]
+        elsif r["role"] == "tool"
+          open.reject! { _1["id"] == r["tool_call_id"] }
+        end
       end
-      open
+      open.empty? ? open : [open.first.merge("since" => since), *open.drop(1)]
     end
+
+    # The call the session waits on (open_calls: the one that began), or
+    # nil.
+    def self.waiting_call(records) = open_calls(records).first
 
     # Whether the session (its records, in id order) has input it has not
     # answered: it ends with a user message, or with a tool result while no

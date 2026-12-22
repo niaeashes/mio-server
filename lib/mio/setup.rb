@@ -12,7 +12,7 @@ module Mio
   # changes a toolset or a Mindset. A task's job that asked for one
   # (request_credential) waits (Tools::AWAIT) without holding a worker,
   # like one that asked the users a question: the chat hears that a key
-  # was entered (an event, with the tasks that asked for it) and gives
+  # was entered (an event, with the calls that asked for it) and gives
   # each its answer (answer_task); its call's tool tells it from that and
   # from whether the key is there.
   class Setup
@@ -67,9 +67,9 @@ module Mio
     end
 
     # The user entered a key (the app): the chat hears of it, with the
-    # tasks that asked for it, to give them their answer.
+    # calls that asked for it, to give them their answer.
     def key_entered(name, by: nil)
-      @chats&.post_event("credential_set", { "credential" => name, "by" => by, "tasks" => @credentials.asked_by(name) }.compact)
+      @chats&.post_event("credential_set", { "credential" => name, "by" => by, "calls" => @credentials.asked_by(name) }.compact)
     end
 
     # The user removed a key (the app): the chat hears of it.
