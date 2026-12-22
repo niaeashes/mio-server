@@ -69,7 +69,7 @@ module Mio
       CREATE TABLE IF NOT EXISTS inferences (
         id                TEXT PRIMARY KEY NOT NULL,
         session_id        TEXT,
-        stage             TEXT,
+        stage             TEXT,               -- Inferences::STAGES: tools (one step of a job: it may end in tool calls or the answer, as records say) / route (the Router)
         llm               TEXT NOT NULL,      -- the endpoint's name in llms
         started_at        TEXT NOT NULL,
         duration_ms       INTEGER,

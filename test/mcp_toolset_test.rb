@@ -185,6 +185,10 @@ class MCPToolsetTest < Minitest::Test
     with_server(bad) do
       assert_includes assert_raises(Mio::HTTPToolset::Error) { @toolsets.pin_tools("search", credentials: @credentials) }.message, "built in"
     end
+    not_object = FakeServer.new(tools: [{ "name" => "lookup", "inputSchema" => { "type" => "string" } }])
+    with_server(not_object) do # checked as the file will be read, before it is written
+      assert_includes assert_raises(M::Error) { @toolsets.pin_tools("search", credentials: @credentials) }.message, "an object schema"
+    end
     assert_equal %w[web-search ping], @toolsets.active("search").tools.keys # left as it was
   end
 
