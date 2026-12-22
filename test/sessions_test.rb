@@ -61,11 +61,11 @@ class SessionsTest < Minitest::Test
 
     # A task's session is its own, under the session it was asked in; it is not the chat's.
     task = @db.add_task(content: { "question" => "Check this" }, origin_session: third["session_id"])
-    refute_includes [session, third["session_id"]], task["session"]
+    refute_includes [session, third["session_id"]], task["session_id"]
     assert_equal third["session_id"], @sessions.parent(task)
-    assert_equal %w[task middle], @db.jobs.get(task["session"]).values_at("kind", "priority")
-    @db.add_record(session_id: task["session"], role: "user", content: "Check this")
-    refute @db.chat_session?(task["session"])
+    assert_equal %w[task middle], @db.jobs.get(task["session_id"]).values_at("kind", "priority")
+    @db.add_record(session_id: task["session_id"], role: "user", content: "Check this")
+    refute @db.chat_session?(task["session_id"])
     assert_equal third["session_id"], @db.latest_chat_session
   end
 
@@ -167,8 +167,8 @@ class SessionsTest < Minitest::Test
     say(@chats, "Hi") # the chat, cut off before it answered
     asked = @db.add_task(content: { "question" => "Asks the users" })
     @db.start_task(asked["id"])
-    @db.add_record(session_id: asked["session"], role: "user", content: "x")
-    @db.add_record(session_id: asked["session"], role: "assistant", content: "",
+    @db.add_record(session_id: asked["session_id"], role: "user", content: "x")
+    @db.add_record(session_id: asked["session_id"], role: "assistant", content: "",
                    tool_calls: [{ "id" => "q", "function" => { "name" => "ask_user", "arguments" => { "question" => "?" } } }])
     queued = @db.add_task(content: { "question" => "Not started" })
     done = @db.add_task(content: { "question" => "Done" })
@@ -177,9 +177,9 @@ class SessionsTest < Minitest::Test
     @db.instance_variable_set(:@jobs, Mio::Jobs.new(@db)) # a new process: no jobs
     hours_pass(3) # even when the chat's life is over by then
     Mio::Workers.new([], db: @db, hub: @hub, chats: @chats).start
-    assert_equal [@db.latest_chat_session, asked["session"], queued["session"]].sort,
-                 [@db.latest_chat_session, asked["session"], queued["session"]].map { @db.jobs.get(_1)["session"] }.sort
-    assert_nil @db.jobs.get(done["session"])
+    assert_equal [@db.latest_chat_session, asked["session_id"], queued["session_id"]].sort,
+                 [@db.latest_chat_session, asked["session_id"], queued["session_id"]].map { @db.jobs.get(_1)["session"] }.sort
+    assert_nil @db.jobs.get(done["session_id"])
     assert_equal({ "running" => 0, "queued" => 3 }, @db.jobs.counts)
   end
 
@@ -276,9 +276,10 @@ class SessionsTest < Minitest::Test
     assert_nil @db.session_continues(s2)
     joined = @tools.call("join_previous_session", {}, { session: s2 })
     assert joined.start_with?(Mio::Sessions::JOINED)
-    assert_nil @db.session_continues(s2) # joined once its result is recorded, as the Agent does
-    @db.add_record(session_id: s2, role: "tool", tool_call_id: "j", name: "join_previous_session", content: joined)
+    # Joined by the call, as the audit says; not by the wording of its result.
     assert_equal s1, @db.session_continues(s2)
+    assert_equal [{ "previous" => s1 }], @db.audit(kind: "session_joined", session: s2).map { _1["detail"] }
+    assert_empty @db.session_records([s2]).select { _1["role"] == "tool" }
     assert @db.continued?(s1)
     assert_includes @tools.call("join_previous_session", {}, { session: s2 }), "Error" # once
     assert_nil @sessions.joinable_previous(s1) # one that was joined cannot join further back either

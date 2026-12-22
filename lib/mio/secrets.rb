@@ -82,7 +82,8 @@ module Mio
       end
 
       # The one of this name, without its value: {name, spec (a Hash),
-      # set_by, set_at, expires_at, last_used_at}; nil: none.
+      # set_by (users.id), set_by_name, set_at, expires_at, last_used_at};
+      # nil: none.
       def row(name) = shown(@db.secret(name))
 
       def all = @db.secrets.map { shown(_1) }

@@ -133,7 +133,7 @@ class TasksTest < Minitest::Test
       _, task = run_task(tool_call("web_fetch", { "url" => "https://pasted.example/a" }),
                          question: "Key points of this page", urls: ["https://pasted.example/a"])
       assert_equal "running", task["status"]
-      assert_nil @db.jobs.get(task["session"]) # it waits
+      assert_nil @db.jobs.get(task["session_id"]) # it waits
 
       ready = true
       @db.instance_variable_set(:@jobs, Mio::Jobs.new(@db)) # a new process: no jobs
@@ -150,8 +150,8 @@ class TasksTest < Minitest::Test
   def test_a_toolset_call_cut_off_is_not_run_again
     task = @db.add_task(content: { "question" => "q", "urls" => [] })
     @db.set_task_mindset(task["id"], WEB_SEARCH.name)
-    @db.add_record(session_id: task["session"], role: "user", content: "q")
-    @db.add_record(session_id: task["session"], role: "assistant", content: "",
+    @db.add_record(session_id: task["session_id"], role: "user", content: "q")
+    @db.add_record(session_id: task["session_id"], role: "assistant", content: "",
                    tool_calls: [{ "id" => "c1", "function" => { "name" => "web_search", "arguments" => { "query" => "x" } } }])
     called = 0
     search = FakeSearch.new([])
@@ -210,7 +210,7 @@ class TasksTest < Minitest::Test
     assert_includes out, "Task #{ref(task["id"])} started: When is Emma's school winter break\n"
     assert_equal ["queued", asked], task.values_at("status", "reply_to")
     assert_equal({ "question" => "When is Emma's school winter break", "urls" => [] }, task["content"])
-    assert_equal [task["id"], task["session"], "task"], @db.jobs.claim.values_at("task_id", "session", "kind")
+    assert_equal [task["id"], task["session_id"], "task"], @db.jobs.claim.values_at("task_id", "session", "kind")
     assert_equal 1, @queued
   end
 
@@ -247,12 +247,12 @@ class TasksTest < Minitest::Test
     declassified = %i[declassified_read]
     task = @db.add_task(content: { "question" => "q" }, attribute: declassified)
     assert_equal "queued", task["status"]
-    assert task["session"]
+    assert task["session_id"]
     assert_equal declassified, @db.task_attribute(task["id"])
     job = @db.jobs.claim
-    assert_equal [task["id"], task["session"], "middle"], job.values_at("task_id", "session", "priority")
+    assert_equal [task["id"], task["session_id"], "middle"], job.values_at("task_id", "session", "priority")
     task_worker(FakeLLM.new(answer("a")), mindsets: StoreOf.new([WEB_READING])).run(job)
-    assert_equal [["user", Mio::Prompts.task_input(task["content"])], %w[assistant a]], transcript(@db, task["session"])
+    assert_equal [["user", Mio::Prompts.task_input(task["content"])], %w[assistant a]], transcript(@db, task["session_id"])
     assert_equal "web-reading", @db.task(task["id"])["mindset"]
     assert @db.task(task["id"])["started_at"]
   end
@@ -333,7 +333,7 @@ class TasksTest < Minitest::Test
     asking = FakeLLM.new(tool_call("ask_user", { "question" => "Which service: Tavily (free) or Exa ($10 free a month)?" }))
     run_task_job(asking, t)
     task = nth_task(@db, 1)
-    session = task["session"]
+    session = task["session_id"]
     assert_equal "running", task["status"]
     assert_nil @db.jobs.get(session) # it waits: no job
     event = @db.events.find { _1["kind"] == "task_question" }
@@ -382,7 +382,7 @@ class TasksTest < Minitest::Test
     t.start_task({ "question" => "Set Mio up for web search" }, {})
     run_task_job(FakeLLM.new(tool_call("ask_user", { "question" => "Which service?" })), t)
     task = nth_task(@db, 1)
-    session = task["session"]
+    session = task["session_id"]
 
     @db.instance_variable_set(:@jobs, Mio::Jobs.new(@db)) # a new process: no jobs
     @db.jobs.restore
@@ -424,7 +424,7 @@ class TasksTest < Minitest::Test
   # about to rest) runs again; one with nothing new rests at once.
   def test_a_task_woken_while_it_runs_runs_again
     task = @db.add_task(content: { "question" => "q" })
-    session = task["session"]
+    session = task["session_id"]
     job = @db.jobs.claim(priorities: %w[middle]) until job&.dig("session") == session
     refute @db.jobs.wake(session) # running already
     assert_equal "queued", @db.jobs.rest(session) { false }
@@ -439,7 +439,7 @@ class TasksTest < Minitest::Test
     t = asking_tools
     t.start_task({ "question" => "Set Mio up for web search" }, {})
     task = nth_task(@db, 1)
-    session = task["session"]
+    session = task["session_id"]
     @db.start_task(task["id"])
     @db.set_task_mindset(task["id"], ASKER.name)
     @db.add_record(session_id: session, role: "user", content: "x")
@@ -577,7 +577,7 @@ class TasksTest < Minitest::Test
     # A task that failed: no result, and why.
     task = @db.add_task(content: { "question" => "Emma's school" })
     @db.end_task(task["id"], status: "failed", error: "no Mindset can do it")
-    @db.jobs.finish(task["session"])
+    @db.jobs.finish(task["session_id"])
     out = t.get_task(task["id"])
     assert_includes out, "Why it failed: no Mindset can do it"
     refute_includes out, "What came of it"
@@ -646,7 +646,7 @@ class TasksTest < Minitest::Test
   def test_the_chat_may_leave_a_task_untold
     task = @db.add_task(content: { "question" => "Rain tomorrow?" })
     @db.end_task(task["id"], status: "done")
-    @db.jobs.finish(task["session"])
+    @db.jobs.finish(task["session_id"])
     @chats.post_event(*Mio::Prompts.task_event(@db.task(task["id"])))
     refute told.first.key?("tell")
     run_inside(answer(Mio::Prompts::NOTHING_TO_SAY))

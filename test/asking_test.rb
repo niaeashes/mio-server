@@ -24,7 +24,7 @@ class AskingTest < Minitest::Test
 
   # A task's call, recorded as a job records it.
   def call(name, id: Mio::Tool.call_id, args: {})
-    @db.add_record(session_id: @task["session"], role: "assistant", content: "",
+    @db.add_record(session_id: @task["session_id"], role: "assistant", content: "",
                    tool_calls: [{ "id" => id, "function" => { "name" => name, "arguments" => args } }])
     id
   end
@@ -46,7 +46,7 @@ class AskingTest < Minitest::Test
       id = call("ask_user")
       assert_nil @tools.asking(id) # before it ran, it asks nothing
       out = @tools.call("ask_user", {}, { mindset: Mio::Mindsets::Mindset.new(name: "m", tools: %w[ask_user]), task_id: @task["id"],
-                                          session: @task["session"], call_id: id })
+                                          session: @task["session_id"], call_id: id })
       assert_same Mio::Tools::AWAIT, out
 
       status, body = get("/api/asking/#{id}")
@@ -58,7 +58,7 @@ class AskingTest < Minitest::Test
       refute_includes JSON.generate(@db.records(limit: 500)), SECRET
 
       # Once the call has its result, it asks no more.
-      @db.add_record(session_id: @task["session"], role: "tool", tool_call_id: id, name: "ask_user", content: "Approved.")
+      @db.add_record(session_id: @task["session_id"], role: "tool", tool_call_id: id, name: "ask_user", content: "Approved.")
       assert_equal 404, get("/api/asking/#{id}")[0]
       assert_equal [200, { "asking" => [] }], get("/api/asking")
     end

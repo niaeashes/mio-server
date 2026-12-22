@@ -84,8 +84,8 @@ module Mio
         true
       end
 
-      # The user's value (the app), in place of the one there was.
-      # expires_at: ISO8601 or nil.
+      # The user's value (the app), in place of the one there was. by: who
+      # did (users.id). expires_at: ISO8601 or nil.
       def set(name, value, by:, expires_at: nil)
         s = slot(name) or raise Error, "no credential named #{name}"
         value = value.to_s.strip
@@ -106,7 +106,7 @@ module Mio
         entry(s)
       end
 
-      # Erases the value. by: who did (a user's name). False when there was
+      # Erases the value. by: who did (users.id). False when there was
       # none.
       def revoke(name, by: nil)
         @db.atomically do
@@ -160,7 +160,7 @@ module Mio
         call = asking(s.name)
         { "name" => s.name, "toolset" => s.toolset, "purpose" => call&.dig(:about) || s.purpose, "origin" => s.origin,
           "header" => s.header, "scheme" => s.scheme, "status" => status(s.name), "requested_at" => call&.dig(:at),
-          "set_by" => r["set_by"], "set_at" => r["set_at"], "expires_at" => r["expires_at"], "last_used_at" => r["last_used_at"] }
+          "set_by" => r["set_by_name"], "set_at" => r["set_at"], "expires_at" => r["expires_at"], "last_used_at" => r["last_used_at"] }
       end
 
       def asking(name) = asking_calls(name).first
@@ -169,8 +169,8 @@ module Mio
       # result yet), oldest first: {task, about, at}.
       def asking_calls(name)
         @db.open_tasks.filter_map do |task|
-          next unless task["session"]
-          call = Records.open_calls(@db.session_records([task["session"]])).find do |c|
+          next unless task["session_id"]
+          call = Records.open_calls(@db.session_records([task["session_id"]])).find do |c|
             c.dig("function", "name") == "request_credential" && c.dig("function", "arguments", "name").to_s.strip == name
           end
           call && { task: task["id"], about: call.dig("function", "arguments", "about"), at: @db.record(call["record_id"])&.dig("created_at") }

@@ -156,7 +156,7 @@ module Mio
     # alive now and in the tasks not ended yet: each {"tool_call_id",
     # "task", "kind"} (what each asks is read by its id: asking).
     def askings
-      sessions = [@chats&.current, *@db.open_tasks.map { _1["session"] }].compact.uniq
+      sessions = [@chats&.current, *@db.open_tasks.map { _1["session_id"] }].compact.uniq
       sessions.flat_map do |session|
         records = @db.session_records([session])
         Records.open_calls(records).filter_map do |call|

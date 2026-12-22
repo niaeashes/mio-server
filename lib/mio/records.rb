@@ -75,7 +75,7 @@ module Mio
       end
     end
 
-    KEYS = %w[id session_id seq role content tool_calls tool_call_id name speaker_name user_id hidden_from_models created_at].freeze
+    KEYS = %w[id session_id role content tool_calls tool_call_id name user_id speaker_name hidden_from_models created_at].freeze
 
     # A record as the API gives it (to the users' apps: what it holds
     # hidden from models too, which is the users' own).

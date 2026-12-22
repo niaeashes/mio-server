@@ -77,9 +77,11 @@ class CredentialsTest < Minitest::Test
     assert_raises(C::Error) { @store.set("tavily", "#{KEY}\r\nX-Evil: 1", by: "Emma") }
     assert_raises(C::Error) { @store.set("tavily", KEY, by: "Emma", expires_at: "tomorrow") }
     assert_equal "none", @store.status("tavily")
-    @store.set("tavily", KEY, by: "Emma")
+    emma, = sign_in_user(@db)
+    @store.set("tavily", KEY, by: emma["id"]) # kept by id, shown by name
     listed = @store.list.first
     assert_equal ["set", "Emma", "https://api.tavily.com"], listed.values_at("status", "set_by", "origin")
+    assert_equal emma["id"], @db.secret("tavily")["set_by"]
     refute_includes JSON.generate(@store.list), KEY
     refute_includes JSON.generate(@db.secrets), KEY # encrypted at rest
     assert_equal SLOT.spec, JSON.parse(@db.secret("tavily")["spec"])
@@ -103,7 +105,7 @@ class CredentialsTest < Minitest::Test
     assert_equal ["Authorization", "Bearer #{KEY}"], header
     use = @db.audit(kind: "credential_used").first
     assert_equal({ "name" => "tavily", "toolset" => "web", "tool" => "web_search", "origin" => "https://api.tavily.com" }, use["detail"])
-    assert_equal [session, task, "call_1"], use.values_at("session", "task_id", "tool_call_id")
+    assert_equal [session, task, "call_1"], use.values_at("session_id", "task_id", "tool_call_id")
     refute_nil @store.list.first["last_used_at"]
   end
 
@@ -176,10 +178,10 @@ class CredentialsTest < Minitest::Test
   # kept. The value never goes by a model.
   def test_a_job_asks_and_the_chat_hears_of_it
     task = @db.add_task(content: { "question" => "Set up search" })
-    @db.add_record(session_id: task["session"], role: "assistant", content: "",
+    @db.add_record(session_id: task["session_id"], role: "assistant", content: "",
                    tool_calls: [{ "id" => "c1", "function" => { "name" => "request_credential", "arguments" => ABOUT } }])
     assert_same Mio::Tools::AWAIT, tools.call("request_credential", ABOUT, { mindset: KEYS, task_id: task["id"], message_id: 0,
-                                                                          session: task["session"], call_id: "c1" })
+                                                                          session: task["session_id"], call_id: "c1" })
     listed = @store.list.first
     assert_equal ["requested", ABOUT["about"]], listed.values_at("status", "purpose")
     refute_nil listed["requested_at"]
@@ -222,7 +224,7 @@ class CredentialsTest < Minitest::Test
     assert_equal 404, call.("/api/credentials/tavily/decline", "POST")[0] # declining is said in the chat
     status, body = call.("/api/credentials/tavily", "PUT", { value: KEY })
     assert_equal 200, status
-    assert_equal "set", JSON.parse(body)["credential"]["status"]
+    assert_equal %w[set Emma], JSON.parse(body)["credential"].values_at("status", "set_by")
     refute_includes body, KEY
     refute_includes call.("/api/credentials")[1], KEY
     # The chat hears of it (it may have asked for it); never the value.
@@ -235,7 +237,8 @@ class CredentialsTest < Minitest::Test
     refute_includes io.string, KEY # the server never logs it
     refute_includes JSON.generate(@db.records), KEY
     assert_equal [%w[credential_set none], %w[credential_revoked set]], @db.audit.map { [_1["kind"], _1["detail"]["was"]] }
-    assert_equal ["Emma", "Emma"], @db.audit.map { _1["detail"]["by"] }
+    emma = @db.user_named("Emma")["id"]
+    assert_equal [emma, emma], @db.audit.map { _1["detail"]["by"] } # users.id: no name in the audit
   end
 
   # The audit holds what happened to a key and where it went, never its

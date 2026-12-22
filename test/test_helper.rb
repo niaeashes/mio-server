@@ -155,7 +155,7 @@ module TestHelpers
   def chats_for(db, sessions: Mio::Sessions.new(db: db)) = Mio::Chats.new(db: db, sessions: sessions)
 
   # A user message in the chat, as POST /api/messages gives it; its record.
-  def say(chats, text, name: "Emma") = chats.post_message(text, speaker: "user:1", speaker_name: name, user_id: 1)
+  def say(chats, text, name: "Emma") = chats.post_message(text, user_id: "1", speaker_name: name)
 
   # What Mio said in the same session as `rec`, as if the chat had answered.
   def mio_said(db, rec, text)

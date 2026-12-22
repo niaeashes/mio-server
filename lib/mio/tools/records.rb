@@ -177,7 +177,7 @@ module Mio
 
     # "#3f9a2c1e 2026-12-01(Tue) 14:03 Emma: ..." — speaker, time and ID on every message.
     def format_message(m, max: nil)
-      who = m["role"] == "assistant" ? (@assistant_name || "Assistant") : (m["speaker_name"] || m["speaker"] || "User")
+      who = m["role"] == "assistant" ? (@assistant_name || "Assistant") : (m["speaker_name"] || "User")
       text = m["content"].to_s
       text = truncate(text, max) if max
       "#{Tools.ref(m["id"])} #{Prompts.stamp(m["created_at"])} #{who}: #{text}"
@@ -190,7 +190,6 @@ module Mio
       return "Error: only available when replying in chat" unless self.class.from_user?(context)
       prev = @sessions.join_previous(context[:session])
       return "Error: there is no previous session to join (only the session just before can be joined, and only once). Read earlier conversation with read_messages / search_history" unless prev
-      # Its result is what joins it (Sessions::JOINED).
       "#{Sessions::JOINED} (from #{Prompts.stamp(prev["started_at"])}). Its conversation is visible from now on.\n" +
         Tools.for_users("nothing to tell of this; answer their message with what you can now see.")
     end

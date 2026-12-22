@@ -34,7 +34,7 @@ class InferencesTest < Minitest::Test
     assert_in_delta 40_000.0 / stats["generation_ms"], stats["tokens_per_second"], 0.01
     row = @db.inferences.first
     assert_equal [session, "route", "together", 300, 40, "m", 0, nil],
-                 row.values_at("session", "stage", "llm", "input_tokens", "output_tokens", "model", "cached_tokens", "cost_usd")
+                 row.values_at("session_id", "stage", "llm", "input_tokens", "output_tokens", "model", "cached_tokens", "cost_usd")
     assert row["duration_ms"] >= 20
   end
 
@@ -123,7 +123,7 @@ class InferencesTest < Minitest::Test
     llm = Mio::Inferences::Meter.new(FakeLLM.new(answer("x")), db: @db, name: "local")
     llm.chat(mindset: Mio::Mindsets::CHAT, messages: [], think: false)
     row = @db.inferences.first
-    assert_equal [nil, nil, "local", nil], row.values_at("session", "stage", "llm", "input_tokens")
+    assert_equal [nil, nil, "local", nil], row.values_at("session_id", "stage", "llm", "input_tokens")
     assert row["duration_ms"]
     # The context does not leak out of its block.
     Mio::Inferences.with(session: 1) { Mio::Inferences.with(stage: "route") { assert_equal({ session: 1, stage: "route" }, Mio::Inferences.context) } }
@@ -154,9 +154,9 @@ class InferencesTest < Minitest::Test
     model = llm.(tool_call("web_fetch", { "url" => "https://x.example/" }), answer("Done"))
     outside = @db.jobs.claim
     outside_worker(db: @db, mindsets: StoreOf.new([WEB_READING]), llm: model).run(outside)
-    got = @db.inferences.map { _1.values_at("session", "stage") }
+    got = @db.inferences.map { _1.values_at("session_id", "stage") }
     assert_equal [*[[chat["session"], "tools"]] * 3, [outside["session"], "tools"], [outside["session"], "tools"]], got
     # And they add up per task in the status the app reads.
-    assert_equal [outside["session"], 2], @db.recent_tasks.first.values_at("session", "inferences")
+    assert_equal [outside["session"], 2], @db.recent_tasks.first.values_at("session_id", "inferences")
   end
 end

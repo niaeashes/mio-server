@@ -22,23 +22,23 @@ module Mio
       -- to a model is chosen from it (Agent). The old messages table, if a
       -- DB has one, is left as it was and no longer read.
       -- Every id is one of Mio's (ID): a UUIDv7, given in order, so ordering
-      -- by id is ordering by when each was made.
+      -- by id is ordering by when each was made: a session's records are in
+      -- id order. A session is referred to as session_id in every table.
       CREATE TABLE IF NOT EXISTS records (
         id           TEXT PRIMARY KEY NOT NULL,
         session_id   TEXT NOT NULL,             -- the session (an id; see Sessions)
-        seq          INTEGER NOT NULL,          -- its place in the session, from 1
         role         TEXT NOT NULL,             -- user / assistant / tool (never system)
         content      TEXT,                      -- user: as written (the time is added when sent); assistant: what the model said ('' when nothing); tool: the result
         tool_calls   TEXT,                      -- assistant: JSON [{id, function: {name, arguments}}]
         tool_call_id TEXT,                      -- tool: the call it answers
         name         TEXT,                      -- tool: the tool's name
-        speaker      TEXT,                      -- a user message: "user:<id>"; a result its tool gave as the job ran again: "resume" (Agent::RESUMED)
-        speaker_name TEXT,
-        user_id      TEXT,
+        speaker      TEXT,                      -- a result its tool gave as the job ran again: "resume" (Agent::RESUMED); else NULL
+        user_id      TEXT,                      -- a user message: users.id of who wrote it
+        speaker_name TEXT,                      -- a user message: their name as it was then (the model was told it; records are never changed)
         hidden_from_models TEXT,                -- JSON object: never sent to a model; the server's code and the users' apps read it (Records)
-        created_at   TEXT NOT NULL,
-        UNIQUE (session_id, seq)
+        created_at   TEXT NOT NULL
       );
+      CREATE INDEX IF NOT EXISTS records_session ON records(session_id, id);
       -- Full-text index over what may be said (user and assistant records
       -- with content; searches keep to the chat, see SAID).
       -- trigram works for Japanese, which has no spaces; terms shorter than 3
@@ -68,7 +68,7 @@ module Mio
       -- for (a task's, the Router's choice for it included; NULL: none).
       CREATE TABLE IF NOT EXISTS inferences (
         id                TEXT PRIMARY KEY NOT NULL,
-        session           TEXT,
+        session_id        TEXT,
         stage             TEXT,
         llm               TEXT NOT NULL,      -- the endpoint's name in llms
         started_at        TEXT NOT NULL,
@@ -85,20 +85,20 @@ module Mio
       -- What the server logged (Logs::Recorder), with the session it was
       -- logged in (NULL: outside any). Deleted after logs.keep_days.
       CREATE TABLE IF NOT EXISTS logs (
-        id      TEXT PRIMARY KEY NOT NULL,
-        at      TEXT NOT NULL,
-        level   TEXT NOT NULL,                -- debug / info / warn / error / fatal
-        session TEXT,
-        text    TEXT NOT NULL
+        id         TEXT PRIMARY KEY NOT NULL,
+        at         TEXT NOT NULL,
+        level      TEXT NOT NULL,             -- debug / info / warn / error / fatal
+        session_id TEXT,
+        text       TEXT NOT NULL
       );
-      CREATE INDEX IF NOT EXISTS logs_session ON logs(session, id);
+      CREATE INDEX IF NOT EXISTS logs_session ON logs(session_id, id);
       CREATE INDEX IF NOT EXISTS logs_at ON logs(at);
       -- Work the user asked for (see Tasks). content is what the task
       -- works on. A session that is no task's is the chat's (TASK_SESSIONS, CHAT).
       CREATE TABLE IF NOT EXISTS tasks (
         id             TEXT PRIMARY KEY NOT NULL,
         content        TEXT NOT NULL,         -- JSON {question, urls}
-        session        TEXT,                  -- the session it runs in, given when it is made (see Sessions)
+        session_id     TEXT,                  -- the session it runs in, given when it is made (see Sessions)
         origin_session TEXT,                  -- the session it was asked in (the chat's)
         origin_call    TEXT,                  -- the tool call (start_task) that asked for it
         reply_to       TEXT,                  -- the user message (records.id) it was asked after
@@ -160,7 +160,7 @@ module Mio
         name         TEXT PRIMARY KEY NOT NULL,
         spec         TEXT NOT NULL,
         sealed       TEXT NOT NULL,
-        set_by       TEXT,
+        set_by       TEXT,                    -- users.id of who set it
         set_at       TEXT NOT NULL,
         expires_at   TEXT,
         last_used_at TEXT
@@ -173,20 +173,21 @@ module Mio
         id           TEXT PRIMARY KEY NOT NULL,
         at           TEXT NOT NULL,
         kind         TEXT NOT NULL,           -- see Audit::KINDS
-        session      TEXT,                    -- the session it happened in (see Sessions)
+        session_id   TEXT,                    -- the session it happened in (see Sessions)
         task_id      TEXT,                    -- the task it was for
         tool_call_id TEXT,                    -- the tool call it happened in (records.tool_calls' id)
         detail       TEXT NOT NULL            -- JSON
       );
       CREATE INDEX IF NOT EXISTS audit_kind ON audit(kind, id);
+      CREATE INDEX IF NOT EXISTS audit_session ON audit(session_id, kind);
       CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit BEGIN
         SELECT RAISE(ABORT, 'audit is append-only');
       END;
       CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit BEGIN
         SELECT RAISE(ABORT, 'audit is append-only');
       END;
-      CREATE INDEX IF NOT EXISTS inferences_session ON inferences(session);
-      CREATE INDEX IF NOT EXISTS tasks_session ON tasks(session);
+      CREATE INDEX IF NOT EXISTS inferences_session ON inferences(session_id);
+      CREATE INDEX IF NOT EXISTS tasks_session ON tasks(session_id);
       -- What a tool keeps for one of its calls (see Tools#memo) until the
       -- call has its result: what it did, what it holds while it waits.
       -- Never given to a model. Deleted with the call's result written
@@ -254,7 +255,7 @@ module Mio
     # it that no model is given (Records). A call's result ends its tool's
     # memo (tool_memo), in the same write.
     def add_record(session_id:, role:, content: nil, tool_calls: nil, tool_call_id: nil, name: nil, speaker: nil,
-                   speaker_name: nil, user_id: nil, hidden_from_models: nil)
+                   user_id: nil, speaker_name: nil, hidden_from_models: nil)
       calls = tool_calls && !tool_calls.empty? ? JSON.generate(tool_calls) : nil
       hidden = hidden_from_models
       raise ArgumentError, "hidden_from_models must be a Hash" unless hidden.nil? || hidden.is_a?(Hash)
@@ -262,11 +263,10 @@ module Mio
       sync do
         id = ID.new
         tx do
-          seq = @db.get_first_value("SELECT COALESCE(MAX(seq), 0) + 1 FROM records WHERE session_id = ?", [session_id])
-          @db.execute(<<~SQL, [id, session_id, seq, role, content, calls, tool_call_id, name, speaker, speaker_name, user_id, hidden, now])
-            INSERT INTO records (id, session_id, seq, role, content, tool_calls, tool_call_id, name, speaker, speaker_name, user_id,
+          @db.execute(<<~SQL, [id, session_id, role, content, calls, tool_call_id, name, speaker, user_id, speaker_name, hidden, now])
+            INSERT INTO records (id, session_id, role, content, tool_calls, tool_call_id, name, speaker, user_id, speaker_name,
                                  hidden_from_models, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           SQL
           if role == "tool" && tool_call_id
             @db.execute("DELETE FROM tool_memos WHERE session_id = ? AND tool_call_id = ?", [session_id, tool_call_id])
@@ -473,7 +473,7 @@ module Mio
                 model, cached_tokens, cost_usd]
       sync do
         @db.execute(<<~SQL, values)
-          INSERT INTO inferences (id, session, stage, llm, started_at, duration_ms, input_tokens, output_tokens, generation_ms,
+          INSERT INTO inferences (id, session_id, stage, llm, started_at, duration_ms, input_tokens, output_tokens, generation_ms,
                                   tokens_per_second, model, cached_tokens, cost_usd)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         SQL
@@ -500,13 +500,13 @@ module Mio
     # The endpoint (llms' name) of the session's last inference at this
     # stage, or nil.
     def last_llm(session, stage:)
-      sync { @db.get_first_value("SELECT llm FROM inferences WHERE session = ? AND stage = ? ORDER BY id DESC LIMIT 1", [session, stage]) }
+      sync { @db.get_first_value("SELECT llm FROM inferences WHERE session_id = ? AND stage = ? ORDER BY id DESC LIMIT 1", [session, stage]) }
     end
 
     # Every inference, or a session's, in id order.
     def inferences(session: nil)
       sync do
-        rows = session ? @db.execute("SELECT * FROM inferences WHERE session = ? ORDER BY id", [session]) : @db.execute("SELECT * FROM inferences ORDER BY id")
+        rows = session ? @db.execute("SELECT * FROM inferences WHERE session_id = ? ORDER BY id", [session]) : @db.execute("SELECT * FROM inferences ORDER BY id")
         rows.map { row(_1) }
       end
     end
@@ -516,7 +516,7 @@ module Mio
     def add_log(level:, text:, session: nil)
       sync do
         id = ID.new
-        @db.execute("INSERT INTO logs (id, at, level, session, text) VALUES (?, ?, ?, ?, ?)", [id, now, level, session, text])
+        @db.execute("INSERT INTO logs (id, at, level, session_id, text) VALUES (?, ?, ?, ?, ?)", [id, now, level, session, text])
         row(@db.execute("SELECT * FROM logs WHERE id = ?", [id]).first)
       end
     end
@@ -527,7 +527,7 @@ module Mio
       conds = []
       params = []
       if session
-        conds << "session = ?"
+        conds << "session_id = ?"
         params << session
       end
       if before
@@ -547,7 +547,7 @@ module Mio
 
     # --- sessions (see Sessions) ------------------------------------------
     # A session is only an id that records, log lines and inferences carry.
-    # A task's is the task's (tasks.session); any other is the chat's. What
+    # A task's is the task's (tasks.session_id); any other is the chat's. What
     # there is to know of one is in its records.
 
     # A new session's id: as every id, after every one given before.
@@ -570,8 +570,8 @@ module Mio
     def previous_chat_session(id) = sync { previous_chat(id) }
 
     # The chat session this one continues, or nil: the one before it, once
-    # it was joined to it (join_previous_session): a result of that call
-    # saying so is in its records (Sessions::JOINED).
+    # it was joined to it (join_previous_session): the audit says so
+    # (session_joined, Sessions#join_previous).
     def session_continues(id)
       sync { joined?(id) ? previous_chat(id)&.fetch("id") : nil }
     end
@@ -594,7 +594,7 @@ module Mio
       sync do
         ids.sort.reverse.filter_map do |id|
           r = @db.execute("SELECT MIN(created_at) AS first, MAX(created_at) AS last FROM records WHERE session_id = ?", [id]).first
-          task = task_row(@db.execute("SELECT * FROM tasks WHERE session = ?", [id]).first)
+          task = task_row(@db.execute("SELECT * FROM tasks WHERE session_id = ?", [id]).first)
           next unless task || r["first"]
           { "id" => id, "task" => task,
             "started_at" => task ? task["created_at"] : r["first"],
@@ -622,12 +622,12 @@ module Mio
         values = [id, JSON.generate(content), new_session, origin_session, origin_call, reply_to, sources,
                   JSON.generate(Flow.state(attribute).map(&:to_s)), now]
         @db.execute(<<~SQL, values)
-          INSERT INTO tasks (id, content, session, origin_session, origin_call, reply_to, url_sources, attribute, status, created_at)
+          INSERT INTO tasks (id, content, session_id, origin_session, origin_call, reply_to, url_sources, attribute, status, created_at)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)
         SQL
         task_row(@db.execute("SELECT * FROM tasks WHERE id = ?", [id]).first)
       end
-      after_commit { jobs.wake(task["session"]) }
+      after_commit { jobs.wake(task["session_id"]) }
       task
     end
 
@@ -638,7 +638,7 @@ module Mio
     def tasks_named(given) = sync { @db.execute("SELECT * FROM tasks WHERE #{NAMED}", [given, given]).map { task_row(_1) } }
 
     # The task whose session this is, or nil (the chat's).
-    def task_of_session(session) = sync { task_row(@db.execute("SELECT * FROM tasks WHERE session = ?", [session]).first) }
+    def task_of_session(session) = sync { task_row(@db.execute("SELECT * FROM tasks WHERE session_id = ?", [session]).first) }
 
     # Running from now on; started_at stays the first start.
     def start_task(id)
@@ -715,10 +715,10 @@ module Mio
         @db.execute(<<~SQL, [limit]).map { task_row(_1).except("state") }
           SELECT t.*, COALESCE(x.n, 0) AS inferences, x.input_tokens, x.output_tokens, x.generation_ms
           FROM tasks t LEFT JOIN (
-            SELECT session, COUNT(*) AS n, SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens,
+            SELECT session_id, COUNT(*) AS n, SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens,
                    SUM(generation_ms) AS generation_ms
-            FROM inferences GROUP BY session
-          ) x ON x.session = t.session
+            FROM inferences GROUP BY session_id
+          ) x ON x.session_id = t.session_id
           ORDER BY t.id DESC LIMIT ?
         SQL
       end
@@ -726,11 +726,12 @@ module Mio
 
     # --- secrets (see Secrets) --------------------------------------------
 
-    def secret(name) = sync { row(@db.execute("SELECT * FROM secrets WHERE name = ?", [name]).first) }
+    # With the name of who set it (set_by_name; nil: no such user).
+    def secret(name) = sync { row(@db.execute("#{SECRET} WHERE s.name = ?", [name]).first) }
 
-    def secrets = sync { @db.execute("SELECT * FROM secrets ORDER BY name").map { row(_1) } }
+    def secrets = sync { @db.execute("#{SECRET} ORDER BY s.name").map { row(_1) } }
 
-    # The value for name, in place of the one there was.
+    # The value for name, in place of the one there was. set_by: users.id.
     def put_secret(name, spec:, sealed:, set_by:, expires_at: nil)
       sync do
         @db.execute(<<~SQL, [name, spec, sealed, set_by, now, expires_at])
@@ -757,23 +758,28 @@ module Mio
     def add_audit(kind:, detail:, session: nil, task_id: nil, tool_call_id: nil)
       sync do
         id = ID.new
-        @db.execute("INSERT INTO audit (id, at, kind, session, task_id, tool_call_id, detail) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        @db.execute("INSERT INTO audit (id, at, kind, session_id, task_id, tool_call_id, detail) VALUES (?, ?, ?, ?, ?, ?, ?)",
                     [id, now, kind, session, task_id, tool_call_id, JSON.generate(detail)])
         id
       end
     end
 
-    # Audit rows in id order: of one kind (or all), those after `after`
-    # (nil: from the first).
-    def audit(kind: nil, after: nil, limit: 1000)
-      after = after.to_s
+    # Audit rows in id order: of one kind (or all), of one session (or
+    # any), those after `after` (nil: from the first).
+    def audit(kind: nil, session: nil, after: nil, limit: 1000)
+      conds = ["id > ?"]
+      params = [after.to_s]
+      if kind
+        conds << "kind = ?"
+        params << kind
+      end
+      if session
+        conds << "session_id = ?"
+        params << session
+      end
       sync do
-        rows = if kind
-          @db.execute("SELECT * FROM audit WHERE kind = ? AND id > ? ORDER BY id LIMIT ?", [kind, after, limit])
-        else
-          @db.execute("SELECT * FROM audit WHERE id > ? ORDER BY id LIMIT ?", [after, limit])
-        end
-        rows.map { |h| row(h).merge("detail" => JSON.parse(h["detail"])) }
+        @db.execute("SELECT * FROM audit WHERE #{conds.join(" AND ")} ORDER BY id LIMIT ?", [*params, limit])
+           .map { |h| row(h).merge("detail" => JSON.parse(h["detail"])) }
       end
     end
 
@@ -918,7 +924,7 @@ module Mio
     private
 
     # The tasks' sessions. Any other session is the chat's.
-    TASK_SESSIONS = "SELECT session FROM tasks WHERE session IS NOT NULL"
+    TASK_SESSIONS = "SELECT session_id FROM tasks WHERE session_id IS NOT NULL"
     # A record of the chat.
     CHAT = "session_id NOT IN (#{TASK_SESSIONS})"
     # What was said: in the chat, a user message (user) or what Mio said
@@ -930,9 +936,11 @@ module Mio
     # A row named by a model's id (ID.parse), given twice: the id, or the
     # digits it ends with.
     NAMED = "(id = ? OR substr(id, -#{ID::SHORT}) = ?)"
+    # A secret's row, with the name of who set it.
+    SECRET = "SELECT s.*, u.name AS set_by_name FROM secrets s LEFT JOIN users u ON u.id = s.set_by"
     # Where ids are given (ID.past is told the latest of each at open).
     ID_TABLES = %w[records events inferences logs tasks audit users passkeys auth_tokens invites].freeze
-    private_constant :TASK_SESSIONS, :CHAT, :SAID, :USER, :NAMED, :ID_TABLES
+    private_constant :TASK_SESSIONS, :CHAT, :SAID, :USER, :NAMED, :SECRET, :ID_TABLES
 
     # The latest id of each table, and of the sessions.
     def held_ids
@@ -960,11 +968,9 @@ module Mio
       prev && { "id" => prev, "started_at" => started_at(prev) }
     end
 
-    # Whether the chat session was joined to the one before (Sessions::JOINED).
-    def joined?(id)
-      !@db.execute("SELECT 1 FROM records WHERE session_id = ? AND role = 'tool' AND name = 'join_previous_session' " \
-                   "AND content LIKE ? LIMIT 1", [id, "#{Sessions::JOINED}%"]).empty?
-    end
+    # Whether the chat session was joined to the one before (the audit's
+    # session_joined).
+    def joined?(id) = !@db.execute("SELECT 1 FROM audit WHERE session_id = ? AND kind = 'session_joined' LIMIT 1", [id]).empty?
 
     def task_row(h)
       r = row(h)

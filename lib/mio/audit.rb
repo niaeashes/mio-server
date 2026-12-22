@@ -24,9 +24,17 @@ module Mio
   # - attribute_changed: a task's Attribute (Flow) moved on, from what to
   #   what and by what: created, tool_call, declassify or endorse
   #   (Tasks.change_attribute).
+  # - session_joined: a chat session was joined to the one before it, from
+  #   then on it continues that one (Sessions#join_previous; DB#joined?).
+  # - toolset_tried: a job called one of a toolset's tools with try_toolset
+  #   and what came back was taken in, so it may say the toolset works
+  #   (Tools#try_toolset, set_toolset_status).
+  #
+  # The last two are read back as what they say: the code goes by them,
+  # not by the wording of a result.
   module Audit
     KINDS = %w[credential_requested credential_set credential_revoked credential_used
-               tool_denied llm_denied declassify endorse attribute_changed].freeze
+               tool_denied llm_denied declassify endorse attribute_changed session_joined toolset_tried].freeze
 
     # Appends one row. where: session / task / tool_call, over the
     # context's.
@@ -34,6 +42,13 @@ module Mio
       raise ArgumentError, "audit kind: #{kind}" unless KINDS.include?(kind)
       ctx = Inferences.context.merge(where)
       db.add_audit(kind: kind, detail: detail, session: ctx[:session], task_id: ctx[:task], tool_call_id: ctx[:tool_call])
+    end
+
+    # Whether the session has a row of this kind whose detail holds these
+    # values.
+    def self.in_session?(db, session, kind, **detail)
+      return false unless session
+      db.audit(kind: kind, session: session).any? { |r| detail.all? { |k, v| r["detail"][k.to_s] == v } }
     end
   end
 end

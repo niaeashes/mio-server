@@ -58,15 +58,14 @@ module Mio
 
     # A user message, given to the chat (a new one if none is alive).
     # Returns its record.
-    def post_message(content, speaker: nil, speaker_name: nil, user_id: nil)
+    def post_message(content, user_id: nil, speaker_name: nil)
       rec = @mutex.synchronize do
         session = open
-        r = @db.add_record(session_id: session, role: "user", content: content, speaker: speaker,
-                           speaker_name: speaker_name, user_id: user_id)
+        r = @db.add_record(session_id: session, role: "user", content: content, user_id: user_id, speaker_name: speaker_name)
         @db.jobs.wake(session, chat: true)
         r
       end
-      Inferences.with(session: rec["session_id"]) { @logger&.info("message #{rec["id"]} from #{speaker_name || speaker}: #{content}") }
+      Inferences.with(session: rec["session_id"]) { @logger&.info("message #{rec["id"]} from #{speaker_name || user_id}: #{content}") }
       publish(rec)
       @on_input.call
       rec
@@ -94,7 +93,7 @@ module Mio
     # tool's to give from it (Tools#choice_resumed). choice: the name of one
     # of its options. Returns the record; Error when the chat is not
     # waiting for this call, or there is no such option.
-    def choose(tool_call_id, choice, speaker: nil, speaker_name: nil, user_id: nil)
+    def choose(tool_call_id, choice, user_id: nil, speaker_name: nil)
       rec = @mutex.synchronize do
         session = current or raise Error, "the chat is not waiting for a choice"
         records = @db.session_records([session])
@@ -102,8 +101,7 @@ module Mio
         raise Error, "the chat is not waiting for this choice" unless call && !Tools.answered_after?(records, call)
         names = Array(call.dig("function", "arguments", "options")).filter_map { _1["name"] if _1.is_a?(Hash) }
         raise NoOption, "there is no option #{choice.to_s.inspect}" unless names.include?(choice.to_s)
-        r = @db.add_record(session_id: session, role: "user", content: "", speaker: speaker, speaker_name: speaker_name,
-                           user_id: user_id,
+        r = @db.add_record(session_id: session, role: "user", content: "", user_id: user_id, speaker_name: speaker_name,
                            hidden_from_models: { "call" => call["id"], "response" => { "fields" => { "option" => choice.to_s } } })
         @db.jobs.wake(session, chat: true)
         r

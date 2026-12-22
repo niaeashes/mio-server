@@ -67,7 +67,7 @@ module Mio
     def self.texts(db, task_id)
       task = db.task(task_id) or return []
       given = outgoing(content(task))
-      records = task["session"] ? db.session_records([task["session"]]) : []
+      records = task["session_id"] ? db.session_records([task["session_id"]]) : []
       [given["question"].to_s, *Array(given["urls"]).map(&:to_s),
        *records.flat_map { [_1["content"].to_s, *Array(_1["tool_calls"]).map { |c| JSON.generate(c["function"] || {}) }] }]
         .reject(&:empty?)
