@@ -95,10 +95,10 @@ class MiscTest < Minitest::Test
     db.jobs.rest(job["session"]) { Mio::Records.input_left?(db.session_records([job["session"]])) }
     assert_nil db.jobs.get(job["session"]) # it waits for the choice
     worker.woken = false
-    # What it asks, for the app to draw (Tool's asking).
-    assert_equal [200, { "asking" => { "tool_call_id" => "c1", "task" => nil, "kind" => "choice", "question" => "Which?",
-                                       "options" => options } }], get.("/api/asking/c1")
-    assert_equal 404, get.("/api/asking/c2")[0]
+    # What it asks, for the app to draw (Tool's request).
+    assert_equal [200, { "request" => { "tool_call_id" => "c1", "task" => nil, "kind" => "choice", "question" => "Which?",
+                                        "options" => options } }], get.("/api/requests/c1")
+    assert_equal 404, get.("/api/requests/c2")[0]
 
     assert_equal 422, post.("/api/choices", { tool_call_id: "c1", choice: "brave" })[0]
     assert_equal 409, post.("/api/choices", { tool_call_id: "c2", choice: "exa" })[0]
@@ -110,7 +110,7 @@ class MiscTest < Minitest::Test
     assert worker.woken
     assert_equal "queued", db.jobs.status(job["session"])
     assert_equal 409, post.("/api/choices", { tool_call_id: "c1", choice: "tavily" })[0] # answered already
-    assert_equal 404, get.("/api/asking/c1")[0] # it asks no more
+    assert_equal 404, get.("/api/requests/c1")[0] # it asks no more
   end
 
   # The chat's records: the latest, after an id, or one session's (any kind).

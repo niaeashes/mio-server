@@ -48,7 +48,10 @@ module Mio
     # /api/asking/<tool_call_id>: {kind, ...}), and the calls that ask now
     # are listed (GET /api/asking): choice (ask_choice), question
     # (ask_user), credential (request_credential).
-    API_VERSION = 9
+    # 10: those are requests: GET /api/requests/<tool_call_id> gives
+    # {request: {tool_call_id, task, kind, ...}} and GET /api/requests
+    # gives {requests: [...]}. /api/asking is gone.
+    API_VERSION = 10
     MIN_APP_API = 1
 
     MAX_MESSAGE_CHARS = 4000
@@ -87,7 +90,7 @@ module Mio
     # Credentials::Store. toolsets: an HTTPToolset::Store. setup: a Setup,
     # which tries a key as it is entered (one is made from the stores when
     # not given). tools: the Tools, for what a waiting call asks
-    # (/api/asking).
+    # (/api/requests).
     def initialize(db:, hub:, worker:, persona:, auth:, chats: nil, documents: nil, sessions: nil,
                    clock: -> { Time.now }, usage_links: [], logger: nil, mindsets: nil, credentials: nil, toolsets: nil, setup: nil,
                    tools: nil)
@@ -158,17 +161,17 @@ module Mio
       # result, and the chat goes on. 409 when the chat is not waiting for
       # it, 422 for an option it does not have.
       in ["POST", "/api/choices"] then post_choice(req, me)
-      # What a call that waits asks the users for (Tool's asking), for the
+      # What a call that waits asks the users for (Tool's request), for the
       # app to show: each kind its own way. The chat's model is told only
       # that a call asks (an event), not what: the app reads it here, by the
       # call's id. The list gives the calls that ask now ({tool_call_id,
       # task, kind}); one read alone gives what it asks. 404 for a call that
       # has its result, or asks nothing.
-      in ["GET", "/api/asking"] then no_store(json(asking: @tools ? @tools.askings : []))
-      in ["GET", %r{\A/api/asking/([^/]+)\z}]
-        id = Rack::Utils.unescape_path(req.path_info[%r{\A/api/asking/([^/]+)\z}, 1]).dup.force_encoding(Encoding::UTF_8)
-        asking = @tools&.asking(id)
-        asking ? no_store(json(asking: asking)) : json({ error: "not found" }, 404)
+      in ["GET", "/api/requests"] then no_store(json(requests: @tools ? @tools.requests : []))
+      in ["GET", %r{\A/api/requests/([^/]+)\z}]
+        id = Rack::Utils.unescape_path(req.path_info[%r{\A/api/requests/([^/]+)\z}, 1]).dup.force_encoding(Encoding::UTF_8)
+        request = @tools&.request(id)
+        request ? no_store(json(request: request)) : json({ error: "not found" }, 404)
       in ["GET", "/api/events"] then events
       in ["GET", "/api/tasks"] then tasks_json
       in ["GET", "/api/status"] then json(status_json)

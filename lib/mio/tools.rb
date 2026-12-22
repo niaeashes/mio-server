@@ -139,28 +139,28 @@ module Mio
       instance_exec(args.is_a?(Hash) ? args : {}, context, &tool.resume)
     end
 
-    # What the open call of this id asks the users for (Tool's asking), as
+    # What the open call of this id asks the users for (Tool's request), as
     # their app is to show it: {"tool_call_id", "task" (the task whose job
     # made the call; nil: the chat's), "kind", and what its tool adds}, or
     # nil: no such call, it has its result, or its tool asks nothing (none
-    # now, or it has no asking). Only the tool reads the call: the server
+    # now, or it has no request). Only the tool reads the call: the server
     # finds the tool by the call's name.
-    def asking(call_id)
+    def request(call_id)
       call = @db.tool_call(call_id) or return nil
       records = @db.session_records([call["session_id"]])
       return nil unless Records.open_calls(records).any? { _1["id"] == call["id"] }
-      asking_of(call, records)
+      request_of(call, records)
     end
 
     # The open calls that ask the users for something now, in the chat
     # alive now and in the tasks not ended yet: each {"tool_call_id",
-    # "task", "kind"} (what each asks is read by its id: asking).
-    def askings
+    # "task", "kind"} (what each asks is read by its id: request).
+    def requests
       sessions = [@chats&.current, *@db.open_tasks.map { _1["session_id"] }].compact.uniq
       sessions.flat_map do |session|
         records = @db.session_records([session])
         Records.open_calls(records).filter_map do |call|
-          asking_of(call.merge("session_id" => session), records)&.slice("tool_call_id", "task", "kind")
+          request_of(call.merge("session_id" => session), records)&.slice("tool_call_id", "task", "kind")
         end
       end
     end
@@ -175,21 +175,21 @@ module Mio
 
     private
 
-    # An open call (with record_id, session_id) as its tool's asking gives
-    # it (asking), or nil. context: as resume's, without the Mindset (the
+    # An open call (with record_id, session_id) as its tool's request gives
+    # it (request), or nil. context: as resume's, without the Mindset (the
     # tool is found by name among the built-in ones: a toolset's has no
-    # asking).
-    def asking_of(call, records)
+    # request).
+    def request_of(call, records)
       tool = Tool.find(call.dig("function", "name").to_s)
-      return nil unless tool&.asking
+      return nil unless tool&.request
       session = call["session_id"]
       context = { task_id: @db.task_of_session(session)&.dig("id"), session: session, call_id: call["id"], records: records,
                   record_id: call["record_id"] }
       args = call.dig("function", "arguments")
-      out = instance_exec(args.is_a?(Hash) ? args : {}, context, &tool.asking)
+      out = instance_exec(args.is_a?(Hash) ? args : {}, context, &tool.request)
       return nil unless out.is_a?(Hash)
       out = out.transform_keys(&:to_s)
-      raise ArgumentError, "tool #{tool.name}: asking gave no kind" if out["kind"].to_s.empty?
+      raise ArgumentError, "tool #{tool.name}: request gave no kind" if out["kind"].to_s.empty?
       { "tool_call_id" => call["id"], "task" => context[:task_id], "kind" => out["kind"].to_s }
         .merge(out.except("tool_call_id", "task", "kind"))
     end
