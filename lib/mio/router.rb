@@ -68,7 +68,7 @@ module Mio
         res = Inferences.with(stage: "route") { llm.chat(mindset: mindset, messages: messages, tools: tools, think: false) }
         msg = res["message"] || {}
         calls = tools ? Array(msg["tool_calls"]) : []
-        return OpenAICompatible.strip_thinking(msg["content"].to_s) if calls.empty?
+        return msg["content"].to_s.strip if calls.empty?
         # Prepared as the Agent's are (Tool.prepare), and sent back as prepared.
         calls, errors = calls.map { Tool.prepare(normalize(_1), mindset: mindset) }.transpose
         messages << { "role" => "assistant", "content" => msg["content"].to_s, "tool_calls" => calls }

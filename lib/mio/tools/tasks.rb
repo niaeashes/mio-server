@@ -177,7 +177,7 @@ module Mio
       last = @db.session_records([task["session_id"]]).reverse.find do |r|
         r["role"] == "assistant" && Array(r["tool_calls"]).empty?
       end
-      text = OpenAICompatible.strip_thinking(last&.dig("content").to_s).strip
+      text = last&.dig("content").to_s.strip
       text.empty? ? nil : text
     end
 
