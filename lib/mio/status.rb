@@ -5,8 +5,9 @@ module Mio
   # toolsets and credentials stand, in one call. Read only, so any job may
   # call it. What keeps growing (jobs, documents, mindsets, credentials) is
   # given as counts only; nothing of a single job or document is shown,
-  # and the Mindsets are read with read_mindsets (Status.mindsets). Never
-  # cut: what is in it is all there.
+  # and the Mindsets are read with read_mindsets (Status.mindsets). The
+  # text as a whole is not truncated (as read_messages' is), but each long
+  # value in it (a question, an error, a description) is cut (Status.cut).
   class Status
     ACTIVE_TASKS = 10
     ENDED_TASKS = 5
