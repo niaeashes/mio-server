@@ -58,11 +58,11 @@ module Mio
     TASKS = 100
     RECENT_TASKS = 30
     TASK_KEYS = %w[id status error document mindset created_at finished_at].freeze
-    RECENT_TASK_KEYS = %w[id mindset status error created_at started_at finished_at session inferences input_tokens output_tokens
+    RECENT_TASK_KEYS = %w[id mindset status error created_at started_at finished_at session_id inferences input_tokens output_tokens
                           generation_ms].freeze
     LOGS = 200
     MAX_LOGS = 1000
-    LOG_KEYS = %w[id at level session text].freeze
+    LOG_KEYS = %w[id at level session_id text].freeze
     # The sign-in page's files (public/), served at these paths.
     PUBLIC_DIR = File.expand_path("../../public", __dir__)
     AUTH_FILES = {
@@ -233,7 +233,7 @@ module Mio
         set_credential(req, credential_name(req), me)
       in ["DELETE", %r{\A/api/credentials/([a-z0-9-]+)\z}]
         name = credential_name(req)
-        if @credentials&.revoke(name, by: me[:name])
+        if @credentials&.revoke(name, by: me[:user_id])
           @logger&.info("credential #{name} revoked by user #{me[:user_id]}")
           @setup.key_removed(name, by: me[:name])
           [204, {}, []]
@@ -318,7 +318,7 @@ module Mio
       id = ->(key) { self.class.id_param(params[key]) }
       limit = (int.("limit") || LOGS).clamp(1, MAX_LOGS)
       lines = @db.logs(session: id.("session"), before: id.("before"), after: id.("after"), limit: limit)
-      { logs: lines.map { _1.slice(*LOG_KEYS) }, sessions: @sessions.summaries(lines.map { _1["session"] }) }
+      { logs: lines.map { _1.slice(*LOG_KEYS) }, sessions: @sessions.summaries(lines.map { _1["session_id"] }) }
     end
 
     # The sign-in page and its calls (see Auth). The page's POSTs must come
@@ -373,7 +373,7 @@ module Mio
       return json({ error: "not found" }, 404) unless @credentials&.slot(name)
       body = (JSON.parse(req.body.read) rescue nil)
       return json({ error: "bad request" }, 400) unless body.is_a?(Hash)
-      @credentials.set(name, body["value"], by: me[:name], expires_at: body["expires_at"])
+      @credentials.set(name, body["value"], by: me[:user_id], expires_at: body["expires_at"])
       @logger&.info("credential #{name} set by user #{me[:user_id]}")
       # The chat hears of it, to tell what asked for it; never the value.
       @setup.key_entered(name, by: me[:name])
@@ -437,7 +437,7 @@ module Mio
       return json({ error: "too long" }, 413) if content.length > MAX_MESSAGE_CHARS
 
       # That it was received is the status (chat.state), not a message.
-      rec = @chats.post_message(content, speaker: me[:login], speaker_name: me[:name], user_id: me[:user_id])
+      rec = @chats.post_message(content, user_id: me[:user_id], speaker_name: me[:name])
       @worker.publish_status
       json({ record: Records.json(rec) }, 201)
     end
@@ -445,7 +445,7 @@ module Mio
     def post_choice(req, me)
       body = (JSON.parse(req.body.read) rescue nil)
       return json({ error: "bad request" }, 400) unless body.is_a?(Hash)
-      rec = @chats.choose(body["tool_call_id"], body["choice"], speaker: me[:login], speaker_name: me[:name], user_id: me[:user_id])
+      rec = @chats.choose(body["tool_call_id"], body["choice"], user_id: me[:user_id], speaker_name: me[:name])
       @worker.publish_status
       json({ record: Records.json(rec) }, 201)
     rescue Chats::Error => e

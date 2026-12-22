@@ -20,7 +20,7 @@ class LogsTest < Minitest::Test
     assert_includes @out.string, "in a job"
     rows = @db.logs
     assert_equal [["error", nil, "from a block"], ["warn", session, "in a job"], ["info", nil, "start"]],
-                 rows.map { _1.values_at("level", "session", "text") }
+                 rows.map { _1.values_at("level", "session_id", "text") }
     assert(rows.all? { _1["at"] })
   end
 
@@ -103,7 +103,7 @@ class LogsTest < Minitest::Test
     say(chats_for(@db, sessions: sessions), "Hello")
     chat_session = @db.jobs.claim["session"]
     task = @db.add_task(content: { "question" => "Take an umbrella" }, origin_session: chat_session)
-    task_session = task["session"]
+    task_session = task["session_id"]
     @log.info("boot")
     Mio::Inferences.with(session: chat_session) { @log.info("chat 1"); @log.info("chat 2") }
     Mio::Inferences.with(session: task_session) { @log.info("task") }
@@ -112,7 +112,7 @@ class LogsTest < Minitest::Test
 
     all = get.("/api/logs")
     assert_equal ["task", "chat 2", "chat 1", "boot"], all["logs"].map { _1["text"] }
-    assert_equal %w[id at level session text], all["logs"].first.keys
+    assert_equal %w[id at level session_id text], all["logs"].first.keys
     assert_equal [[task_session, "task", "Take an umbrella", chat_session], [chat_session, "chat", "Hello", nil]],
                  all["sessions"].map { _1.values_at("id", "kind", "title", "parent_id") }
     assert_equal %w[id kind started_at ended_at parent_id title], all["sessions"].first.keys
@@ -126,6 +126,6 @@ class LogsTest < Minitest::Test
     assert_equal ["task", "chat 2"], get.("/api/logs?after=#{chat1}")["logs"].map { _1["text"] }
     assert_equal ["task"], get.("/api/logs?limit=1")["logs"].map { _1["text"] }
     assert_equal 4, get.("/api/logs?limit=x&session=y")["logs"].size # not a number, not an id: ignored
-    assert_equal task_session, get.("/api/status")["tasks"].find { _1["id"] == task["id"] }["session"]
+    assert_equal task_session, get.("/api/status")["tasks"].find { _1["id"] == task["id"] }["session_id"]
   end
 end

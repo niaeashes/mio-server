@@ -138,7 +138,7 @@ module Mio
     # with a call left open too: its tool says whether it still waits (a
     # job that waits rests at once) or was cut off (Agent). The chat is
     # Chats#nudge's.
-    def restore = @db.open_tasks.each { wake(_1["session"]) }
+    def restore = @db.open_tasks.each { wake(_1["session_id"]) }
 
     private
 

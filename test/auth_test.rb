@@ -84,7 +84,7 @@ class AuthTest < Minitest::Test
     s, posted = call("POST", "/api/messages", body: { content: "Hello" }, token: token, origin: nil)
     assert_equal 201, s
     assert_equal ["Emma", user["id"]], posted["record"].values_at("speaker_name", "user_id")
-    assert_equal "user:#{user["id"]}", @db.record(posted["record"]["id"])["speaker"]
+    assert_nil @db.record(posted["record"]["id"])["speaker"] # who wrote it is user_id only
     # The name is a private term.
     assert_equal ["Emma"], @db.speaker_names
 

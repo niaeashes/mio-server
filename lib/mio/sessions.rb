@@ -7,7 +7,7 @@ module Mio
   #
   # A session is only an id (DB#new_session); what there is to know of
   # one is in its records, and in its task when it is a task's.
-  # - a task's: the task is given one when it is made (tasks.session). It
+  # - a task's: the task is given one when it is made (tasks.session_id). It
   #   starts from its input (its first record) and goes on until the task
   #   ends. It belongs under the session the task was asked in (parent).
   # - the chat's: every session that is no task's. The user's chat lives on
@@ -18,12 +18,13 @@ module Mio
   # A chat session that turns out to continue the one before can be joined
   # to it (join_previous_session): from then on it continues that one, and
   # the model sees that one's records first. Only the one just before, and
-  # only once; nothing is moved. That it was joined is in its records: the
-  # call's result says so (JOINED).
+  # only once; nothing is moved. That it was joined is in the audit
+  # (session_joined, with the session it continues).
   class Sessions
     DEFAULT_GAP_MINUTES = 60
     TITLE_CHARS = 120
-    # How join_previous_session's result begins when it joined.
+    # How join_previous_session's result begins when it joined (only what
+    # the model is told: nothing reads it back).
     JOINED = "Joined the previous session"
 
     attr_reader :gap_minutes
@@ -53,11 +54,17 @@ module Mio
       @db.previous_chat_session(session_id)
     end
 
-    # The session to join this one to, or nil. It is joined once the
-    # call's result (beginning with JOINED) is recorded. The model's window
-    # then starts again from the start of the chain (Agent cuts it back to
-    # the budget if it is too long).
-    def join_previous(session_id) = joinable_previous(session_id)
+    # Joins this one to the one before it, if it may be: => that one
+    # ({id, started_at}), or nil. The model's window then starts again
+    # from the start of the chain (Agent cuts it back to the budget if it
+    # is too long).
+    def join_previous(session_id)
+      @db.atomically do
+        prev = joinable_previous(session_id) or next nil
+        Audit.record(@db, "session_joined", { "previous" => prev["id"] }, session: session_id)
+        prev
+      end
+    end
 
     # The session a task's session belongs under: the one the task was
     # asked in.

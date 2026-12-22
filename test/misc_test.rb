@@ -119,7 +119,7 @@ class MiscTest < Minitest::Test
     app = signed_in_app(db: db, hub: Mio::Hub.new, worker: nil, persona: persona)
     chats = chats_for(db)
     first = exchange(db, chats, "Hi", "Hello")
-    verdict = db.add_task(content: { "question" => "q" })["session"] # a task's session: not the chat's
+    verdict = db.add_task(content: { "question" => "q" })["session_id"] # a task's session: not the chat's
     db.add_record(session_id: verdict, role: "user", content: "a document")
     last = say(chats, "Bye")
     get = ->(p) { JSON.parse(app.call(Rack::MockRequest.env_for(p))[2].join)["records"] }
@@ -152,8 +152,8 @@ class MiscTest < Minitest::Test
     status = get.("/api/status")
     assert_equal %w[tasks usage chat], status.keys
     assert_nil status["chat"] # no chat alive
-    assert_equal [[b["id"], "queued", b["session"], 0], [a["id"], "queued", a["session"], 0]],
-                 status["tasks"].map { _1.values_at("id", "status", "session", "inferences") }
+    assert_equal [[b["id"], "queued", b["session_id"], 0], [a["id"], "queued", a["session_id"], 0]],
+                 status["tasks"].map { _1.values_at("id", "status", "session_id", "inferences") }
     assert_equal Mio::App::RECENT_TASK_KEYS, status["tasks"].first.keys
   end
 

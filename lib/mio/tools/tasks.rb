@@ -173,8 +173,8 @@ module Mio
     # The last answer in the task's session, or nil.
     def task_result(task_id)
       task = @db.task(task_id) or return nil
-      return nil unless task["session"]
-      last = @db.session_records([task["session"]]).reverse.find do |r|
+      return nil unless task["session_id"]
+      last = @db.session_records([task["session_id"]]).reverse.find do |r|
         r["role"] == "assistant" && Array(r["tool_calls"]).empty?
       end
       text = OpenAICompatible.strip_thinking(last&.dig("content").to_s).strip
@@ -236,7 +236,7 @@ module Mio
       # one it takes: this one, unless another came before it.
       asked = waiting_call(task["id"]) or return not_waiting.(id)
       return not_waiting.(id) unless answering_call(task["id"], after: asked["record_id"])&.dig("id") == context[:call_id]
-      @db.jobs.wake(task["session"])
+      @db.jobs.wake(task["session_id"])
       @task_desk&.wake
       if response["declined"]
         "Told task ##{id} to stop; it ends with what it has done.\n" +
@@ -330,8 +330,8 @@ module Mio
     # is its own.
     def waiting_call(task_id)
       task = @db.task(task_id) or return nil
-      return nil unless task["session"]
-      Records.open_calls(@db.session_records([task["session"]])).first
+      return nil unless task["session_id"]
+      Records.open_calls(@db.session_records([task["session_id"]])).first
     end
 
     # The call the task's job waits on, or nil: none, or the chat gave it

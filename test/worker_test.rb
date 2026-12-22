@@ -68,10 +68,10 @@ class WorkerTest < Minitest::Test
   def test_the_highest_priority_first_and_only_what_a_worker_takes
     task = queue_task
     say(@chats, "Hi") # the chat: high
-    assert_equal %w[high middle], [@db.jobs.get(@chats.current)["priority"], @db.jobs.get(task["session"])["priority"]]
+    assert_equal %w[high middle], [@db.jobs.get(@chats.current)["priority"], @db.jobs.get(task["session_id"])["priority"]]
     assert_equal "chat", @db.jobs.claim(priorities: %w[high middle])["mindset"] # newer, but higher
     assert_nil @db.jobs.claim(priorities: %w[high])
-    assert_equal [task["session"], task["id"]], @db.jobs.claim(priorities: %w[middle low]).values_at("session", "task_id")
+    assert_equal [task["session_id"], task["id"]], @db.jobs.claim(priorities: %w[middle low]).values_at("session", "task_id")
     assert_raises(ArgumentError) { worker(%w[urgent]) }
   end
 
@@ -82,7 +82,7 @@ class WorkerTest < Minitest::Test
     ran = []
     llm = HangingLLM.new(entered)
     task = queue_task
-    outside = task["session"]
+    outside = task["session_id"]
     w = worker(%w[high middle], ran: ran, llm: llm).start
     entered.pop # the outside job is in its model call
     assert_equal ["running", "middle"], @db.jobs.get(outside).values_at("status", "priority")
@@ -105,7 +105,7 @@ class WorkerTest < Minitest::Test
     w = worker(%w[high])
     say(@chats, "Hi")
     w.send(:tick)
-    assert_equal "queued", @db.jobs.status(task["session"])
+    assert_equal "queued", @db.jobs.status(task["session_id"])
     assert_equal "waiting", @chats.state["state"]
   end
 
@@ -115,9 +115,9 @@ class WorkerTest < Minitest::Test
     task = queue_task
     @db.instance_variable_get(:@db).execute("DELETE FROM tasks WHERE id = ?", [task["id"]])
     worker(%w[middle]).send(:tick)
-    assert_nil @db.jobs.get(task["session"])
+    assert_nil @db.jobs.get(task["session_id"])
     # Only the chat's job stays failed.
-    other = queue_task("another")["session"]
+    other = queue_task("another")["session_id"]
     @db.jobs.claim
     @db.jobs.fail(other, "x")
     assert_nil @db.jobs.get(other)
@@ -128,15 +128,15 @@ class WorkerTest < Minitest::Test
   # gets no job, never the chat's Mindset.
   def test_a_session_runs_only_as_what_it_is_woken_as
     task = queue_task
-    @db.jobs.finish(task["session"])
-    refute @db.jobs.wake(task["session"], chat: true)
-    assert_nil @db.jobs.get(task["session"])
+    @db.jobs.finish(task["session_id"])
+    refute @db.jobs.wake(task["session_id"], chat: true)
+    assert_nil @db.jobs.get(task["session_id"])
 
     gone = queue_task("gone")
-    @db.jobs.finish(gone["session"])
+    @db.jobs.finish(gone["session_id"])
     @db.instance_variable_get(:@db).execute("DELETE FROM tasks WHERE id = ?", [gone["id"]])
-    refute @db.jobs.wake(gone["session"])
-    assert_nil @db.jobs.get(gone["session"])
+    refute @db.jobs.wake(gone["session_id"])
+    assert_nil @db.jobs.get(gone["session_id"])
 
     other = Mio::ID.new # no task's
     assert @db.jobs.wake(other, chat: true)
