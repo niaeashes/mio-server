@@ -630,7 +630,8 @@ class TasksTest < Minitest::Test
   # Every kind of event says what to tell the users of it, and in what
   # words (docs/writing-guide.md); a failed task is told as not done.
   def test_every_event_says_what_to_tell_the_users
-    assert_equal %w[credential_requested credential_revoked credential_set task_finished task_question], Mio::Tools::EVENT_NOTES.keys.sort
+    assert_equal %w[credential_requested credential_revoked credential_set declassify_asked task_finished task_question],
+                 Mio::Tools::EVENT_NOTES.keys.sort
     event = ->(kind, body) { { "id" => Mio::ID.new, "created_at" => Time.now.iso8601(3), "kind" => kind, "body" => body } }
     done, failed, asked = JSON.parse(Mio::Tools.events_text([event.("task_finished", { "task" => Mio::ID.new, "status" => "done" }),
                                                              event.("task_finished", { "task" => Mio::ID.new, "status" => "failed", "error" => "x" }),

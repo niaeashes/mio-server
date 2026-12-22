@@ -74,10 +74,10 @@ module Mio
     # Something that happened in the house, for the chat to hear of: kept
     # until the chat running then (a new one if none is alive) fetches it.
     # Callable from anywhere. kind: task_finished / task_question /
-    # credential_requested / credential_set / credential_revoked; body: a
-    # JSON object. call: the id of the tool call that posts it, when a tool
-    # does, so that its tool can find it (DB#events_of_call); the chat is
-    # not given it.
+    # credential_requested / credential_set / credential_revoked /
+    # declassify_asked; body: a JSON object. call: the id of the tool call
+    # that posts it, when a tool does, so that its tool can find it
+    # (DB#events_of_call); the chat is not given it.
     def post_event(kind, body, call: nil)
       event = @db.add_event(kind, body, tool_call_id: call)
       @mutex.synchronize { @db.jobs.wake(open, chat: true) }
@@ -107,6 +107,30 @@ module Mio
         r
       end
       @logger&.info("choice #{tool_call_id}: #{choice} by #{speaker_name}")
+      publish(rec)
+      @on_input.call
+      rec
+    end
+
+    # What the users did for a call that waits for them, a task's or the
+    # chat's (not ask_choice: choose), as its tool allowed it
+    # (Tools#declassify_answer): kept in the chat as a user record with
+    # nothing said (Records.act?): in the call's own session when it is the
+    # chat's, else in the chat alive now. The call's session is woken; its
+    # result is its tool's resume's to give. call: as DB#tool_call gives it.
+    # response: a Response (Tools.response). Returns the record.
+    def respond(call, response, speaker: nil, speaker_name: nil, user_id: nil)
+      raise Error, "there is no such call" unless call
+      session = call["session_id"]
+      chat = @db.chat_session?(session)
+      rec = @mutex.synchronize do
+        r = @db.add_record(session_id: chat ? session : open, role: "user", content: "", speaker: speaker,
+                           speaker_name: speaker_name, user_id: user_id,
+                           hidden_from_models: { "call" => call["id"], "response" => response })
+        @db.jobs.wake(session, chat: chat)
+        r
+      end
+      @logger&.info("response to #{call["id"]} by #{speaker_name}")
       publish(rec)
       @on_input.call
       rec
