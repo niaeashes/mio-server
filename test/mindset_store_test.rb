@@ -164,7 +164,7 @@ class MindsetStoreTest < Minitest::Test
     price = @store.get(create["name"])
     reading = Mio::Mindsets::Mindset.new(name: "reading", description: "Reads pages", tools: %w[web_fetch])
     assert_equal Mio::Router::NONE, Mio::Router.new(llm: FakeLLM.new).choose({ "question" => "q" }, []) # none: nothing asked
-    llm = FakeLLM.new(answer("<think>kettle prices</think>price-compare"))
+    llm = FakeLLM.new(answer("price-compare"))
     assert_same price, Mio::Router.new(llm: llm).choose({ "question" => "Price of a 2L kettle" }, [price]).mindset
     asked = llm.requests.first[:messages]
     assert_equal Mio::Mindsets::ROUTER.prompt, asked.first["content"]
