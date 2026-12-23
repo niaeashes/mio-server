@@ -26,8 +26,10 @@ module Mio
     # (readiness: Setup), decided when it is saved and moved when one of
     # them changes (Setup#refresh). Only a ready one is a candidate. A hand
     # edit is met when it is read: one whose toolsets are not all ready, or
-    # one with no tools, is pending whatever its file says. A file with no
-    # status is taken as ready, with that same look.
+    # that names a toolset with no tools yet (an MCP server's, not listed
+    # yet), is pending whatever its file says; one that names no tools at
+    # all may still be ready. A file with no status is taken as ready, with
+    # that same look.
     #
     # Its prompt goes to the model with every job, so it must be one that
     # may be declassified (Declassify), like a task's content. Which
