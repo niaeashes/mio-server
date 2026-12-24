@@ -63,6 +63,12 @@ module Mio
 
     def self.in_answer(text) = "#{IN_ANSWER} #{text}"
 
+    # A result (a tool's, a toolset's, a page) longer than max, cut so the
+    # job sees that there was more.
+    CUT = "\n…(rest omitted)"
+
+    def self.truncate(text, max) = text.length > max ? "#{text[0, max]}#{CUT}" : text
+
     # history_max_chars caps what read_messages / search_history return.
     # task_desk: a TaskDesk, for start_task.
     # documents: a Documents, for status.
@@ -242,7 +248,7 @@ module Mio
       [rows.first, nil]
     end
 
-    def truncate(text, max) = text.length > max ? "#{text[0, max]}\n…(rest omitted)" : text
+    def truncate(text, max) = self.class.truncate(text, max)
 
     # The task the job carries out, or nil (the chat, a call without a job).
     def task_of(context) = context[:task_id] && @db.task(context[:task_id])

@@ -36,7 +36,6 @@ module Mio
     PLACEHOLDER = /\A\{\{args\.([a-z0-9_]+)\}\}\z/
     TYPES = { "string" => String, "integer" => Integer, "number" => Numeric, "boolean" => [TrueClass, FalseClass] }.freeze
     MAX_RESPONSE_BYTES = 2_000_000
-    CUT = "\n…(rest omitted)"
 
     # What a field of the reply is, beyond its value: url (a page the job
     # may open next) or title (that page's title).
@@ -183,7 +182,7 @@ module Mio
             from, max = spec.is_a?(Hash) ? [spec["from"], spec["max_chars"]] : [spec, nil]
             v = dig(item, from)
             v = v.to_s.gsub(/\s+/, " ").strip if v.is_a?(String) || max
-            v = "#{v[0, max]}#{CUT}" if max.is_a?(Integer) && v.length > max
+            v = Tools.truncate(v, max) if max.is_a?(Integer)
             [field, v]
           end
         end
