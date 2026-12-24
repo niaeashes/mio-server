@@ -31,10 +31,6 @@ module Mio
       fc00::/7 fe80::/10 ff00::/8
     ].map { IPAddr.new(_1) }.freeze
 
-    def self.truncate(text, max)
-      text.length > max ? "#{text[0, max]}\n…(rest omitted)" : text
-    end
-
     def self.public?(address)
       ip = IPAddr.new(address.to_s.split("%", 2).first)
       ip = ip.native # an IPv4-mapped IPv6 address is its IPv4 one
@@ -100,7 +96,7 @@ module Mio
           when Net::HTTPSuccess
             type = res.content_type
             raise "not a text page (#{type})" if type && !type.match?(TEXT)
-            return self.class.truncate(decode(read(res), res.type_params["charset"]), @max_chars)
+            return Tools.truncate(decode(read(res), res.type_params["charset"]), @max_chars)
           else
             raise "the server answered #{res.code}"
           end

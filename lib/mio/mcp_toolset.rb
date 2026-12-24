@@ -23,7 +23,6 @@ module Mio
     MAX_DESCRIPTION_CHARS = 1000
     MAX_RESPONSE_BYTES = 2_000_000
     MAX_RESULT_CHARS = 8000
-    CUT = "\n…(rest omitted)"
 
     Tool = Data.define(:name, :description, :parameters)
 
@@ -104,7 +103,7 @@ module Mio
                                   .join("\n\n").strip
         raise Error, "#{@d.name} #{tool_name}: #{text.empty? ? "it failed" : text[0, 300]}" if r["isError"]
         text = "(nothing)" if text.empty?
-        text.length > MAX_RESULT_CHARS ? "#{text[0, MAX_RESULT_CHARS]}#{CUT}" : text
+        Tools.truncate(text, MAX_RESULT_CHARS)
       end
 
       private
