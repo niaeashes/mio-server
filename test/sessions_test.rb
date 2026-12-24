@@ -5,27 +5,34 @@ class SessionsTest < Minitest::Test
   include TestHelpers
 
   def setup
-    @db = Mio::DB.new(":memory:")
+    @shift = 0
+    @clock = -> { Time.now + @shift }
+    @db = Mio::DB.new(":memory:", clock: @clock)
     @sessions = Mio::Sessions.new(db: @db, gap_minutes: 60)
     @hub = Mio::Hub.new
-    @chats = Mio::Chats.new(db: @db, sessions: @sessions, hub: @hub)
+    @chats = Mio::Chats.new(db: @db, sessions: @sessions, hub: @hub, clock: @clock)
     @log = Mio::Logs::Recorder.new(Logger.new(StringIO.new), db: @db, keep_days: 14)
     @tools = Mio::Tools.new(db: @db, sessions: @sessions)
   end
 
-  def raw = @db.instance_variable_get(:@db)
-
-  # Moves everything said so far back in time.
-  def hours_pass(hours)
-    back = ->(iso) { (Time.iso8601(iso) - hours * 3600).iso8601(3) }
-    raw.execute("SELECT id, created_at FROM records").each { raw.execute("UPDATE records SET created_at = ? WHERE id = ?", [back.(_1["created_at"]), _1["id"]]) }
+  # What was said is appended only: the DB refuses to change or take it back.
+  def test_records_are_never_changed
+    say(@chats, "Hi")
+    raw = @db.instance_variable_get(:@db)
+    assert_raises(SQLite3::ConstraintException) { raw.execute("UPDATE records SET content = 'x'") }
+    assert_raises(SQLite3::ConstraintException) { raw.execute("DELETE FROM records") }
+    assert_equal ["Hi"], @db.records(limit: 10).map { _1["content"] }
   end
+
+  # Moves the clock forward: what was said so far is that much older.
+  # Records are never changed, so the time moves, not they.
+  def hours_pass(hours) = @shift += hours * 3600
 
   def worker(*answers)
     @llm = FakeLLM.new(*answers)
     factory = lambda do |on_status, on_record|
       Mio::Agent.new(db: @db, llm: @llm, tools: @tools, persona: persona, config: default_config, logger: @log, sessions: @sessions,
-                     on_status: on_status, on_record: on_record)
+                     on_status: on_status, on_record: on_record, clock: @clock)
     end
     Mio::Worker.new(db: @db, agent_factory: factory, hub: @hub, logger: @log, chats: @chats)
   end
