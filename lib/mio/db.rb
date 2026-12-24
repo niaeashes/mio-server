@@ -39,6 +39,14 @@ module Mio
         created_at   TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS records_session ON records(session_id, id);
+      -- Appended only (Chats): never changed, never taken back. records_fts
+      -- is kept on insert alone, which this keeps true.
+      CREATE TRIGGER IF NOT EXISTS records_no_update BEFORE UPDATE ON records BEGIN
+        SELECT RAISE(ABORT, 'records are append-only');
+      END;
+      CREATE TRIGGER IF NOT EXISTS records_no_delete BEFORE DELETE ON records BEGIN
+        SELECT RAISE(ABORT, 'records are append-only');
+      END;
       -- Full-text index over what may be said (user and assistant records
       -- with content; searches keep to the chat, see SAID).
       -- trigram works for Japanese, which has no spaces; terms shorter than 3
@@ -205,8 +213,10 @@ module Mio
     attr_reader :jobs
 
     # A DB made by an earlier schema is not carried over: nothing has been
-    # released, so such a DB is removed by hand.
-    def initialize(path)
+    # released, so such a DB is removed by hand. clock: the time rows are
+    # stamped with.
+    def initialize(path, clock: -> { Time.now })
+      @clock = clock
       FileUtils.mkdir_p(File.dirname(path)) unless path == ":memory:"
       @db = SQLite3::Database.new(path)
       @db.results_as_hash = true
@@ -218,7 +228,7 @@ module Mio
       held_ids.each { ID.past(_1) }
     end
 
-    def now = Time.now.iso8601(3)
+    def now = @clock.call.iso8601(3)
 
     # Reentrant, so that atomically can call the DB's own methods.
     def sync(&) = @mutex.owned? ? yield : @mutex.synchronize(&)
