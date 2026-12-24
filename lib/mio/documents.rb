@@ -5,9 +5,9 @@ require "time"
 require_relative "front_matter"
 
 module Mio
-  # Documents: Markdown files, which are the original. The DB only knows
-  # which task wrote which file. The user may edit, delete, add or move
-  # files by hand; everything is read afresh each time, nothing is cached.
+  # Documents: Markdown files, which are the original. The DB keeps nothing
+  # of them. The user may edit, delete, add or move files by hand;
+  # everything is read afresh each time, nothing is cached.
   #
   # The directory a document is in is its state, as far as checking it for
   # prompt injection goes:
