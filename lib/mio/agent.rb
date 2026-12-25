@@ -335,14 +335,21 @@ module Mio
       end
     end
 
-    # The events not delivered yet, as a call of fetch_events and its result.
+    # The events not delivered yet, as a call of fetch_events and its result:
+    # marked delivered in the same write as the records that carry them, so
+    # none is marked delivered without being told. Published once written.
     def deliver_events(job, session)
-      events = @db.take_events(session)
-      return if events.empty?
-      id = "events_#{events.first["id"]}"
-      add(job, session, role: "assistant", content: "",
-                        tool_calls: [{ "id" => id, "function" => { "name" => "fetch_events", "arguments" => {} } }])
-      add(job, session, role: "tool", content: Tools.events_text(events), tool_call_id: id, name: "fetch_events")
+      events = []
+      recs = @db.atomically do
+        events = @db.take_events(session)
+        next [] if events.empty?
+        id = "events_#{events.first["id"]}"
+        [@db.add_record(session_id: session, role: "assistant", content: "",
+                        tool_calls: [{ "id" => id, "function" => { "name" => "fetch_events", "arguments" => {} } }]),
+         @db.add_record(session_id: session, role: "tool", content: Tools.events_text(events), tool_call_id: id, name: "fetch_events")]
+      end
+      return if recs.empty?
+      recs.each { @on_record.call(_1) } if chat?(job)
       @logger&.info("session #{session}: #{events.size} event(s) delivered")
     end
 

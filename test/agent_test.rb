@@ -495,6 +495,33 @@ class AgentTest < Minitest::Test
     assert_equal [], JSON.parse(@tools.call("fetch_events", {}, { mindset: "chat", session: session })) # delivered once
   end
 
+  # Events are marked delivered only with the records that tell them: a
+  # write that fails between leaves them to be delivered again.
+  def test_events_are_not_taken_without_the_records_that_tell_them
+    say(@chats, "Hi")
+    @chats.post_event("task_finished", { "task" => Mio::ID.new, "status" => "done" })
+    failing = @db.method(:add_record)
+    @db.define_singleton_method(:add_record) do |**kw|
+      raise "the disk is gone" if kw[:name] == "fetch_events"
+      failing.call(**kw)
+    end
+    assert_raises(RuntimeError) { agent(FakeLLM.new(answer("Hello!"))).send(:deliver_events, { "session" => session }, session) }
+    assert @db.pending_events?
+    assert_empty @db.session_records([session]).select { _1["role"] == "assistant" }
+  end
+
+  # fetch_events keeps what it took until its result is recorded: a call cut
+  # off before that gives the same events when it resumes.
+  def test_a_fetch_events_cut_off_gives_its_events_again
+    say(@chats, "Hi")
+    @chats.post_event("task_finished", { "task" => Mio::ID.new, "status" => "done" })
+    context = { mindset: "chat", session: session, call_id: Mio::Tool.call_id }
+    taken = JSON.parse(@tools.call("fetch_events", {}, context))
+    assert_equal ["task_finished"], taken.map { _1["kind"] }
+    refute @db.pending_events?
+    assert_equal taken, JSON.parse(@tools.resume("fetch_events", {}, context))
+  end
+
   # --- ask_choice ---
 
   CHOICE = { "question" => "Which web search service?", "recommended" => "tavily", "why" => "free without a card",
