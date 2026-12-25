@@ -81,7 +81,7 @@ module Mio
     # toolsets: an HTTPToolset::Store, for status and save_toolset.
     # recipes: the directory of the recipes (Recipes).
     # setup: a Setup, which checks toolsets and moves the Mindsets' status
-    # (one is made from the stores when not given).
+    # (Mio.boot makes the one the App shares).
     # clients: the client of a toolset by its name (clients[name]:
     # HTTPToolset::Client / MCPToolset::Client, nil: none), for its tools:
     # a Hash, or a callable that makes it as the toolset is now.
@@ -97,7 +97,7 @@ module Mio
       @mindsets = mindsets
       @credentials = credentials
       @chats = chats
-      @setup = setup || (credentials && Setup.new(db: db, toolsets: toolsets, credentials: credentials, mindsets: mindsets, chats: chats))
+      @setup = setup
       @sessions = sessions
       @task_desk = task_desk
       @documents = documents

@@ -93,7 +93,8 @@ class MCPToolsetTest < Minitest::Test
     @credentials.set("search", KEY, by: "Emma")
   end
 
-  def tools = Mio::Tools.new(db: @db, toolsets: @toolsets, credentials: @credentials)
+  def tools = Mio::Tools.new(db: @db, toolsets: @toolsets, credentials: @credentials,
+                             setup: setup_for(@db, toolsets: @toolsets, credentials: @credentials))
 
   # Saved before its key: no tools yet, and nothing goes out. Once the key
   # is set, its tools are listed and pinned in the file; only those are
@@ -152,7 +153,8 @@ class MCPToolsetTest < Minitest::Test
   def test_entering_the_key_leaves_the_toolset_as_it_is
     @toolsets.register(DEFINITION)
     @credentials.request("search")
-    app = signed_in_app(db: @db, hub: Mio::Hub.new, worker: nil, persona: persona, credentials: @credentials, toolsets: @toolsets)
+    app = signed_in_app(db: @db, hub: Mio::Hub.new, worker: nil, persona: persona, credentials: @credentials, toolsets: @toolsets,
+                        setup: setup_for(@db, toolsets: @toolsets, credentials: @credentials, chats: chats_for(@db)))
     status = nil
     hosts = with_server(FakeServer.new) do
       status, = app.call(Rack::MockRequest.env_for("/api/credentials/search", method: "PUT", input: JSON.generate(value: KEY)))

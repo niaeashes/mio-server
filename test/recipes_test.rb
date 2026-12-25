@@ -13,7 +13,9 @@ class RecipesTest < Minitest::Test
     @mindsets = Mio::Mindsets::Store.new(File.join(@dir, "mindsets"),
                                          toolsets: -> { @toolsets.active_all.to_h { [_1.name, _1.toolset] } })
     @mindsets.seed
-    @tools = Mio::Tools.new(db: @db, mindsets: @mindsets, toolsets: @toolsets, credentials: @credentials, chats: chats_for(@db))
+    @chats = chats_for(@db)
+    @setup = setup_for(@db, toolsets: @toolsets, credentials: @credentials, mindsets: @mindsets, chats: @chats)
+    @tools = Mio::Tools.new(db: @db, mindsets: @mindsets, toolsets: @toolsets, credentials: @credentials, chats: @chats, setup: @setup)
   end
 
   def teardown = FileUtils.rm_rf(@dir)
@@ -90,7 +92,7 @@ class RecipesTest < Minitest::Test
   end
 
   def app = @app ||= signed_in_app(db: @db, hub: Mio::Hub.new, worker: nil, persona: persona, credentials: @credentials,
-                                   toolsets: @toolsets, mindsets: @mindsets, chats: chats_for(@db))
+                                   toolsets: @toolsets, mindsets: @mindsets, chats: @chats, setup: @setup)
 
   def exa = recipe.scan(/```yaml\n(.*?)```/m).flatten.find { _1.start_with?("name: exa") }
 
@@ -339,8 +341,7 @@ class RecipesTest < Minitest::Test
   def test_a_mindset_follows_its_toolsets
     @tools.save_toolset(exa)
     @tools.save_mindset(web_research("toolsets" => %w[exa]))
-    setup = Mio::Setup.new(db: @db, toolsets: @toolsets, credentials: @credentials, mindsets: @mindsets)
-    setup.toolset_judged("exa", nil)
+    @setup.toolset_judged("exa", nil)
     assert_equal "ready", @mindsets.read("web-research")["status"]
     @credentials.request("exa")
     @credentials.set("exa", "key-1", by: "Emma")
