@@ -27,7 +27,8 @@ module Mio
 
     Tool.define "fetch_events", status: "Checking what happened", ops: %i[internal_read], chat_only: true,
       description: "Fetches what has happened in the house since it was last fetched (a task finished, a task asks the users something, a credential was entered, and the like), " \
-                   "as a JSON list; [] when nothing has. Events are also fetched for you when they happen." do |_args, context|
+                   "as a JSON list; [] when nothing has. Events are also fetched for you when they happen.",
+      resume: ->(_args, context) { (taken = memo(context)&.dig("events")) ? Tools.events_text(taken) : fetch_events(context) } do |_args, context|
       fetch_events(context)
     end
 
@@ -80,9 +81,17 @@ module Mio
 
     # The events not fetched yet, delivered to the chat's session. Only the
     # chat calls it (chat_only): a task's job has no events of its own.
+    # What it took is kept in the call's memo in the same write, until its
+    # result is recorded: a call cut off before that gives them again on
+    # resume, instead of their being marked delivered and never told.
     def fetch_events(context)
       return "Error: events are only for the chat" unless context[:session] && self.class.chat?(context)
-      self.class.events_text(@db.take_events(context[:session]))
+      events = @db.atomically do
+        taken = @db.take_events(context[:session])
+        remember(context, { "events" => taken })
+        taken
+      end
+      self.class.events_text(events)
     end
 
     # What the users are to hear of an event, by its kind (and its body):
