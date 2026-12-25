@@ -56,7 +56,7 @@ module Mio
       -- of fetch_events.
       CREATE TABLE IF NOT EXISTS events (
         id           TEXT PRIMARY KEY NOT NULL,
-        kind         TEXT NOT NULL,             -- task_finished / task_question / credential_requested / credential_set / credential_revoked / declassify_asked
+        kind         TEXT NOT NULL,             -- task_finished / task_question / credential_requested / credential_set / credential_revoked / declassify_asked / endorse_asked
         body         TEXT NOT NULL,             -- JSON
         created_at   TEXT NOT NULL,
         session_id   TEXT,                      -- the chat session it was delivered to; NULL: not yet
@@ -368,6 +368,19 @@ module Mio
           SELECT * FROM records
           WHERE role = 'user' AND COALESCE(content, '') = '' AND json_extract(hidden_from_models, '$.call') = ?
           ORDER BY id LIMIT 1
+        SQL
+      end
+    end
+
+    # Every record of what the users did for the call of this id, oldest
+    # first: a call may wait for them more than once (its leave to send,
+    # then their choice on what came back).
+    def acts_for(call_id)
+      sync do
+        @db.execute(<<~SQL, [call_id.to_s]).map { record_row(_1) }
+          SELECT * FROM records
+          WHERE role = 'user' AND COALESCE(content, '') = '' AND json_extract(hidden_from_models, '$.call') = ?
+          ORDER BY id
         SQL
       end
     end

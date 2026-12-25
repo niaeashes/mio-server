@@ -55,7 +55,13 @@ module Mio
     # {found, to, texts}); POST /api/declassify {tool_call_id, allow}
     # answers it, kept as a user record with no content in the chat, as a
     # choice is. An event of kind declassify_asked says one asks.
-    API_VERSION = 11
+    # 12: a call may ask what to do with what it took in from outside that
+    # reads as instructions to a model (kind endorse: {found, from, text,
+    # choices}); POST /api/endorse {tool_call_id, choice: drop / rewrite /
+    # accept, text: with rewrite, what is taken in in its place} answers
+    # it, kept as the choice is (the text only with the call). An event of
+    # kind endorse_asked says one asks.
+    API_VERSION = 12
     MIN_APP_API = 1
 
     MAX_MESSAGE_CHARS = 4000
@@ -169,6 +175,12 @@ module Mio
       # is answered: {tool_call_id, allow: true / false}. Its job is woken
       # and its tool sends, or not. 409 when no call waits for it.
       in ["POST", "/api/declassify"] then post_declassify(req, me)
+      # A call that asks what to do with what it took in (kind endorse) is
+      # answered: {tool_call_id, choice: drop / rewrite / accept, text}.
+      # Its job is woken and its tool gives what they chose. 400 for a
+      # choice it does not take (or rewrite with no text), 409 when no call
+      # waits for it.
+      in ["POST", "/api/endorse"] then post_endorse(req, me)
       # What a call that waits asks the users for (Tool's request), for the
       # app to show: each kind its own way. The chat's model is told only
       # that a call asks (an event), not what: the app reads it here, by the
@@ -471,6 +483,20 @@ module Mio
                                      speaker: me[:login], speaker_name: me[:name], user_id: me[:user_id])
       @worker&.publish_status
       json({ record: Records.json(rec) }, 201)
+    rescue Chats::Error => e
+      json({ error: e.message }, 409)
+    end
+
+    def post_endorse(req, me)
+      body = (JSON.parse(req.body.read) rescue nil)
+      return json({ error: "bad request" }, 400) unless body.is_a?(Hash) && (body["text"].nil? || body["text"].is_a?(String))
+      return json({ error: "not found" }, 404) unless @tools
+      rec = @tools.endorse_answer(body["tool_call_id"].to_s, body["choice"].to_s, text: body["text"],
+                                  speaker: me[:login], speaker_name: me[:name], user_id: me[:user_id])
+      @worker&.publish_status
+      json({ record: Records.json(rec) }, 201)
+    rescue ArgumentError => e
+      json({ error: e.message }, 400)
     rescue Chats::Error => e
       json({ error: e.message }, 409)
     end

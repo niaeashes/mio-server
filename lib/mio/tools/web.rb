@@ -12,6 +12,7 @@ module Mio
     # model's goes out with it. Any other (one a tool result gave) was
     # chosen by the model among others, which can carry something out: a
     # query. Such a URL is checked before it is opened (declassify_hold).
+    # What the page gives is checked before it is given (endorse_hold).
     Tool.define "web_fetch", status: "Reading a page", may: %i[external_fetch external_query],
       ops: ->(args, context) { Array(context[:given]).include?(URLs.normalize(args["url"].to_s)) ? %i[external_fetch] : %i[external_query] },
       description: "Returns a Web page as the server sends it (HTML as it is), cut at a length. Only the task's URLs or URLs that came up in tool results.",
@@ -21,25 +22,29 @@ module Mio
         required: ["url"],
       },
       resume: ->(args, context) {
-        (url = URLs.normalize(args["url"].to_s)) && declassify_resumed(context, [url]) { web_fetch(url, context, checked: true) }
+        (url = URLs.normalize(args["url"].to_s)) &&
+          (endorse_resumed(context) { |text, kept| fetch_taken(url, text, kept) } ||
+           declassify_resumed(context, [url]) { web_fetch(url, context, checked: true) })
       },
-      request: ->(_args, context) { declassify_request(context) } do |args, context|
+      request: ->(_args, context) { endorse_request(context) || declassify_request(context) } do |args, context|
       web_fetch(args["url"].to_s, context)
     end
 
     # One tool of a toolset (Mindsets::Toolset) as a Tool: what the model
     # sees of it and what it does (ops) are its file's; a call goes to the
     # toolset's client (clients), once what it sends (its arguments) is
-    # checked (declassify_hold).
+    # checked (declassify_hold), and what comes back is checked before it
+    # is given (endorse_hold).
     def self.toolset_tool(set, name)
       fn = set.definitions.map { _1[:function] }.find { _1[:name] == name } || {}
       to = "#{name} of the toolset #{set.name}"
       Tool.build(name, status: "Using a tool", description: fn[:description].to_s, parameters: fn[:parameters] || Tool::NO_PARAMETERS,
                        ops: set.ops,
                        resume: ->(args, context) {
-                         declassify_resumed(context, Tools.leaves(args)) { toolset_call(set.name, name, args, context) }
+                         endorse_resumed(context) { |text, kept, rewritten| taken_from_toolset(context, text, kept, rewritten) } ||
+                           declassify_resumed(context, Tools.leaves(args)) { toolset_call(set.name, name, args, context) }
                        },
-                       request: ->(_args, context) { declassify_request(context) }) do |args, context|
+                       request: ->(_args, context) { endorse_request(context) || declassify_request(context) }) do |args, context|
         declassify_hold(context, Tools.leaves(args), to: to) || toolset_call(set.name, name, args, context)
       end
     end
@@ -71,39 +76,69 @@ module Mio
       end
       text = @fetcher.fetch(normalized).to_s
       return "Error: the page is empty" if text.strip.empty?
-      "URL: #{normalized}\n\n#{text}"
+      held = endorse_hold(context, text, from: normalized) and return held
+      fetched(normalized, text)
     rescue StandardError => e
-      "Error: fetching the page failed (#{e.message[0, 200]})"
+      # What went wrong may quote the server (its Content-Type, where it
+      # redirects to): it is checked as what came back is.
+      message = e.message[0, 200]
+      held = endorse_hold(context, message, from: "the error fetching #{normalized}", kept: { "failed" => true }) and return held
+      fetch_failed(message)
+    end
+
+    # A page as web_fetch gives it.
+    def fetched(url, text) = "URL: #{url}\n\n#{text}"
+
+    def fetch_failed(message) = "Error: fetching the page failed (#{message})"
+
+    # What web_fetch took in, once taken in (endorse_resumed): the page, or
+    # what went wrong.
+    def fetch_taken(url, text, kept) = kept["failed"] ? fetch_failed(text) : fetched(url, text)
+
+    # What a toolset's tool gave, once taken in (endorse_resumed): the URLs
+    # it named may be fetched from now on (kept: those of what came back;
+    # what the users wrote in its place, those in it). kept["failed"]: the
+    # text is what went wrong, and names nothing to fetch.
+    def taken_from_toolset(context, text, kept, rewritten)
+      return "Error: #{text}" if kept["failed"]
+      allow_urls(context, rewritten ? URLs.extract(text) : Array(kept["urls"]))
+      text
     end
 
     # A tool of the toolset named set, by its client (HTTPToolset::Client,
     # MCPToolset::Client).
     def toolset_call(set, name, args, context)
       client = @clients[set] or return "Error: #{name} is not available"
-      client.is_a?(MCPToolset::Client) ? mcp_tool(client, name, args, context) : http_tool(client, name, args, context)
+      text, urls = client.is_a?(MCPToolset::Client) ? mcp_tool(client, name, args) : http_tool(client, name, args)
+      held = endorse_hold(context, text, from: "#{name} of the toolset #{set}", kept: { "urls" => urls }) and return held
+      allow_urls(context, urls)
+      text
     rescue HTTPToolset::Error => e
+      # What went wrong may quote the server (an MCP tool's error): it is
+      # checked as what came back is.
+      held = endorse_hold(context, e.message, from: "the error #{name} of the toolset #{set} gave", kept: { "failed" => true }) and
+        return held
       "Error: #{e.message}"
     rescue StandardError => e
       "Error: #{name} failed (#{e.class})"
     end
 
-    # A tool of an MCP toolset: the text it gave. URLs in it may be fetched
-    # from now on, as an HTTP toolset's fields of kind url.
-    def mcp_tool(client, name, args, context)
+    # A tool of an MCP toolset: [the text it gave, the URLs in it], which
+    # may be fetched from now on, as an HTTP toolset's fields of kind url.
+    def mcp_tool(client, name, args)
       text = client.call(name, args)
-      allow_urls(context, URLs.extract(text))
-      text
+      [text, URLs.extract(text)]
     end
 
-    # A tool of an HTTP toolset: its items, numbered, one field a line.
-    # URLs in fields of kind url may be fetched from now on.
-    def http_tool(client, name, args, context)
+    # A tool of an HTTP toolset: [its items, numbered, one field a line;
+    # the URLs in fields of kind url], which may be fetched from now on.
+    def http_tool(client, name, args)
       tool = client.definition.tools[name]
       items = client.call(name, args)
-      return "No results." if items.empty?
+      return ["No results.", []] if items.empty?
       fields = tool.fields_of("url")
-      allow_urls(context, items.flat_map { |item| fields.filter_map { URLs.normalize(item[_1].to_s) } })
-      items.each_with_index.map { |item, i| "#{i + 1}. #{tool.fields.keys.map { item[_1] }.join("\n   ")}" }.join("\n")
+      urls = items.flat_map { |item| fields.filter_map { URLs.normalize(item[_1].to_s) } }
+      [items.each_with_index.map { |item, i| "#{i + 1}. #{tool.fields.keys.map { item[_1] }.join("\n   ")}" }.join("\n"), urls]
     end
 
     # What the job may open with web_fetch: what its task kept, or at first

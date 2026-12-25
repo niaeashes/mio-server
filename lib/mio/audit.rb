@@ -25,6 +25,9 @@ module Mio
   #   outside found something (Tools#declassify_hold): what kind of thing
   #   (Privacy#match), and the decision: held (the users are asked),
   #   allowed or refused.
+  # - endorse_call: a tool's own check of what one call took in from
+  #   outside found something (Tools#endorse_hold): the decision only,
+  #   held (the users are asked), dropped, rewritten or accepted.
   # - attribute_changed: a task's Attribute (Flow) moved on, from what to
   #   what and by what: created, tool_call, declassify or endorse
   #   (Tasks.change_attribute).
@@ -38,7 +41,7 @@ module Mio
   # not by the wording of a result.
   module Audit
     KINDS = %w[credential_requested credential_set credential_revoked credential_used
-               tool_denied llm_denied declassify declassify_call endorse attribute_changed session_joined toolset_tried].freeze
+               tool_denied llm_denied declassify declassify_call endorse endorse_call attribute_changed session_joined toolset_tried].freeze
 
     # Appends one row. where: session / task / tool_call, over the
     # context's.
