@@ -136,8 +136,8 @@ module Mio
       lines << "Why it failed: #{task["error"]}" if task["error"]
       lines << "Mindset: #{task["mindset"]}" if task["mindset"]
       if (asked = awaited_call(task["id"]))
-        lines << if leave_asked?(asked)
-                   "Waiting for the users' leave to send something outside: they give it in the app, and answer_task cannot."
+        lines << if (what = in_app(asked))
+                   "Waiting for the users' #{what}: they give it in the app, and answer_task cannot."
                  else
                    "Waiting for the users' answer to what it asked, as the event it posted says (give it with answer_task, naming its call): " \
                      "#{Tools.events_text(@db.events_of_call(asked["id"]))}"
@@ -157,8 +157,8 @@ module Mio
 
     # How a task stands, as the users are to hear it (get_task).
     def task_telling(task, asked)
-      if asked && leave_asked?(asked)
-        return "it waits for them to allow or refuse, in the app, what it would send outside; you do not know what it is. " \
+      if asked && (what = in_app(asked))
+        return "it waits for their #{what}, in the app; you do not know what it is. " \
                "If they ask, tell them to answer it there. Do not speak of tasks or events."
       end
       if asked
@@ -246,8 +246,8 @@ module Mio
       asked = found.first
       task = asked["task"]
       shown = "call #{Tools.ref(asked["id"])} (task #{Tools.ref(task["id"])})"
-      if leave_asked?(asked)
-        return "Error: #{shown} waits for the users' leave to send something outside, which they give in the app; " \
+      if (what = in_app(asked))
+        return "Error: #{shown} waits for the users' #{what}, which they give in the app; " \
                "answer_task cannot give it, and the answer went nowhere.\n" +
                Tools.for_users("if they mean to answer it, tell them to do so in the app; do not say it was passed on.")
       end
@@ -365,9 +365,16 @@ module Mio
     # its short form).
     def named_call?(id, given) = id == given || (given.length == ID::SHORT && ID.short(id) == given)
 
-    # Whether the call waits for the users' leave to send something outside
-    # (declassify_hold), which only they give, in the app.
-    def leave_asked?(call) = request(call["id"])&.dig("kind") == DECLASSIFY
+    # What the call waits for that only the users give, in the app, as
+    # said to the chat, or nil: their leave to send something outside
+    # (declassify_hold), their choice on what came in (endorse_hold). By
+    # the request's kind (DECLASSIFY, ENDORSE: defined after this file).
+    IN_APP = {
+      "declassify" => "leave to send something outside",
+      "endorse" => "choice on something read outside that looks written to steer Mio",
+    }.freeze
+
+    def in_app(call) = IN_APP[request(call["id"])&.dig("kind")]
 
     # The call the task's job waits on, or nil: none, or the chat gave it
     # its answer already (its job has not taken it yet).

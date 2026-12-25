@@ -16,8 +16,9 @@ module Mio
     # What a tool gives when its call is to wait (for the users, say): no
     # result now. Its tool's resume says, whenever the job runs again,
     # whether it still waits (Tool). ask_choice / ask_user /
-    # request_credential, and a call held for the users' leave to send
-    # something outside (declassify_hold), wait for what the users do. What
+    # request_credential, a call held for the users' leave to send
+    # something outside (declassify_hold), and one held for their choice on
+    # what it took in (endorse_hold), wait for what the users do. What
     # they did is kept in the chat's records (their choice or leave; the
     # chat's answer_task for a task's question), and whatever kept it only
     # wakes the session that waits: the call's result is its resume's,
@@ -124,7 +125,7 @@ module Mio
     # the job runs in (join_previous_session, fetch_events, start_task).
     # context[:input_at]: when the input being answered came (start_task's
     # limit is per reply). The tool is given context[:tool], its own name
-    # (for the audit: declassify_hold).
+    # (for the audit: declassify_hold, endorse_hold).
     def call(name, args, context = {})
       args = JSON.parse(args) if args.is_a?(String)
       args ||= {}
@@ -271,3 +272,4 @@ require_relative "tools/setup"
 require_relative "tools/skills"
 require_relative "tools/web"
 require_relative "tools/declassify"
+require_relative "tools/endorse"

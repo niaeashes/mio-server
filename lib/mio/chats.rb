@@ -75,9 +75,9 @@ module Mio
     # until the chat running then (a new one if none is alive) fetches it.
     # Callable from anywhere. kind: task_finished / task_question /
     # credential_requested / credential_set / credential_revoked /
-    # declassify_asked; body: a JSON object. call: the id of the tool call
-    # that posts it, when a tool does, so that its tool can find it
-    # (DB#events_of_call); the chat is not given it.
+    # declassify_asked / endorse_asked; body: a JSON object. call: the id
+    # of the tool call that posts it, when a tool does, so that its tool
+    # can find it (DB#events_of_call); the chat is not given it.
     def post_event(kind, body, call: nil)
       event = @db.add_event(kind, body, tool_call_id: call)
       @mutex.synchronize { @db.jobs.wake(open, chat: true) }
@@ -115,10 +115,11 @@ module Mio
 
     # What the users did for a call that waits for them, a task's or the
     # chat's (not ask_choice: choose), as its tool allowed it
-    # (Tools#declassify_answer): kept in the chat as a user record with
-    # nothing said (Records.act?): in the call's own session when it is the
-    # chat's, else in the chat alive now. The call's session is woken; its
-    # result is its tool's resume's to give. call: as DB#tool_call gives it.
+    # (Tools#declassify_answer, Tools#endorse_answer): kept in the chat as
+    # a user record with nothing said (Records.act?): in the call's own
+    # session when it is the chat's, else in the chat alive now. The
+    # call's session is woken; its result is its tool's resume's to give.
+    # call: as DB#tool_call gives it.
     # response: a Response (Tools.response). Returns the record.
     def respond(call, response, speaker: nil, speaker_name: nil, user_id: nil)
       raise Error, "there is no such call" unless call
