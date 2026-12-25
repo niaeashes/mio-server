@@ -151,6 +151,12 @@ module TestHelpers
   def tool_call(name, args) = { "message" => { "content" => "", "tool_calls" => [{ "function" => { "name" => name, "arguments" => args } }] } }
   def answer(text) = { "message" => { "content" => text } }
 
+  # The Setup of these stores, as Mio.boot makes the one the App and the
+  # Tools share.
+  def setup_for(db, credentials:, toolsets: nil, mindsets: nil, chats: nil)
+    Mio::Setup.new(db: db, toolsets: toolsets, credentials: credentials, mindsets: mindsets, chats: chats)
+  end
+
   # The user's chat on `db` (Chats), with its sessions.
   def chats_for(db, sessions: Mio::Sessions.new(db: db)) = Mio::Chats.new(db: db, sessions: sessions)
 

@@ -213,7 +213,8 @@ class CredentialsTest < Minitest::Test
   def test_the_app_enters_and_revokes_but_never_reads
     io = StringIO.new
     log = Mio::Logs::Recorder.new(Logger.new(io), db: @db, keep_days: 1)
-    app = signed_in_app(db: @db, hub: Mio::Hub.new, worker: nil, persona: persona, credentials: @store, logger: log)
+    app = signed_in_app(db: @db, hub: Mio::Hub.new, worker: nil, persona: persona, credentials: @store, logger: log,
+                        setup: setup_for(@db, credentials: @store, chats: chats_for(@db)))
     call = lambda do |path, method = "GET", body = nil|
       env = Rack::MockRequest.env_for(path, method: method, input: body && JSON.generate(body))
       s, _, b = app.call(env)

@@ -98,9 +98,9 @@ module Mio
     # (llms.<name>.usage, checked to be http(s) by Config).
     # auth: an Auth (required). mindsets: a Mindsets::Store. credentials: a
     # Credentials::Store. toolsets: an HTTPToolset::Store. setup: a Setup,
-    # which tries a key as it is entered (one is made from the stores when
-    # not given). tools: the Tools, for what a waiting call asks
-    # (/api/requests).
+    # which tells the chat as a key is entered or removed (Mio.boot makes
+    # the one the Tools share). tools: the Tools, for what a waiting call
+    # asks (/api/requests).
     def initialize(db:, hub:, worker:, persona:, auth:, chats: nil, documents: nil, sessions: nil,
                    clock: -> { Time.now }, usage_links: [], logger: nil, mindsets: nil, credentials: nil, toolsets: nil, setup: nil,
                    tools: nil)
@@ -111,8 +111,7 @@ module Mio
       @tools = tools
       @mindsets = mindsets
       @credentials = credentials
-      @setup = setup || (credentials && Setup.new(db: db, toolsets: toolsets, credentials: credentials, mindsets: mindsets,
-                                                   chats: @chats, logger: logger))
+      @setup = setup
       @clock = clock
       @usage_links = usage_links
       @auth = auth
