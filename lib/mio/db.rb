@@ -198,7 +198,7 @@ module Mio
       -- What a tool keeps for one of its calls (see Tools#memo) until the
       -- call has its result: what it did, what it holds while it waits.
       -- Never given to a model. Deleted with the call's result written
-      -- (add_record).
+      -- (add_record), or with its task ended (end_task).
       CREATE TABLE IF NOT EXISTS tool_memos (
         session_id   TEXT NOT NULL,
         tool_call_id TEXT NOT NULL,
@@ -704,10 +704,14 @@ module Mio
     end
 
     # Ends the task (done / failed). What it may open on the Web is only
-    # for going on: it is not kept.
+    # for going on: it is not kept. Nor is what its tools kept for calls
+    # left without a result (tool_memos): no one answers them now.
     def end_task(task_id, status:, error: nil)
       sync do
-        @db.execute("UPDATE tasks SET status = ?, error = ?, finished_at = ?, state = NULL WHERE id = ?", [status, error, now, task_id])
+        tx do
+          @db.execute("UPDATE tasks SET status = ?, error = ?, finished_at = ?, state = NULL WHERE id = ?", [status, error, now, task_id])
+          @db.execute("DELETE FROM tool_memos WHERE session_id = (SELECT session_id FROM tasks WHERE id = ?)", [task_id])
+        end
       end
     end
 
