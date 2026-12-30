@@ -82,8 +82,8 @@ module Mio
         duration_ms       INTEGER,
         input_tokens      INTEGER,
         output_tokens     INTEGER,
-        generation_ms     INTEGER,            -- time spent producing the output
-        tokens_per_second REAL,               -- output_tokens / generation time
+        generation_ms     INTEGER,            -- time spent producing the output; the whole call's when the client cannot tell them apart (OpenAICompatible)
+        tokens_per_second REAL,               -- output_tokens / generation_ms
         model             TEXT,               -- the endpoint's model at the time
         cached_tokens     INTEGER,            -- input tokens read from the provider's cache
         cost_usd          REAL                -- what the call cost; NULL: not known (no prices)
