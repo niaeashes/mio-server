@@ -181,6 +181,10 @@ class RecipesTest < Minitest::Test
     event = @db.events.find { _1["kind"] == "credential_requested" }
     assert_equal ["tavily", task["id"]], event["body"].values_at("credential", "task")
     assert_equal event["tool_call_id"], event["body"]["call"] # the chat names it in its answer
+    # The audit says which call of which task wrote the toolset and the Mindset.
+    saved = %w[toolset_saved mindset_saved].map { @db.audit(kind: _1).first }
+    assert_equal [[task["id"], task["session_id"]]] * 2, saved.map { _1.values_at("task_id", "session_id") }
+    refute_nil saved.first["tool_call_id"]
 
     # The user enters it: the chat hears of it, with the call that asked,
     # and nothing else moves; the task still waits.
@@ -219,6 +223,10 @@ class RecipesTest < Minitest::Test
     assert_equal ["ready", nil], @mindsets.read("web-research").values_at("status", "pending")
     assert_equal %w[assistant web-research], @mindsets.all.map(&:name)
     assert_includes @tools.status, "- tavily (active; ready; tools: web-search, ping; credential: tavily (set))"
+    # Pinning its tools rewrote the file, and says so: how many, not what the server named them.
+    pinned = @db.audit(kind: "toolset_saved").last
+    assert_equal [{ "toolset" => "tavily", "origin" => "https://mcp.tavily.com", "pinned" => 2 }, task["id"]],
+                 [pinned["detail"], pinned["task_id"]]
   end
 
   # That it works is the job's to say, but only after it called one of its
@@ -379,6 +387,12 @@ class RecipesTest < Minitest::Test
     assert_includes out, "Saved Mindset other"
     refute @mindsets.read("other").key?("llm")
     assert_includes @tools.save_mindset(web_research("name" => "chat")), "Error: name: chat is built in"
+
+    # What was written, and only that, is audited.
+    assert_equal [{ "toolset" => "tavily", "origin" => "https://mcp.tavily.com" }] * 2,
+                 @db.audit(kind: "toolset_saved").map { _1["detail"] }
+    assert_equal [["web-research", false], ["web-research", true], ["other", false]],
+                 @db.audit(kind: "mindset_saved").map { _1["detail"].values_at("mindset", "replaced") }
   end
 
   def names(defs) = Array(defs).map { _1.dig(:function, :name) }
