@@ -468,10 +468,10 @@ module Mio
       external_query: " If everything in this task may be taken in as checked, endorse_task has it judged; then call again.",
     }.freeze
 
-    # The URLs the user gave the task (start_task's urls), normalized.
+    # The URLs the user gave the task (Tasks.urls).
     def given_urls(task_id)
       task = @db.task(task_id)
-      Array(task && Tasks.content(task)["urls"]).filter_map { URLs.normalize(_1) }
+      task ? Tasks.urls(task) : []
     end
 
     def max_tool_steps = @mindset.max_tool_steps || @config.max_tool_steps
