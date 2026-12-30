@@ -75,7 +75,7 @@ module Mio
                           generation_ms].freeze
     LOGS = 200
     MAX_LOGS = 1000
-    LOG_KEYS = %w[id at level session_id text].freeze
+    LOG_KEYS = %w[id created_at level session_id text].freeze
     # The sign-in page's files (public/), served at these paths.
     PUBLIC_DIR = File.expand_path("../../public", __dir__)
     AUTH_FILES = {
