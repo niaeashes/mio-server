@@ -37,7 +37,7 @@ module Mio
     # text in the call's memo, and the call's job is woken; its resume tells
     # the rest. Returns the record; ArgumentError for a choice it does not
     # take, Chats::Error when the call does not wait for this (now).
-    def endorse_answer(call_id, choice, text: nil, speaker: nil, speaker_name: nil, user_id: nil)
+    def endorse_answer(call_id, choice, text: nil, speaker_name: nil, user_id: nil)
       raise Chats::Error, "the chat is not available" unless @chats
       raise ArgumentError, "choice must be one of #{ENDORSE_CHOICES.join(", ")}" unless ENDORSE_CHOICES.include?(choice)
       text = text.to_s.strip
@@ -51,7 +51,7 @@ module Mio
         kept = memo(context)
         remember(context, kept.merge("endorse" => kept["endorse"].merge("rewritten" => text)))
       end
-      @chats.respond(call, { "fields" => { "choice" => choice } }, speaker:, speaker_name:, user_id:)
+      @chats.respond(call, { "fields" => { "choice" => choice } }, speaker_name:, user_id:)
     end
 
     private
