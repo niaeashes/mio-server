@@ -147,7 +147,7 @@ class MiscTest < Minitest::Test
     assert_equal ["Weather", "queued", ["https://ex.com/"]], tasks[0].values_at("question", "status", "urls")
     assert_equal ["First", []], tasks[1].values_at("question", "urls")
     refute tasks.any? { _1.key?("url_sources") || _1.key?("content") || _1.key?("history") || _1.key?("scope") || _1.key?("cleansed") }
-    assert_nil tasks[0]["document_title"]
+    refute tasks.any? { _1.key?("document") || _1.key?("document_title") } # nothing sets a task's document
 
     status = get.("/api/status")
     assert_equal %w[tasks usage chat], status.keys
