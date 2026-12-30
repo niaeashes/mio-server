@@ -50,10 +50,11 @@ module Mio
     end
 
     # The strings in a call's arguments, at any depth (what it would send),
-    # in order; other values as JSON gives them.
+    # in order, an object's keys too (they are sent as well); other values
+    # as JSON gives them.
     def self.leaves(value)
       case value
-      when Hash then value.values.flat_map { leaves(_1) }
+      when Hash then value.flat_map { |k, v| [k.to_s, *leaves(v)] }
       when Array then value.flat_map { leaves(_1) }
       when String then [value]
       when nil then []
