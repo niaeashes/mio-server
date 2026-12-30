@@ -169,12 +169,13 @@ module Mio
     # ended yet: each {"tool_call_id", "task", "kind"} (what each asks is
     # read by its id: request).
     def requests
-      sessions = [@chats&.current, *@db.open_tasks.map { _1["session_id"] }].compact.uniq
-      sessions.filter_map do |session|
-        records = @db.session_records([session])
-        call = Records.waiting_call(records) or next
-        request_of(call.merge("session_id" => session), records)&.slice("tool_call_id", "task", "kind")
+      waiting = Tasks.waiting_calls(@db).map { |_, call, records| [call, records] }
+      if (chat = @chats&.current)
+        records = @db.session_records([chat])
+        call = Records.waiting_call(records)
+        waiting.unshift([call.merge("session_id" => chat), records]) if call
       end
+      waiting.filter_map { |call, records| request_of(call, records)&.slice("tool_call_id", "task", "kind") }
     end
 
     # Whether the job answers a user message (context[:message_id]; a
