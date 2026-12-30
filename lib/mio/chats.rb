@@ -121,13 +121,12 @@ module Mio
     # call's session is woken; its result is its tool's resume's to give.
     # call: as DB#tool_call gives it.
     # response: a Response (Tools.response). Returns the record.
-    def respond(call, response, speaker: nil, speaker_name: nil, user_id: nil)
+    def respond(call, response, speaker_name: nil, user_id: nil)
       raise Error, "there is no such call" unless call
       session = call["session_id"]
       chat = @db.chat_session?(session)
       rec = @mutex.synchronize do
-        r = @db.add_record(session_id: chat ? session : open, role: "user", content: "", speaker: speaker,
-                           speaker_name: speaker_name, user_id: user_id,
+        r = @db.add_record(session_id: chat ? session : open, role: "user", content: "", speaker_name: speaker_name, user_id: user_id,
                            hidden_from_models: { "call" => call["id"], "response" => response })
         @db.jobs.wake(session, chat: chat)
         r

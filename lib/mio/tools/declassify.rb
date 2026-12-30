@@ -35,13 +35,13 @@ module Mio
     # (Chats#respond), and the call's job is woken; its resume tells the
     # rest. Returns the record; Chats::Error when the call does not wait
     # for this (now).
-    def declassify_answer(call_id, allow, speaker: nil, speaker_name: nil, user_id: nil)
+    def declassify_answer(call_id, allow, speaker_name: nil, user_id: nil)
       raise Chats::Error, "the chat is not available" unless @chats
       unless request(call_id)&.dig("kind") == DECLASSIFY
         raise Chats::Error, "no call waits for leave to send this outside"
       end
       response = allow ? { "fields" => { "allow" => true } } : { "declined" => true }
-      @chats.respond(@db.tool_call(call_id), response, speaker:, speaker_name:, user_id:)
+      @chats.respond(@db.tool_call(call_id), response, speaker_name:, user_id:)
     end
 
     private
