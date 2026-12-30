@@ -70,7 +70,7 @@ module Mio
 
     TASKS = 100
     RECENT_TASKS = 30
-    TASK_KEYS = %w[id status error document mindset created_at finished_at].freeze
+    TASK_KEYS = %w[id status error mindset created_at finished_at].freeze
     RECENT_TASK_KEYS = %w[id mindset status error created_at started_at finished_at session_id inferences input_tokens output_tokens
                           generation_ms].freeze
     LOGS = 200
@@ -280,21 +280,16 @@ module Mio
       { login: "user:#{user["id"]}", name: user["name"], user_id: user["id"] }
     end
 
-    # What the app shows of a task: what it works on. document and
-    # document_title stay in the API but are nil, as nothing sets a task's
-    # document now. url_sources stays inside.
-    def self.task_json(t, document_titles = {})
-      content = Tasks.content(t)
-      t.slice(*TASK_KEYS).merge("question" => Tasks.question(t),
-                                "urls" => Array(content["urls"]),
-                                "document_title" => document_titles[t["document"]])
+    # What the app shows of a task: what it works on. url_sources stays
+    # inside.
+    def self.task_json(t)
+      t.slice(*TASK_KEYS).merge("question" => Tasks.question(t), "urls" => Array(Tasks.content(t)["urls"]))
     end
 
     private
 
     def tasks_json
-      titles = @documents ? @documents.list.to_h { [_1["name"], _1["title"]] } : {}
-      json(tasks: @db.tasks(limit: TASKS).map { self.class.task_json(_1, titles) })
+      json(tasks: @db.tasks(limit: TASKS).map { self.class.task_json(_1) })
     end
 
     # tasks: the latest, with what they cost. chat: how the chat stands

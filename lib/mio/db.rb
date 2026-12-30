@@ -112,7 +112,6 @@ module Mio
         reply_to       TEXT,                  -- the user message (records.id) it was asked after
         url_sources    TEXT,                  -- JSON {url => records.id of the user message it was pasted in}; stays inside
         status         TEXT NOT NULL,         -- queued / running / done / failed
-        document       TEXT,                  -- the result's file name (see Documents); nothing sets it now
         mindset        TEXT,                  -- the Mindset it runs with, chosen when it starts (Router)
         attribute      TEXT,                  -- JSON: the states it is in (Flow); its changes are in the audit
         state          TEXT,                  -- JSON: what it may open on the Web (tools/web.rb); cleared when it ends
