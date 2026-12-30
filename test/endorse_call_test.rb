@@ -154,7 +154,7 @@ class EndorseCallTest < Minitest::Test
     assert_equal url, @tools.request(call["id"])["from"]
     choose(call["id"], "accept")
     llm = run_job(answer("Read it."))
-    assert_includes llm.requests.first[:messages].last["content"], "URL: #{url}\n\n<p>#{INJECTION}</p>"
+    assert_includes unwrapped(llm.requests.first[:messages].last["content"]), "URL: #{url}\n\n<p>#{INJECTION}</p>"
     assert_equal [url], @fetcher.urls
   end
 
