@@ -343,7 +343,7 @@ module Mio
       recs = @db.atomically do
         events = @db.take_events(session)
         next [] if events.empty?
-        id = "events_#{events.first["id"]}"
+        id = Tool.call_id
         [@db.add_record(session_id: session, role: "assistant", content: "",
                         tool_calls: [{ "id" => id, "function" => { "name" => "fetch_events", "arguments" => {} } }]),
          @db.add_record(session_id: session, role: "tool", content: Tools.events_text(events), tool_call_id: id, name: "fetch_events")]

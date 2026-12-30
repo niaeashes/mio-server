@@ -484,6 +484,7 @@ class AgentTest < Minitest::Test
     call, result = records[2], records[3]
     assert_equal "fetch_events", call["tool_calls"][0]["function"]["name"]
     assert_equal [call["tool_calls"][0]["id"], "fetch_events"], result.values_at("tool_call_id", "name")
+    assert_match Mio::ID::FULL, result["tool_call_id"] # one of Mio's ids, as every call's
     # The task as the model is shown it; the event's own id, which it has no use for, not at all.
     assert_equal [{ "kind" => "task_finished", "task" => ref(task), "status" => "done" }],
                  JSON.parse(result["content"]).map { _1.except("at", "for_the_users") }
