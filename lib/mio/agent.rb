@@ -68,10 +68,6 @@ module Mio
       - Reply in your own voice, as yourself. About %<chars>s characters; at most %<max>s.
     MD
 
-    # Who wrote a result its tool gave as the job ran again
-    # (records.speaker): what the call waited for came (resume_calls).
-    RESUMED = "resume"
-
     CUT_CALL = "Error: this call was cut off before its result was recorded; it is not known whether it ran.\n" +
                Tools.for_users("do not say it was done. Check how things stand (status, get_task) before you tell them; " \
                                "if you cannot, say you are not sure it went through.")
@@ -318,13 +314,12 @@ module Mio
                   record_id: began["record_id"], since: began["since"] }
       result = @tools.resume(name, began.dig("function", "arguments"), context)
       return true if result.equal?(Tools::AWAIT)
-      speaker = RESUMED
-      unless result
+      resumed = !result.nil?
+      unless resumed
         @logger&.warn("#{name} was cut off in session #{session}; recorded as such")
         result = CUT_CALL
-        speaker = nil
       end
-      add(job, session, role: "tool", content: result, tool_call_id: began["id"], name: name, speaker: speaker)
+      add(job, session, role: "tool", content: result, tool_call_id: began["id"], name: name, resumed: resumed)
       return false if later.empty?
       first = chat?(job) ? conversation(job, session)[1] : nil
       later.any? do |call|
@@ -518,9 +513,9 @@ module Mio
     end
 
     # A result its tool gave as the job ran again after the call waited
-    # (resume_calls: RESUMED): what the users answered (ask_user,
+    # (resume_calls: records.resumed): what the users answered (ask_user,
     # request_credential), not a call that answered at once.
-    def users_answer?(r) = r["role"] == "tool" && r["speaker"] == RESUMED
+    def users_answer?(r) = r["role"] == "tool" && r["resumed"] == 1
 
     # What every call goes through before its tool prepares it: an id of
     # its own (Tool.call_id), and its arguments read as a Hash.

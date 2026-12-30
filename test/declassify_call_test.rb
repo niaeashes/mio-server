@@ -95,10 +95,10 @@ class DeclassifyCallTest < Minitest::Test
     assert_equal 201, status
     assert_equal({ "call" => call["id"], "response" => { "fields" => { "allow" => true } } }, body["record"]["hidden_from_models"])
     assert_equal "", body["record"]["content"]
-    # Who answered is the user (user_id, speaker_name); speaker is only a resumed result's.
+    # Who answered is the user (user_id, speaker_name).
     kept = @db.record(body["record"]["id"])
-    assert_nil kept["speaker"]
     refute_nil kept["user_id"]
+    assert_nil kept["resumed"] # only a resumed result's
     # Kept in the chat, but it is not the chat's input: the task's job is woken.
     assert @db.chat_session?(body["record"]["session_id"])
     refute Mio::Records.input_left?(@db.session_records([body["record"]["session_id"]]))

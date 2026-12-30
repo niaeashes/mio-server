@@ -19,8 +19,7 @@ module Mio
     SCHEMA = <<~SQL
       -- The record: what each LLM session is made of, one entry at a time, as
       -- it happened (see Records). The chat is drawn from it; what is sent
-      -- to a model is chosen from it (Agent). The old messages table, if a
-      -- DB has one, is left as it was and no longer read.
+      -- to a model is chosen from it (Agent).
       -- Every id is one of Mio's (ID): a UUIDv7, given in order, so ordering
       -- by id is ordering by when each was made: a session's records are in
       -- id order. A session is referred to as session_id in every table.
@@ -32,7 +31,7 @@ module Mio
         tool_calls   TEXT,                      -- assistant: JSON [{id, function: {name, arguments}}]
         tool_call_id TEXT,                      -- tool: the call it answers
         name         TEXT,                      -- tool: the tool's name
-        speaker      TEXT,                      -- a result its tool gave as the job ran again: "resume" (Agent::RESUMED); else NULL
+        resumed      INTEGER,                   -- tool: 1 when its tool gave it as the job ran again, after the call waited (Agent#resume_calls); else NULL
         user_id      TEXT,                      -- a user message: users.id of who wrote it
         speaker_name TEXT,                      -- a user message: their name as it was then (the model was told it; records are never changed)
         hidden_from_models TEXT,                -- JSON object: never sent to a model; the server's code and the users' apps read it (Records)
@@ -94,13 +93,13 @@ module Mio
       -- logged in (NULL: outside any). Deleted after logs.keep_days.
       CREATE TABLE IF NOT EXISTS logs (
         id         TEXT PRIMARY KEY NOT NULL,
-        at         TEXT NOT NULL,
+        created_at TEXT NOT NULL,
         level      TEXT NOT NULL,             -- debug / info / warn / error / fatal
         session_id TEXT,
         text       TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS logs_session ON logs(session_id, id);
-      CREATE INDEX IF NOT EXISTS logs_at ON logs(at);
+      CREATE INDEX IF NOT EXISTS logs_created ON logs(created_at);
       -- Work the user asked for (see Tasks). content is what the task
       -- works on. A session that is no task's is the chat's (TASK_SESSIONS, CHAT).
       CREATE TABLE IF NOT EXISTS tasks (
@@ -178,7 +177,7 @@ module Mio
       -- text goes in detail.
       CREATE TABLE IF NOT EXISTS audit (
         id           TEXT PRIMARY KEY NOT NULL,
-        at           TEXT NOT NULL,
+        created_at   TEXT NOT NULL,
         kind         TEXT NOT NULL,           -- see Audit::KINDS
         session_id   TEXT,                    -- the session it happened in (see Sessions)
         task_id      TEXT,                    -- the task it was for
@@ -263,7 +262,7 @@ module Mio
     # function: {name, arguments}}]. hidden_from_models: a Hash kept with
     # it that no model is given (Records). A call's result ends its tool's
     # memo (tool_memo), in the same write.
-    def add_record(session_id:, role:, content: nil, tool_calls: nil, tool_call_id: nil, name: nil, speaker: nil,
+    def add_record(session_id:, role:, content: nil, tool_calls: nil, tool_call_id: nil, name: nil, resumed: false,
                    user_id: nil, speaker_name: nil, hidden_from_models: nil)
       calls = tool_calls && !tool_calls.empty? ? JSON.generate(tool_calls) : nil
       hidden = hidden_from_models
@@ -272,8 +271,8 @@ module Mio
       sync do
         id = ID.new
         tx do
-          @db.execute(<<~SQL, [id, session_id, role, content, calls, tool_call_id, name, speaker, user_id, speaker_name, hidden, now])
-            INSERT INTO records (id, session_id, role, content, tool_calls, tool_call_id, name, speaker, user_id, speaker_name,
+          @db.execute(<<~SQL, [id, session_id, role, content, calls, tool_call_id, name, (1 if resumed), user_id, speaker_name, hidden, now])
+            INSERT INTO records (id, session_id, role, content, tool_calls, tool_call_id, name, resumed, user_id, speaker_name,
                                  hidden_from_models, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           SQL
@@ -550,7 +549,7 @@ module Mio
     def add_log(level:, text:, session: nil)
       sync do
         id = ID.new
-        @db.execute("INSERT INTO logs (id, at, level, session_id, text) VALUES (?, ?, ?, ?, ?)", [id, now, level, session, text])
+        @db.execute("INSERT INTO logs (id, created_at, level, session_id, text) VALUES (?, ?, ?, ?, ?)", [id, now, level, session, text])
         row(@db.execute("SELECT * FROM logs WHERE id = ?", [id]).first)
       end
     end
@@ -577,7 +576,7 @@ module Mio
     end
 
     # Deletes the lines logged before `before` (an ISO8601 time).
-    def prune_logs(before:) = sync { @db.execute("DELETE FROM logs WHERE at < ?", [before]) }
+    def prune_logs(before:) = sync { @db.execute("DELETE FROM logs WHERE created_at < ?", [before]) }
 
     # --- sessions (see Sessions) ------------------------------------------
     # A session is only an id that records, log lines and inferences carry.
@@ -796,7 +795,7 @@ module Mio
     def add_audit(kind:, detail:, session: nil, task_id: nil, tool_call_id: nil)
       sync do
         id = ID.new
-        @db.execute("INSERT INTO audit (id, at, kind, session_id, task_id, tool_call_id, detail) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        @db.execute("INSERT INTO audit (id, created_at, kind, session_id, task_id, tool_call_id, detail) VALUES (?, ?, ?, ?, ?, ?, ?)",
                     [id, now, kind, session, task_id, tool_call_id, JSON.generate(detail)])
         id
       end

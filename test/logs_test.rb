@@ -21,7 +21,7 @@ class LogsTest < Minitest::Test
     rows = @db.logs
     assert_equal [["error", nil, "from a block"], ["warn", session, "in a job"], ["info", nil, "start"]],
                  rows.map { _1.values_at("level", "session_id", "text") }
-    assert(rows.all? { _1["at"] })
+    assert(rows.all? { _1["created_at"] })
   end
 
   def test_long_lines_are_cut_and_a_broken_db_does_not_fail_the_caller
@@ -37,7 +37,7 @@ class LogsTest < Minitest::Test
 
   def test_old_lines_are_deleted_after_keep_days
     @log.info("first") # prunes now (nothing old yet)
-    @db.instance_variable_get(:@db).execute("UPDATE logs SET at = ?", [(@now - 15 * 86_400).iso8601(3)])
+    @db.instance_variable_get(:@db).execute("UPDATE logs SET created_at = ?", [(@now - 15 * 86_400).iso8601(3)])
     @log.info("within the hour") # not pruned again yet
     assert_equal 2, @db.logs.size
     @now += Mio::Logs::PRUNE_SECONDS
@@ -112,7 +112,7 @@ class LogsTest < Minitest::Test
 
     all = get.("/api/logs")
     assert_equal ["task", "chat 2", "chat 1", "boot"], all["logs"].map { _1["text"] }
-    assert_equal %w[id at level session_id text], all["logs"].first.keys
+    assert_equal %w[id created_at level session_id text], all["logs"].first.keys
     assert_equal [[task_session, "task", "Take an umbrella", chat_session], [chat_session, "chat", "Hello", nil]],
                  all["sessions"].map { _1.values_at("id", "kind", "title", "parent_id") }
     assert_equal %w[id kind started_at ended_at parent_id title], all["sessions"].first.keys
