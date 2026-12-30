@@ -127,7 +127,7 @@ class FlowTest < Minitest::Test
     assert_equal [plain, school, phone].map { _1["id"] }, audit.map { _1["task_id"] }
     assert_equal [[true, nil], [false, "private_term"], [false, "phone_number"]], audit.map { _1["detail"].values_at("declassified", "found") }
     stored = JSON.generate(@db.audit)
-    ["Sakura", "sakura", "090", "Tokyo", "Winter"].each { refute_includes stored, _1 }
+    ["Sakura", "sakura", "090-1234-5678", "1234-5678", "Tokyo", "Winter"].each { refute_includes stored, _1 } # not "090": an id may hold it
   end
 
   # The whole task is judged: what came back to it and what its model
