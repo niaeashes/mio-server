@@ -77,7 +77,7 @@ class DeclassifyCallTest < Minitest::Test
     status, body = get("/api/requests/#{call["id"]}")
     assert_equal 200, status
     asked = body["request"]
-    assert_equal ["declassify", @task["id"], "web_search of the toolset tavily", ["#{TERM} Taro school"]],
+    assert_equal ["declassify", @task["id"], "web_search of the toolset tavily", ["query", "#{TERM} Taro school"]],
                  asked.values_at("kind", "task", "to", "texts")
     assert_includes asked["found"], TERM.downcase
     assert_equal [{ "task" => @task["id"] }], @db.events.map { _1["body"] }
@@ -131,6 +131,12 @@ class DeclassifyCallTest < Minitest::Test
     assert_equal %w[task_finished], @db.events.map { _1["kind"] }
     assert_empty audit
     assert_equal "done", @db.task(@task["id"])["status"]
+  end
+
+  # An object's keys are sent as its values are, so they are checked too.
+  def test_what_is_checked_holds_the_keys_too
+    args = { "query" => "q", "filters" => { TERM => [1, { "near" => "x" }] } }
+    assert_equal ["query", "q", "filters", TERM, "1", "near", "x"], Mio::Tools.leaves(args)
   end
 
   # A URL a tool result gave is checked; one the user gave the task is theirs.
