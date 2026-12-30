@@ -210,7 +210,7 @@ module Mio
       # user makes, changes and removes them. Each carries what its tools
       # may do (may, Flow) or why it cannot be used (error);
       # one read alone carries its prompt. The list also says what a Mindset
-      # may name: built-in tools, toolsets and llms. A change that does not pass the
+      # may name: built-in tools and toolsets. A change that does not pass the
       # checks is refused (422, with why) and nothing is written.
       in ["GET", "/api/mindsets"] then json(mindsets_json)
       in ["POST", "/api/mindsets"] then save_mindset(req, nil, me)
