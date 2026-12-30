@@ -484,6 +484,7 @@ module Mio
     def post_endorse(req, me)
       body = (JSON.parse(req.body.read) rescue nil)
       return json({ error: "bad request" }, 400) unless body.is_a?(Hash) && (body["text"].nil? || body["text"].is_a?(String))
+      return json({ error: "too long" }, 413) if body["text"].to_s.strip.length > MAX_MESSAGE_CHARS # what they write, as a message
       return json({ error: "not found" }, 404) unless @tools
       rec = @tools.endorse_answer(body["tool_call_id"].to_s, body["choice"].to_s, text: body["text"],
                                   speaker_name: me[:name], user_id: me[:user_id])
