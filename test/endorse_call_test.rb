@@ -118,6 +118,7 @@ class EndorseCallTest < Minitest::Test
     call = search_held
     mine = "School: Sakura Elementary, https://sakura.example/"
     assert_equal 400, choose(call["id"], "rewrite")[0] # no text
+    assert_equal 413, choose(call["id"], "rewrite", text: "a" * (Mio::App::MAX_MESSAGE_CHARS + 1))[0] # no longer than a message
     status, body = choose(call["id"], "rewrite", text: mine)
     assert_equal 201, status
     assert_equal({ "fields" => { "choice" => "rewrite" } }, body["record"]["hidden_from_models"]["response"])
