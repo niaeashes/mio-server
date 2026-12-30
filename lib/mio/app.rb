@@ -226,11 +226,11 @@ module Mio
         else
           json({ error: "not found" }, 404)
         end
-      # Toolsets (HTTP APIs as tools): Mio saves one straight to active/
-      # (save_toolset); one in proposed/ is used only once a user approves
-      # it, and a user removes one in either state. Each carries its tools,
-      # what they do (ops) and credential, or why it cannot be used (error);
-      # one read alone carries its definition.
+      # Toolsets (HTTP APIs and MCP servers as tools): Mio saves one
+      # straight to active/ (save_toolset); one in proposed/ is used only
+      # once a user approves it, and a user removes one in either state.
+      # Each carries its tools, what they do (ops) and credential, or why
+      # it cannot be used (error); one read alone carries its definition.
       in ["GET", "/api/toolsets"] then json(toolsets: @toolsets ? @toolsets.list : [])
       in ["GET", %r{\A/api/toolsets/([a-z]+)/([^/]+)\z}]
         state, name = req.path_info.match(%r{\A/api/toolsets/([a-z]+)/([^/]+)\z}).captures

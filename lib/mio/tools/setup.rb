@@ -79,7 +79,7 @@ module Mio
     end
 
     Tool.define "save_toolset", status: "Saving a toolset", ops: %i[meta_write],
-      description: "Saves a toolset: an HTTP API described as tools, so that a Mindset can name it. " \
+      description: "Saves a toolset: an HTTP API or an MCP server described as tools, so that a Mindset can name it. " \
                    "Give the definition a recipe gives, as it is. Saving the same name again updates it.",
       parameters: {
         type: "object",
