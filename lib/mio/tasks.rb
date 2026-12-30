@@ -88,6 +88,9 @@ module Mio
     # What the task works on.
     def self.content(task) = task["content"] || {}
 
+    # The URLs the user gave it (start_task's urls), normalized.
+    def self.urls(task) = Array(content(task)["urls"]).filter_map { URLs.normalize(_1) }
+
     # What it is about: its question.
     def self.question(task) = content(task)["question"].to_s
 

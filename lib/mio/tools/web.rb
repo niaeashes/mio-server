@@ -145,13 +145,13 @@ module Mio
     # its task's urls. A job of no task opens nothing.
     def openable(context)
       task = task_of(context) or return []
-      task.dig("state", "allowed") || Array(Tasks.content(task)["urls"]).filter_map { URLs.normalize(_1) }.uniq
+      task.dig("state", "allowed") || Tasks.urls(task).uniq
     end
 
-    # The URLs the user gave the task (its urls), normalized.
+    # The URLs the user gave the task (Tasks.urls).
     def given_urls(context)
       task = task_of(context) or return []
-      Array(Tasks.content(task)["urls"]).filter_map { URLs.normalize(_1) }
+      Tasks.urls(task)
     end
 
     # These URLs (normalized) may be opened from now on by the task's job.
