@@ -108,7 +108,7 @@ class DeclassifyCallTest < Minitest::Test
 
     llm = run_job(answer("Could not find it."))
     assert_equal [{ "query" => "#{TERM} Taro school" }], @search.sent
-    assert_equal "No results.", llm.requests.first[:messages].last["content"]
+    assert_equal "No results.", unwrapped(llm.requests.first[:messages].last["content"])
     assert_equal "done", @db.task(@task["id"])["status"]
     assert_equal %w[held allowed], audit.map { _1["decision"] }
     refute_match(/#{TERM}/i, JSON.generate(@db.audit))
@@ -161,7 +161,7 @@ class DeclassifyCallTest < Minitest::Test
       id
     end
     id = held.()
-    assert_equal "No results.", @tools.resume("web_search", { "query" => TERM }, context.(id))
+    assert_equal "No results.", unwrapped(@tools.resume("web_search", { "query" => TERM }, context.(id)))
     assert_nil @tools.resume("web_search", { "query" => TERM }, context.(id)) # cut off as it sent: not again
     assert_equal 1, @search.sent.size
 

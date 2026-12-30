@@ -8,6 +8,9 @@ require "tmpdir"
 require_relative "../lib/mio"
 
 module TestHelpers
+  # What came from outside, out of the envelope it is given in (Endorse.envelope).
+  def unwrapped(text) = text.to_s.sub(/<<outside \h+: [^\n]*>>\n/, "").sub(/\n<<end outside \h+>>/, "")
+
   def persona
     Mio::Persona.new(<<~MD)
       ---

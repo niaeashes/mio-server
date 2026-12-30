@@ -103,7 +103,7 @@ class ToolsetStoreTest < Minitest::Test
     assert_equal "/v1/forecast?latitude=35.68&longitude=139.69&daily=temperature_2m_max%2Cprecipitation_probability_max&timezone=auto",
                  sent.first.path
     assert_nil sent.first["Authorization"]
-    assert_equal "1. 2026-12-15\n   12.1\n   10\n2. 2026-12-16\n   9.8\n   80", result
+    assert_equal "1. 2026-12-15\n   12.1\n   10\n2. 2026-12-16\n   9.8\n   80", unwrapped(result)
   end
 
   def test_what_cannot_be_proposed_or_approved

@@ -86,8 +86,9 @@ module Mio
       fetch_failed(message)
     end
 
-    # A page as web_fetch gives it.
-    def fetched(url, text) = "URL: #{url}\n\n#{text}"
+    # A page as web_fetch gives it: in an envelope (Endorse), as all that
+    # is taken in from outside.
+    def fetched(url, text) = "URL: #{url}\n\n#{Endorse.envelope(text, source: url)}"
 
     def fetch_failed(message) = "Error: fetching the page failed (#{message})"
 
@@ -102,7 +103,7 @@ module Mio
     def taken_from_toolset(context, text, kept, rewritten)
       return "Error: #{text}" if kept["failed"]
       allow_urls(context, rewritten ? URLs.extract(text) : Array(kept["urls"]))
-      text
+      Endorse.envelope(text, source: kept["source"] || "the toolset")
     end
 
     # A tool of the toolset named set, by its client (HTTPToolset::Client,
@@ -110,9 +111,11 @@ module Mio
     def toolset_call(set, name, args, context)
       client = @clients[set] or return "Error: #{name} is not available"
       text, urls = client.is_a?(MCPToolset::Client) ? mcp_tool(client, name, args) : http_tool(client, name, args)
-      held = endorse_hold(context, text, from: "#{name} of the toolset #{set}", kept: { "urls" => urls }) and return held
+      source = "#{set} #{name}"
+      held = endorse_hold(context, text, from: "#{name} of the toolset #{set}", kept: { "urls" => urls, "source" => source }) and
+        return held
       allow_urls(context, urls)
-      text
+      Endorse.envelope(text, source: source)
     rescue HTTPToolset::Error => e
       # What went wrong may quote the server (an MCP tool's error): it is
       # checked as what came back is.
