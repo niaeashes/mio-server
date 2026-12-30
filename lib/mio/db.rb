@@ -397,8 +397,12 @@ module Mio
     # first, each with the id of its record (record_id), as open_calls.
     def chat_calls(name, after:)
       rows = sync do
-        @db.execute("SELECT * FROM records WHERE #{CHAT} AND role = 'assistant' AND id > ? AND tool_calls LIKE ? ORDER BY id",
-                    [after.to_s, "%#{JSON.generate(name)}%"]).map { record_row(_1) }
+        @db.execute(<<~SQL, [after.to_s, name.to_s]).map { record_row(_1) }
+          SELECT * FROM records
+          WHERE #{CHAT} AND role = 'assistant' AND id > ? AND tool_calls IS NOT NULL
+            AND EXISTS (SELECT 1 FROM json_each(records.tool_calls) AS c WHERE json_extract(c.value, '$.function.name') = ?)
+          ORDER BY id
+        SQL
       end
       rows.flat_map do |r|
         r["tool_calls"].select { _1.dig("function", "name") == name }.map { _1.merge("record_id" => r["id"]) }

@@ -24,6 +24,19 @@ class SessionsTest < Minitest::Test
     assert_equal ["Hi"], @db.records(limit: 10).map { _1["content"] }
   end
 
+  # A chat's calls of a tool are found by the calls' names, not by the
+  # name written somewhere in the call (an argument that quotes it).
+  def test_chat_calls_are_found_by_the_tool_called
+    say(@chats, "Hi")
+    session = @chats.current
+    mark = @db.records(limit: 10).last["id"]
+    quoting = { "id" => Mio::ID.new, "function" => { "name" => "reply", "arguments" => { "text" => "\"answer_task\"" } } }
+    calling = { "id" => Mio::ID.new, "function" => { "name" => "answer_task", "arguments" => {} } }
+    @db.add_record(session_id: session, role: "assistant", content: "", tool_calls: [quoting])
+    rec = @db.add_record(session_id: session, role: "assistant", content: "", tool_calls: [calling])
+    assert_equal [[calling["id"], rec["id"]]], @db.chat_calls("answer_task", after: mark).map { _1.values_at("id", "record_id") }
+  end
+
   # Moves the clock forward: what was said so far is that much older.
   # Records are never changed, so the time moves, not they.
   def hours_pass(hours) = @shift += hours * 3600
