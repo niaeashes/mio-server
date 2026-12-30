@@ -189,7 +189,10 @@ module Mio
           @setup&.refresh(name)
         end
         return "#{name} has no tools.\n#{Tools.in_answer("say it does not work: it gives no tools.")}" if d.tools.empty?
-        listing = d.tools.values.map { "- #{_1.name}: #{_1.description.to_s.gsub(/\s+/, " ")}" }.join("\n")
+        # Whole, as a model will be given it: the parameters too.
+        listing = d.tools.values.map do |t|
+          "- #{t.name}: #{t.description.to_s.gsub(/\s+/, " ")}\n  parameters: #{JSON.generate(t.parameters)}"
+        end.join("\n")
         return taken_in(context, "The tools of #{name}", listing, source: name, from: "the tool list of the toolset #{name}",
                         listing: true)
       end
