@@ -185,6 +185,7 @@ module Mio
       if tool.empty?
         if d.is_a?(MCPToolset)
           d = @toolsets.pin_tools(name, credentials: @credentials)
+          Audit.record(@db, "toolset_saved", { "toolset" => name, "origin" => d.origin, "pinned" => d.tools.size })
           @setup&.refresh(name)
         end
         return "#{name} has no tools.\n#{Tools.in_answer("say it does not work: it gives no tools.")}" if d.tools.empty?
@@ -249,6 +250,7 @@ module Mio
     def save_toolset(definition)
       return "Error: toolsets are not available" unless @toolsets
       d = @toolsets.register(definition)
+      Audit.record(@db, "toolset_saved", { "toolset" => d.name, "origin" => d.origin })
       @setup&.toolset_saved(d.name)
       key = d.slot && "needs the credential #{d.slot.name}, which the user enters in the app"
       why = @toolsets.pending_why(d.name)
@@ -266,7 +268,9 @@ module Mio
       name = args["name"].to_s.strip
       fields = { "description" => args["description"], "prompt" => args["prompt"], "tools" => list_arg(args["tools"]).map(&:strip),
                  "toolsets" => list_arg(args["toolsets"]).map(&:strip) }
-      e = @mindsets.update(name, fields) || @mindsets.create(name, fields)
+      replaced = @mindsets.update(name, fields)
+      e = replaced || @mindsets.create(name, fields)
+      Audit.record(@db, "mindset_saved", { "mindset" => e["name"], "replaced" => !replaced.nil? })
       none = ->(list) { Array(list).join(", ").then { _1.empty? ? "none" : _1 } }
       saved = "Saved Mindset #{e["name"]} (tools: #{none.(e["tools"])}; toolsets: #{none.(e["toolsets"])})."
       if e["pending"]

@@ -36,12 +36,18 @@ module Mio
   # - toolset_tried: a job called one of a toolset's tools with try_toolset
   #   and what came back was taken in, so it may say the toolset works
   #   (Tools#try_toolset, set_toolset_status).
+  # - toolset_saved / mindset_saved: a job wrote a toolset's file (where
+  #   it reaches; pinned: how many tools its server listed, when
+  #   try_toolset pinned them) or a Mindset's (made or replaced) with
+  #   save_toolset / save_mindset; the users' own edits carry who made
+  #   them in the file.
   #
-  # The last two are read back as what they say: the code goes by them,
-  # not by the wording of a result.
+  # session_joined and toolset_tried are read back as what they say: the
+  # code goes by them, not by the wording of a result.
   module Audit
     KINDS = %w[credential_requested credential_set credential_revoked credential_used
-               tool_denied llm_denied declassify declassify_call endorse endorse_call attribute_changed session_joined toolset_tried].freeze
+               tool_denied llm_denied declassify declassify_call endorse endorse_call attribute_changed session_joined toolset_tried
+               toolset_saved mindset_saved].freeze
 
     # Appends one row. where: session / task / tool_call, over the
     # context's.
