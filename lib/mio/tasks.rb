@@ -73,6 +73,18 @@ module Mio
         .reject(&:empty?)
     end
 
+    # The calls the jobs of the tasks not ended yet wait on
+    # (Records.waiting_call), oldest task first: each [task, call (with its
+    # session_id), the session's records].
+    def self.waiting_calls(db)
+      db.open_tasks.filter_map do |task|
+        session = task["session_id"] or next
+        records = db.session_records([session])
+        call = Records.waiting_call(records) or next
+        [task, call.merge("session_id" => session), records]
+      end
+    end
+
     # What the task works on.
     def self.content(task) = task["content"] || {}
 

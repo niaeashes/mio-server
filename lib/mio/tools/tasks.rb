@@ -353,13 +353,7 @@ module Mio
 
     # The calls the jobs of the tasks not ended yet wait on, each with its
     # task (task).
-    def waiting_calls
-      @db.open_tasks.filter_map do |task|
-        next unless task["session_id"]
-        call = Records.waiting_call(@db.session_records([task["session_id"]]))
-        call&.merge("task" => task)
-      end
-    end
+    def waiting_calls = Tasks.waiting_calls(@db).map { |task, call, _| call.merge("task" => task) }
 
     # Whether the call's id is the one a model gave (ID.parse: whole, or
     # its short form).

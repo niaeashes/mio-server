@@ -169,10 +169,8 @@ module Mio
       # The request_credential calls for it that tasks' jobs wait on
       # (Records.waiting_call), oldest first: {call, task, about, at}.
       def waiting_calls(name)
-        @db.open_tasks.filter_map do |task|
-          next unless task["session_id"]
-          call = Records.waiting_call(@db.session_records([task["session_id"]]))
-          next unless call && call.dig("function", "name") == "request_credential" &&
+        Tasks.waiting_calls(@db).filter_map do |task, call, _|
+          next unless call.dig("function", "name") == "request_credential" &&
                       call.dig("function", "arguments", "name").to_s.strip == name
           { call: call["id"], task: task["id"], about: call.dig("function", "arguments", "about"),
             at: @db.record(call["since"])&.dig("created_at") }
