@@ -3,6 +3,7 @@ require "json"
 require "uri"
 require "net/http"
 require_relative "credentials"
+require_relative "flow"
 
 module Mio
   # An HTTP API made into a toolset by a definition (a file in the user's
@@ -28,8 +29,8 @@ module Mio
     class Error < StandardError; end
 
     METHODS = %w[GET POST PUT PATCH DELETE].freeze
-    # What a file may say its tools do: any operation but a turned one.
-    FILE_OPS = %i[internal_read external_fetch external_query internal_write external_write meta_write].freeze
+    # What a file may say its tools do: any of Flow's operations.
+    FILE_OPS = Flow::OPS
     DEFAULT_OPS = %i[external_query].freeze
     NAME = /\A[a-z][a-z0-9-]{1,39}\z/
     TOOL_NAME = /\A[a-z][a-z0-9_]{1,63}\z/
