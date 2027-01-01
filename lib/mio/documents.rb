@@ -3,6 +3,7 @@ require "date"
 require "fileutils"
 require "time"
 require_relative "front_matter"
+require_relative "id"
 
 module Mio
   # Documents: Markdown files, which are the original. The DB only knows
@@ -30,7 +31,9 @@ module Mio
       @dir = dir
     end
 
-    def self.name_for(task_id, time) = format("%s-%04d.md", time.strftime("%Y-%m-%d"), task_id)
+    # The day, and the task's id as a model is shown it (ID.short); the
+    # front matter keeps the whole id.
+    def self.name_for(task_id, time) = "#{time.strftime("%Y-%m-%d")}-#{ID.short(task_id)}.md"
 
     def dir_for(state) = File.join(@dir, state)
 
