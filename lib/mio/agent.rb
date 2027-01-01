@@ -518,13 +518,9 @@ module Mio
     def users_answer?(r) = r["role"] == "tool" && r["resumed"] == 1
 
     # What every call goes through before its tool prepares it: an id of
-    # its own (Tool.call_id), and its arguments read as a Hash.
-    def normalize_call(call)
-      fn = call["function"] || {}
-      args = fn["arguments"]
-      args = OpenAICompatible.parse_arguments(args) unless args.is_a?(Hash)
-      { "id" => Tool.call_id, "function" => { "name" => fn["name"].to_s, "arguments" => args } }
-    end
+    # its own (Tool.call_id), and its arguments read as a Hash
+    # (Tool.normalize).
+    def normalize_call(call) = Tool.normalize(call)
 
     PREVIOUS_SESSION_EXCERPT = 60
 

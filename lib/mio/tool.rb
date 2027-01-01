@@ -1,5 +1,6 @@
 require_relative "id"
 require_relative "flow"
+require_relative "openai_compatible"
 
 module Mio
   # One built-in tool: what the model is shown of it (definition), what the
@@ -117,13 +118,29 @@ module Mio
 
       def find(name) = @all.find { _1.name == name }
 
+      # A model's call as every runner of calls (Agent, Router) takes it:
+      # an id of Mio's (call_id), and its arguments a Hash. Arguments that
+      # are no JSON object are kept as the model sent them (raw_arguments,
+      # OpenAICompatible.read_arguments), with {} as the Hash.
+      def normalize(call)
+        fn = call["function"] || {}
+        args, raw = OpenAICompatible.read_arguments(fn["arguments"])
+        { "id" => call_id, "function" => { "name" => fn["name"].to_s, "arguments" => args,
+                                           "raw_arguments" => fn["raw_arguments"] || raw }.compact }
+      end
+
       # A call (normalized: arguments a Hash) as its tool prepares it
       # (Tool#prepare_call), for any runner of calls (Agent, Router):
-      # [the call, the error prepare gave (nil: none)]. A tool the Mindset
-      # does not have, or one without prepare (the user's toolsets'), keeps
-      # the arguments as they came.
+      # [the call, the error prepare gave (nil: none)]. A call whose
+      # arguments were no JSON object is not prepared nor run: that is its
+      # error. A tool the Mindset does not have, or one without prepare
+      # (the user's toolsets'), keeps the arguments as they came.
       def prepare(call, mindset:, **context)
         fn = call["function"]
+        if fn["raw_arguments"]
+          return [call, "Error: the arguments were not a JSON object, so #{fn["name"]} was not called. " \
+                        "Call it again with its arguments as one JSON object."]
+        end
         tool = mindset.tool(fn["name"])
         return [call, nil] unless tool
         out = tool.prepare_call(fn["arguments"], { mindset:, **context })

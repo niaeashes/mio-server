@@ -28,7 +28,7 @@ module Mio
         session_id   TEXT NOT NULL,             -- the session (an id; see Sessions)
         role         TEXT NOT NULL,             -- user / assistant / tool (never system)
         content      TEXT,                      -- user: as written (the time is added when sent); assistant: what the model said ('' when nothing); tool: the result
-        tool_calls   TEXT,                      -- assistant: JSON [{id, function: {name, arguments}}]
+        tool_calls   TEXT,                      -- assistant: JSON [{id, function: {name, arguments, raw_arguments: what the model sent when it was no JSON object}}]
         tool_call_id TEXT,                      -- tool: the call it answers
         name         TEXT,                      -- tool: the tool's name
         resumed      INTEGER,                   -- tool: 1 when its tool gave it as the job ran again, after the call waited (Agent#resume_calls); else NULL

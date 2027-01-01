@@ -90,12 +90,6 @@ module Mio
       Route.new(mindset: nil, recipe: name && Recipes.get(name, @recipes))
     end
 
-    def normalize(call)
-      fn = call["function"] || {}
-      args = fn["arguments"]
-      args = OpenAICompatible.parse_arguments(args) unless args.is_a?(Hash)
-      { "id" => Tool.call_id, "type" => "function",
-        "function" => { "name" => fn["name"].to_s, "arguments" => args } }
-    end
+    def normalize(call) = Tool.normalize(call).merge("type" => "function")
   end
 end

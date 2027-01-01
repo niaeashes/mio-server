@@ -99,7 +99,15 @@ class OpenAICompatibleTest < Minitest::Test
     assert_equal({ "content" => "", "tool_calls" => [{ "id" => "c1", "function" => { "name" => "web_search", "arguments" => { "query" => "x" } } }] },
                  res["message"])
     bad = { "choices" => [{ "message" => { "tool_calls" => [{ "id" => "c", "function" => { "name" => "n", "arguments" => "{oops" } }] } }] }
-    assert_equal({}, Mio::OpenAICompatible.from_openai(bad).dig("message", "tool_calls", 0, "function", "arguments"))
+    # Arguments that are no JSON object: {} to run with, and what the model sent kept.
+    assert_equal({ "name" => "n", "arguments" => {}, "raw_arguments" => "{oops" },
+                 Mio::OpenAICompatible.from_openai(bad).dig("message", "tool_calls", 0, "function"))
+    assert_equal [{}, "[1]"], Mio::OpenAICompatible.read_arguments("[1]")
+    assert_equal [{}, nil], Mio::OpenAICompatible.read_arguments("")
+    # Sent back as the model sent them.
+    sent = Mio::OpenAICompatible.to_openai([{ "role" => "assistant", "content" => "",
+                                              "tool_calls" => [{ "id" => "c", "function" => { "name" => "n", "arguments" => {}, "raw_arguments" => "{oops" } }] }])
+    assert_equal "{oops", sent[0]["tool_calls"][0]["function"]["arguments"]
     assert_equal "Answer", Mio::OpenAICompatible.strip_thinking("Thinking…</think>\nAnswer")
     assert_equal "Answer", Mio::OpenAICompatible.strip_thinking("<think>a\nb</think>Answer")
     assert_equal "As is", Mio::OpenAICompatible.strip_thinking("As is")

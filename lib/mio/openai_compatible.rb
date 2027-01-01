@@ -83,7 +83,7 @@ module Mio
               fn = c["function"] || {}
               id = c["id"] || "call_#{i}_#{j}"
               pending << id
-              args = fn["arguments"]
+              args = fn["raw_arguments"] || fn["arguments"] # what the model sent, when it was no JSON object
               { "id" => id, "type" => "function",
                 "function" => { "name" => fn["name"], "arguments" => args.is_a?(String) ? args : JSON.generate(args || {}) } }
             end
@@ -103,20 +103,23 @@ module Mio
       msg = res.dig("choices", 0, "message") || {}
       calls = Array(msg["tool_calls"]).map do |c|
         fn = c["function"] || {}
-        { "id" => c["id"], "function" => { "name" => fn["name"], "arguments" => parse_arguments(fn["arguments"]) } }.compact
+        args, raw = read_arguments(fn["arguments"])
+        { "id" => c["id"], "function" => { "name" => fn["name"], "arguments" => args, "raw_arguments" => raw }.compact }.compact
       end
       out = { "content" => strip_thinking(msg["content"].to_s) }
       out["tool_calls"] = calls unless calls.empty?
       { "message" => out, "usage" => res["usage"] }
     end
 
-    def self.parse_arguments(args)
-      return args if args.is_a?(Hash)
-      return {} if args.to_s.strip.empty?
-      parsed = JSON.parse(args)
-      parsed.is_a?(Hash) ? parsed : {}
-    rescue JSON::ParserError
-      {}
+    # A call's arguments as a Hash, and what the model sent when it was no
+    # JSON object (raw: nil when it was, or nothing was sent): [args, raw].
+    # The raw text is kept so the record says what the model gave, and its
+    # call is not run with arguments it never gave (Tool.prepare).
+    def self.read_arguments(args)
+      return [args, nil] if args.is_a?(Hash)
+      return [{}, nil] if args.nil? || args.to_s.strip.empty?
+      parsed = (JSON.parse(args.to_s) rescue nil)
+      parsed.is_a?(Hash) ? [parsed, nil] : [{}, args.to_s]
     end
 
     # Some models return their reasoning inline as <think>...</think>; the

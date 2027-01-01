@@ -45,6 +45,18 @@ class AgentTest < Minitest::Test
     end
   end
 
+  # Arguments that are no JSON object are recorded as the model sent them,
+  # and the call is not run with arguments it never gave: it is told so.
+  def test_arguments_that_are_no_json_object_are_kept_and_not_run
+    say(@chats, "Find the dog")
+    broken = { "message" => { "content" => "", "tool_calls" => [{ "function" => { "name" => "search_history", "arguments" => "{\"query\": dog" } }] } }
+    llm = FakeLLM.new(broken, answer("Sorry."))
+    agent(llm).run(claim)
+    call, result = @db.session_records([session])[1, 2]
+    assert_equal({ "name" => "search_history", "arguments" => {}, "raw_arguments" => "{\"query\": dog" }, call["tool_calls"][0]["function"])
+    assert_match(/\AError: the arguments were not a JSON object, so search_history was not called/, result["content"])
+  end
+
   # Tools until the model answers; everything goes into the record.
   def test_tools_then_the_answer_all_recorded
     say(@chats, "What was the dog's name we talked about?")
