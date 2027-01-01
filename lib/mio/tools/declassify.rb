@@ -66,11 +66,12 @@ module Mio
     end
 
     # A held call as its job runs again: AWAIT until the users answer.
-    # Allowed, the block sends (texts: what the call would send now, which
-    # must be what they were shown) and its result is the call's; refused,
-    # the refusal. nil (cut off): nothing was held (the call stopped as it
-    # ran), or it was cut off as it sent once allowed: it is not sent twice.
-    def declassify_resumed(context, texts)
+    # Allowed, the block sends (texts: what the call would send now, and
+    # to: where, each of which must be what they were shown) and its
+    # result is the call's; refused, the refusal. nil (cut off): nothing was
+    # held (the call stopped as it ran), or it was cut off as it sent once
+    # allowed: it is not sent twice.
+    def declassify_resumed(context, texts, to: nil)
       held = memo(context)&.dig("declassify") or return nil
       return nil unless held["state"] == "asked"
       r = declassify_response(context[:call_id]) or return AWAIT
@@ -82,6 +83,10 @@ module Mio
       unless Array(texts).map(&:to_s) == held["texts"]
         audit_declassify(context, held["found"], "refused")
         return "Not sent: what this call would send now is not what the users allowed."
+      end
+      if to && to.to_s != held["to"]
+        audit_declassify(context, held["found"], "refused")
+        return "Not sent: where this call would send now is not where the users allowed."
       end
       audit_declassify(context, held["found"], "allowed")
       remember(context, { "declassify" => held.merge("state" => "sending") })

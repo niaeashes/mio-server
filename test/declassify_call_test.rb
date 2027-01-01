@@ -77,7 +77,7 @@ class DeclassifyCallTest < Minitest::Test
     status, body = get("/api/requests/#{call["id"]}")
     assert_equal 200, status
     asked = body["request"]
-    assert_equal ["declassify", @task["id"], "web_search of the toolset tavily", ["query", "#{TERM} Taro school"]],
+    assert_equal ["declassify", @task["id"], "web_search of the toolset tavily (https://api.tavily.com)", ["query", "#{TERM} Taro school"]],
                  asked.values_at("kind", "task", "to", "texts")
     assert_includes asked["found"], TERM.downcase
     assert_equal [{ "task" => @task["id"] }], @db.events.map { _1["body"] }
@@ -123,6 +123,21 @@ class DeclassifyCallTest < Minitest::Test
     assert_match(/\ANot sent: .* they did not allow it/, llm.requests.first[:messages].last["content"])
     assert_equal %w[held refused], audit.map { _1["decision"] }
     assert_equal "done", @db.task(@task["id"])["status"]
+  end
+
+  # Leave is for the place the users were shown: if the toolset's file
+  # points elsewhere by the time the call goes on, nothing is sent.
+  def test_leave_is_for_where_it_was_to_go
+    start(tool_call("web_search", { "query" => "#{TERM} Taro school" }))
+    call = open_call
+    moved = Struct.new(:origin).new("https://elsewhere.example")
+    @search.define_singleton_method(:definition) { moved }
+    assert_equal 201, answer_leave(call["id"], true)[0]
+    llm = run_job(answer("It was not sent."))
+    assert_empty @search.sent
+    assert_equal "Not sent: where this call would send now is not where the users allowed.",
+                 llm.requests.first[:messages].last["content"]
+    assert_equal %w[held refused], audit.map { _1["decision"] }
   end
 
   def test_nothing_found_goes_out_at_once

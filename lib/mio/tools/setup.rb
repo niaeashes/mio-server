@@ -46,7 +46,7 @@ module Mio
       },
       resume: ->(args, context) {
         endorse_resumed(context) { |text, kept| given_in(context, text, kept) } ||
-          declassify_resumed(context, Tools.leaves(try_arguments(args))) { try_toolset(args, context, checked: true) }
+          declassify_resumed(context, Tools.leaves(try_arguments(args)), to: try_to(args)) { try_toolset(args, context, checked: true) }
       },
       request: ->(_args, context) { endorse_request(context) || declassify_request(context) } do |args, context|
       try_toolset(args, context)
@@ -198,7 +198,7 @@ module Mio
       end
       arguments = try_arguments(args)
       unless checked
-        held = declassify_hold(context, Tools.leaves(arguments), to: "#{tool} of the toolset #{name} (#{d.origin})") and return held
+        held = declassify_hold(context, Tools.leaves(arguments), to: try_to(args)) and return held
       end
       out = d.client(credentials: @credentials).call(tool, arguments)
       taken_in(context, "Called #{tool} of #{name}", out.is_a?(String) ? out : JSON.pretty_generate(out), source: "#{name} #{tool}",
@@ -320,6 +320,15 @@ module Mio
       "#{what} failed: #{message}\n" +
         Tools.in_answer("judge from this whether the key or the toolset is at fault; say it does not work (set_toolset_status) " \
                         "unless asking for a new key (request_credential with replace) may put it right.")
+    end
+
+    # Where try_toolset's call of a tool goes, as the users read it when
+    # asked for leave (with the toolset's origin now), or "" when there is
+    # no such toolset: leave given for one place is not for another.
+    def try_to(args)
+      name = args["toolset"].to_s.strip
+      d = @toolsets&.active(name) or return ""
+      "#{args["tool"].to_s.strip} of the toolset #{name} (#{d.origin})"
     end
 
     # The arguments try_toolset calls a tool with (a Hash).
