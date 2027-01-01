@@ -68,10 +68,6 @@ module Mio
       - Reply in your own voice, as yourself. About %<chars>s characters; at most %<max>s.
     MD
 
-    # Who wrote a result its tool gave as the job ran again
-    # (records.speaker): what the call waited for came (resume_calls).
-    RESUMED = "resume"
-
     CUT_CALL = "Error: this call was cut off before its result was recorded; it is not known whether it ran.\n" +
                Tools.for_users("do not say it was done. Check how things stand (status, get_task) before you tell them; " \
                                "if you cannot, say you are not sure it went through.")
@@ -318,13 +314,12 @@ module Mio
                   record_id: began["record_id"], since: began["since"] }
       result = @tools.resume(name, began.dig("function", "arguments"), context)
       return true if result.equal?(Tools::AWAIT)
-      speaker = RESUMED
-      unless result
+      resumed = !result.nil?
+      unless resumed
         @logger&.warn("#{name} was cut off in session #{session}; recorded as such")
         result = CUT_CALL
-        speaker = nil
       end
-      add(job, session, role: "tool", content: result, tool_call_id: began["id"], name: name, speaker: speaker)
+      add(job, session, role: "tool", content: result, tool_call_id: began["id"], name: name, resumed: resumed)
       return false if later.empty?
       first = chat?(job) ? conversation(job, session)[1] : nil
       later.any? do |call|
@@ -335,14 +330,21 @@ module Mio
       end
     end
 
-    # The events not delivered yet, as a call of fetch_events and its result.
+    # The events not delivered yet, as a call of fetch_events and its result:
+    # marked delivered in the same write as the records that carry them, so
+    # none is marked delivered without being told. Published once written.
     def deliver_events(job, session)
-      events = @db.take_events(session)
-      return if events.empty?
-      id = "events_#{events.first["id"]}"
-      add(job, session, role: "assistant", content: "",
-                        tool_calls: [{ "id" => id, "function" => { "name" => "fetch_events", "arguments" => {} } }])
-      add(job, session, role: "tool", content: Tools.events_text(events), tool_call_id: id, name: "fetch_events")
+      events = []
+      recs = @db.atomically do
+        events = @db.take_events(session)
+        next [] if events.empty?
+        id = Tool.call_id
+        [@db.add_record(session_id: session, role: "assistant", content: "",
+                        tool_calls: [{ "id" => id, "function" => { "name" => "fetch_events", "arguments" => {} } }]),
+         @db.add_record(session_id: session, role: "tool", content: Tools.events_text(events), tool_call_id: id, name: "fetch_events")]
+      end
+      return if recs.empty?
+      recs.each { @on_record.call(_1) } if chat?(job)
       @logger&.info("session #{session}: #{events.size} event(s) delivered")
     end
 
@@ -511,9 +513,9 @@ module Mio
     end
 
     # A result its tool gave as the job ran again after the call waited
-    # (resume_calls: RESUMED): what the users answered (ask_user,
+    # (resume_calls: records.resumed): what the users answered (ask_user,
     # request_credential), not a call that answered at once.
-    def users_answer?(r) = r["role"] == "tool" && r["speaker"] == RESUMED
+    def users_answer?(r) = r["role"] == "tool" && r["resumed"] == 1
 
     # What every call goes through before its tool prepares it: an id of
     # its own (Tool.call_id), and its arguments read as a Hash.

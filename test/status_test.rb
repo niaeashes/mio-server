@@ -18,8 +18,8 @@ class StatusTest < Minitest::Test
   # A task as it stands, without a job (the jobs are counted apart).
   def task(question, status:, **values)
     id = Mio::ID.new
-    raw.execute("INSERT INTO tasks (id, content, status, document, error, finished_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                [id, JSON.generate({ "question" => question, "urls" => [] }), status, values[:document], values[:error], values[:finished_at],
+    raw.execute("INSERT INTO tasks (id, content, status, error, finished_at, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                [id, JSON.generate({ "question" => question, "urls" => [] }), status, values[:error], values[:finished_at],
                  Time.now.iso8601(3)])
     id
   end
@@ -30,7 +30,7 @@ class StatusTest < Minitest::Test
     @db.jobs.claim
     @db.jobs.wake(101, chat: true)
     weather = task("Tomorrow's weather in Tokyo", status: "queued")
-    winter = task("Elementary school winter break", status: "done", document: "2026-12-13-0002.md", finished_at: (@now - 3600).iso8601(3))
+    winter = task("Elementary school winter break", status: "done", finished_at: (@now - 3600).iso8601(3))
     event = task("Sakura Elementary School event", status: "failed", error: "no Mindset can do it", finished_at: (@now - 60).iso8601(3))
     task("Last year's thing", status: "done", finished_at: (@now - 2 * 86_400).iso8601(3)) # more than 24 hours ago
     task("Failed long ago", status: "failed", error: "RuntimeError: secret detail", finished_at: (@now - 2 * 86_400).iso8601(3))

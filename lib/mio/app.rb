@@ -70,12 +70,12 @@ module Mio
 
     TASKS = 100
     RECENT_TASKS = 30
-    TASK_KEYS = %w[id status error document mindset created_at finished_at].freeze
+    TASK_KEYS = %w[id status error mindset created_at finished_at].freeze
     RECENT_TASK_KEYS = %w[id mindset status error created_at started_at finished_at session_id inferences input_tokens output_tokens
                           generation_ms].freeze
     LOGS = 200
     MAX_LOGS = 1000
-    LOG_KEYS = %w[id at level session_id text].freeze
+    LOG_KEYS = %w[id created_at level session_id text].freeze
     # The sign-in page's files (public/), served at these paths.
     PUBLIC_DIR = File.expand_path("../../public", __dir__)
     AUTH_FILES = {
@@ -280,21 +280,16 @@ module Mio
       { login: "user:#{user["id"]}", name: user["name"], user_id: user["id"] }
     end
 
-    # What the app shows of a task: what it works on. document and
-    # document_title stay in the API but are nil, as nothing sets a task's
-    # document now. url_sources stays inside.
-    def self.task_json(t, document_titles = {})
-      content = Tasks.content(t)
-      t.slice(*TASK_KEYS).merge("question" => Tasks.question(t),
-                                "urls" => Array(content["urls"]),
-                                "document_title" => document_titles[t["document"]])
+    # What the app shows of a task: what it works on. url_sources stays
+    # inside.
+    def self.task_json(t)
+      t.slice(*TASK_KEYS).merge("question" => Tasks.question(t), "urls" => Array(Tasks.content(t)["urls"]))
     end
 
     private
 
     def tasks_json
-      titles = @documents ? @documents.list.to_h { [_1["name"], _1["title"]] } : {}
-      json(tasks: @db.tasks(limit: TASKS).map { self.class.task_json(_1, titles) })
+      json(tasks: @db.tasks(limit: TASKS).map { self.class.task_json(_1) })
     end
 
     # tasks: the latest, with what they cost. chat: how the chat stands
@@ -489,6 +484,7 @@ module Mio
     def post_endorse(req, me)
       body = (JSON.parse(req.body.read) rescue nil)
       return json({ error: "bad request" }, 400) unless body.is_a?(Hash) && (body["text"].nil? || body["text"].is_a?(String))
+      return json({ error: "too long" }, 413) if body["text"].to_s.strip.length > MAX_MESSAGE_CHARS # what they write, as a message
       return json({ error: "not found" }, 404) unless @tools
       rec = @tools.endorse_answer(body["tool_call_id"].to_s, body["choice"].to_s, text: body["text"],
                                   speaker_name: me[:name], user_id: me[:user_id])

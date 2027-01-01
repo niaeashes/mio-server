@@ -19,8 +19,7 @@ module Mio
     SCHEMA = <<~SQL
       -- The record: what each LLM session is made of, one entry at a time, as
       -- it happened (see Records). The chat is drawn from it; what is sent
-      -- to a model is chosen from it (Agent). The old messages table, if a
-      -- DB has one, is left as it was and no longer read.
+      -- to a model is chosen from it (Agent).
       -- Every id is one of Mio's (ID): a UUIDv7, given in order, so ordering
       -- by id is ordering by when each was made: a session's records are in
       -- id order. A session is referred to as session_id in every table.
@@ -32,13 +31,21 @@ module Mio
         tool_calls   TEXT,                      -- assistant: JSON [{id, function: {name, arguments}}]
         tool_call_id TEXT,                      -- tool: the call it answers
         name         TEXT,                      -- tool: the tool's name
-        speaker      TEXT,                      -- a result its tool gave as the job ran again: "resume" (Agent::RESUMED); else NULL
+        resumed      INTEGER,                   -- tool: 1 when its tool gave it as the job ran again, after the call waited (Agent#resume_calls); else NULL
         user_id      TEXT,                      -- a user message: users.id of who wrote it
         speaker_name TEXT,                      -- a user message: their name as it was then (the model was told it; records are never changed)
         hidden_from_models TEXT,                -- JSON object: never sent to a model; the server's code and the users' apps read it (Records)
         created_at   TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS records_session ON records(session_id, id);
+      -- Appended only (Chats): never changed, never taken back. records_fts
+      -- is kept on insert alone, which this keeps true.
+      CREATE TRIGGER IF NOT EXISTS records_no_update BEFORE UPDATE ON records BEGIN
+        SELECT RAISE(ABORT, 'records are append-only');
+      END;
+      CREATE TRIGGER IF NOT EXISTS records_no_delete BEFORE DELETE ON records BEGIN
+        SELECT RAISE(ABORT, 'records are append-only');
+      END;
       -- Full-text index over what may be said (user and assistant records
       -- with content; searches keep to the chat, see SAID).
       -- trigram works for Japanese, which has no spaces; terms shorter than 3
@@ -69,7 +76,7 @@ module Mio
       CREATE TABLE IF NOT EXISTS inferences (
         id                TEXT PRIMARY KEY NOT NULL,
         session_id        TEXT,
-        stage             TEXT,
+        stage             TEXT,               -- Inferences::STAGES: tools (one step of a job: it may end in tool calls or the answer, as records say) / route (the Router)
         llm               TEXT NOT NULL,      -- the endpoint's name in llms
         started_at        TEXT NOT NULL,
         duration_ms       INTEGER,
@@ -86,13 +93,13 @@ module Mio
       -- logged in (NULL: outside any). Deleted after logs.keep_days.
       CREATE TABLE IF NOT EXISTS logs (
         id         TEXT PRIMARY KEY NOT NULL,
-        at         TEXT NOT NULL,
+        created_at TEXT NOT NULL,
         level      TEXT NOT NULL,             -- debug / info / warn / error / fatal
         session_id TEXT,
         text       TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS logs_session ON logs(session_id, id);
-      CREATE INDEX IF NOT EXISTS logs_at ON logs(at);
+      CREATE INDEX IF NOT EXISTS logs_created ON logs(created_at);
       -- Work the user asked for (see Tasks). content is what the task
       -- works on. A session that is no task's is the chat's (TASK_SESSIONS, CHAT).
       CREATE TABLE IF NOT EXISTS tasks (
@@ -104,7 +111,6 @@ module Mio
         reply_to       TEXT,                  -- the user message (records.id) it was asked after
         url_sources    TEXT,                  -- JSON {url => records.id of the user message it was pasted in}; stays inside
         status         TEXT NOT NULL,         -- queued / running / done / failed
-        document       TEXT,                  -- the result's file name (see Documents); nothing sets it now
         mindset        TEXT,                  -- the Mindset it runs with, chosen when it starts (Router)
         attribute      TEXT,                  -- JSON: the states it is in (Flow); its changes are in the audit
         state          TEXT,                  -- JSON: what it may open on the Web (tools/web.rb); cleared when it ends
@@ -171,7 +177,7 @@ module Mio
       -- text goes in detail.
       CREATE TABLE IF NOT EXISTS audit (
         id           TEXT PRIMARY KEY NOT NULL,
-        at           TEXT NOT NULL,
+        created_at   TEXT NOT NULL,
         kind         TEXT NOT NULL,           -- see Audit::KINDS
         session_id   TEXT,                    -- the session it happened in (see Sessions)
         task_id      TEXT,                    -- the task it was for
@@ -191,7 +197,7 @@ module Mio
       -- What a tool keeps for one of its calls (see Tools#memo) until the
       -- call has its result: what it did, what it holds while it waits.
       -- Never given to a model. Deleted with the call's result written
-      -- (add_record).
+      -- (add_record), or with its task ended (end_task).
       CREATE TABLE IF NOT EXISTS tool_memos (
         session_id   TEXT NOT NULL,
         tool_call_id TEXT NOT NULL,
@@ -205,8 +211,10 @@ module Mio
     attr_reader :jobs
 
     # A DB made by an earlier schema is not carried over: nothing has been
-    # released, so such a DB is removed by hand.
-    def initialize(path)
+    # released, so such a DB is removed by hand. clock: the time rows are
+    # stamped with.
+    def initialize(path, clock: -> { Time.now })
+      @clock = clock
       FileUtils.mkdir_p(File.dirname(path)) unless path == ":memory:"
       @db = SQLite3::Database.new(path)
       @db.results_as_hash = true
@@ -218,7 +226,7 @@ module Mio
       held_ids.each { ID.past(_1) }
     end
 
-    def now = Time.now.iso8601(3)
+    def now = @clock.call.iso8601(3)
 
     # Reentrant, so that atomically can call the DB's own methods.
     def sync(&) = @mutex.owned? ? yield : @mutex.synchronize(&)
@@ -254,7 +262,7 @@ module Mio
     # function: {name, arguments}}]. hidden_from_models: a Hash kept with
     # it that no model is given (Records). A call's result ends its tool's
     # memo (tool_memo), in the same write.
-    def add_record(session_id:, role:, content: nil, tool_calls: nil, tool_call_id: nil, name: nil, speaker: nil,
+    def add_record(session_id:, role:, content: nil, tool_calls: nil, tool_call_id: nil, name: nil, resumed: false,
                    user_id: nil, speaker_name: nil, hidden_from_models: nil)
       calls = tool_calls && !tool_calls.empty? ? JSON.generate(tool_calls) : nil
       hidden = hidden_from_models
@@ -263,8 +271,8 @@ module Mio
       sync do
         id = ID.new
         tx do
-          @db.execute(<<~SQL, [id, session_id, role, content, calls, tool_call_id, name, speaker, user_id, speaker_name, hidden, now])
-            INSERT INTO records (id, session_id, role, content, tool_calls, tool_call_id, name, speaker, user_id, speaker_name,
+          @db.execute(<<~SQL, [id, session_id, role, content, calls, tool_call_id, name, (1 if resumed), user_id, speaker_name, hidden, now])
+            INSERT INTO records (id, session_id, role, content, tool_calls, tool_call_id, name, resumed, user_id, speaker_name,
                                  hidden_from_models, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           SQL
@@ -389,8 +397,12 @@ module Mio
     # first, each with the id of its record (record_id), as open_calls.
     def chat_calls(name, after:)
       rows = sync do
-        @db.execute("SELECT * FROM records WHERE #{CHAT} AND role = 'assistant' AND id > ? AND tool_calls LIKE ? ORDER BY id",
-                    [after.to_s, "%#{JSON.generate(name)}%"]).map { record_row(_1) }
+        @db.execute(<<~SQL, [after.to_s, name.to_s]).map { record_row(_1) }
+          SELECT * FROM records
+          WHERE #{CHAT} AND role = 'assistant' AND id > ? AND tool_calls IS NOT NULL
+            AND EXISTS (SELECT 1 FROM json_each(records.tool_calls) AS c WHERE json_extract(c.value, '$.function.name') = ?)
+          ORDER BY id
+        SQL
       end
       rows.flat_map do |r|
         r["tool_calls"].select { _1.dig("function", "name") == name }.map { _1.merge("record_id" => r["id"]) }
@@ -541,7 +553,7 @@ module Mio
     def add_log(level:, text:, session: nil)
       sync do
         id = ID.new
-        @db.execute("INSERT INTO logs (id, at, level, session_id, text) VALUES (?, ?, ?, ?, ?)", [id, now, level, session, text])
+        @db.execute("INSERT INTO logs (id, created_at, level, session_id, text) VALUES (?, ?, ?, ?, ?)", [id, now, level, session, text])
         row(@db.execute("SELECT * FROM logs WHERE id = ?", [id]).first)
       end
     end
@@ -568,7 +580,7 @@ module Mio
     end
 
     # Deletes the lines logged before `before` (an ISO8601 time).
-    def prune_logs(before:) = sync { @db.execute("DELETE FROM logs WHERE at < ?", [before]) }
+    def prune_logs(before:) = sync { @db.execute("DELETE FROM logs WHERE created_at < ?", [before]) }
 
     # --- sessions (see Sessions) ------------------------------------------
     # A session is only an id that records, log lines and inferences carry.
@@ -695,10 +707,14 @@ module Mio
     end
 
     # Ends the task (done / failed). What it may open on the Web is only
-    # for going on: it is not kept.
+    # for going on: it is not kept. Nor is what its tools kept for calls
+    # left without a result (tool_memos): no one answers them now.
     def end_task(task_id, status:, error: nil)
       sync do
-        @db.execute("UPDATE tasks SET status = ?, error = ?, finished_at = ?, state = NULL WHERE id = ?", [status, error, now, task_id])
+        tx do
+          @db.execute("UPDATE tasks SET status = ?, error = ?, finished_at = ?, state = NULL WHERE id = ?", [status, error, now, task_id])
+          @db.execute("DELETE FROM tool_memos WHERE session_id = (SELECT session_id FROM tasks WHERE id = ?)", [task_id])
+        end
       end
     end
 
@@ -783,7 +799,7 @@ module Mio
     def add_audit(kind:, detail:, session: nil, task_id: nil, tool_call_id: nil)
       sync do
         id = ID.new
-        @db.execute("INSERT INTO audit (id, at, kind, session_id, task_id, tool_call_id, detail) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        @db.execute("INSERT INTO audit (id, created_at, kind, session_id, task_id, tool_call_id, detail) VALUES (?, ?, ?, ?, ?, ?, ?)",
                     [id, now, kind, session, task_id, tool_call_id, JSON.generate(detail)])
         id
       end

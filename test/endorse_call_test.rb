@@ -105,10 +105,20 @@ class EndorseCallTest < Minitest::Test
     assert_equal "done", @db.task(@task["id"])["status"]
   end
 
+  def test_a_task_ended_while_its_call_waits_keeps_nothing_of_it
+    call = search_held
+    refute_nil @db.tool_memo(@task["session_id"], call["id"])
+    @db.end_task(@task["id"], status: "failed", error: "stopped")
+    assert_nil @db.tool_memo(@task["session_id"], call["id"]) # the held text is not kept
+    assert_equal 404, get("/api/requests/#{call["id"]}")[0]
+    assert_equal 409, choose(call["id"], "accept")[0] # no one answers it now
+  end
+
   def test_rewritten_their_text_is_taken_in_and_kept_out_of_the_chat
     call = search_held
     mine = "School: Sakura Elementary, https://sakura.example/"
     assert_equal 400, choose(call["id"], "rewrite")[0] # no text
+    assert_equal 413, choose(call["id"], "rewrite", text: "a" * (Mio::App::MAX_MESSAGE_CHARS + 1))[0] # no longer than a message
     status, body = choose(call["id"], "rewrite", text: mine)
     assert_equal 201, status
     assert_equal({ "fields" => { "choice" => "rewrite" } }, body["record"]["hidden_from_models"]["response"])

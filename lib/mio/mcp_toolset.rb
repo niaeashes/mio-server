@@ -13,7 +13,9 @@ module Mio
   # that changes its tools later changes nothing here until they are
   # pinned again. The server's url, the credential's header and the ops
   # are the file's, as for an HTTP toolset; what comes back is always
-  # untrusted, and so are the descriptions pinned from it.
+  # untrusted, and so are the descriptions and parameter schemas pinned
+  # from it: try_toolset lists both, whole, for Endorse to judge before
+  # the job may say the toolset works.
   class MCPToolset
     class Error < HTTPToolset::Error; end
 
@@ -21,6 +23,7 @@ module Mio
     TOOL_NAME = /\A[A-Za-z0-9_-]{1,64}\z/
     MAX_TOOLS = 50
     MAX_DESCRIPTION_CHARS = 1000
+    MAX_SCHEMA_CHARS = 4000
     MAX_RESPONSE_BYTES = 2_000_000
     MAX_RESULT_CHARS = 8000
 
@@ -51,6 +54,8 @@ module Mio
       listed.map do |t|
         t = {} unless t.is_a?(Hash)
         schema = t["inputSchema"].is_a?(Hash) ? t["inputSchema"] : { "type" => "object", "properties" => {} }
+        # Not cut, as a description is: a cut schema is no schema.
+        raise Error, "the server gave a tool's inputSchema over #{MAX_SCHEMA_CHARS} characters" if JSON.generate(schema).length > MAX_SCHEMA_CHARS
         { "name" => t["name"].to_s, "description" => t["description"].to_s.strip[0, MAX_DESCRIPTION_CHARS], "parameters" => schema }
       end
     end

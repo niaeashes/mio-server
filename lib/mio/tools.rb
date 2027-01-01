@@ -153,11 +153,14 @@ module Mio
     # What the open call of this id asks the users for (Tool's request), as
     # their app is to show it: {"tool_call_id", "task" (the task whose job
     # made the call; nil: the chat's), "kind", and what its tool adds}, or
-    # nil: no such call, it has its result, or its tool asks nothing (none
-    # now, or it has no request). Only the tool reads the call: the server
-    # finds the tool by the call's name.
+    # nil: no such call, it has its result, its task has ended (no one
+    # answers it now), or its tool asks nothing (none now, or it has no
+    # request). Only the tool reads the call: the server finds the tool by
+    # the call's name.
     def request(call_id)
       call = @db.tool_call(call_id) or return nil
+      task = @db.task_of_session(call["session_id"])
+      return nil if task && DB::ENDED_TASK.include?(task["status"])
       records = @db.session_records([call["session_id"]])
       waiting = Records.waiting_call(records)
       return nil unless waiting && waiting["id"] == call["id"]

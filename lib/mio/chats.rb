@@ -73,12 +73,15 @@ module Mio
 
     # Something that happened in the house, for the chat to hear of: kept
     # until the chat running then (a new one if none is alive) fetches it.
-    # Callable from anywhere. kind: task_finished / task_question /
-    # credential_requested / credential_set / credential_revoked /
-    # declassify_asked / endorse_asked; body: a JSON object. call: the id
-    # of the tool call that posts it, when a tool does, so that its tool
-    # can find it (DB#events_of_call); the chat is not given it.
+    # Callable from anywhere. kind: one of Tools::EVENT_NOTES (task_finished
+    # / task_question / credential_requested / credential_set /
+    # credential_revoked / declassify_asked / endorse_asked), each told to
+    # the users with its note; another raises ArgumentError. body: a JSON
+    # object. call: the id of the tool call that posts it, when a tool does,
+    # so that its tool can find it (DB#events_of_call); the chat is not
+    # given it.
     def post_event(kind, body, call: nil)
+      raise ArgumentError, "event kind: #{kind}" unless Tools::EVENT_NOTES.key?(kind)
       event = @db.add_event(kind, body, tool_call_id: call)
       @mutex.synchronize { @db.jobs.wake(open, chat: true) }
       @logger&.info("event #{event["id"]} (#{kind}) posted")

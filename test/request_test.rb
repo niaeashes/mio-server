@@ -34,7 +34,7 @@ class RequestTest < Minitest::Test
   def approving
     handler = lambda do |_args, context|
       remember(context, { "found" => SECRET })
-      @chats.post_event("approval_requested", { "task" => context[:task_id], "kind" => "approval" }, call: context[:call_id])
+      @chats.post_event("declassify_asked", { "task" => context[:task_id], "kind" => "approval" }, call: context[:call_id])
       Mio::Tools::AWAIT
     end
     request = ->(_args, context) { (m = memo(context)) && { kind: "approval", found: m["found"] } }
