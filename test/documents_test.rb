@@ -21,19 +21,22 @@ class DocumentsTest < Minitest::Test
     [status, (JSON.parse(body.join) rescue nil)]
   end
 
-  def write(task_id, time: Time.new(2026, 12, 13, 16, 20, 0, "+09:00"), markdown: "# Weather\n## Conclusion\nSunny.\n## Findings\n- 12 degrees")
+  TASK = "01a2c76a-9ce9-739f-81c3-1dd58a4d0b86"
+  OTHER = "01a2c76b-0000-7000-8000-2ee58a4d0c01"
+
+  def write(task_id = TASK, time: Time.new(2026, 12, 13, 16, 20, 0, "+09:00"), markdown: "# Weather\n## Conclusion\nSunny.\n## Findings\n- 12 degrees")
     @documents.write(task_id: task_id, question: "Weather in Tokyo", markdown: markdown, sources: ["https://w.example/"], time: time)
   end
 
   def test_write_and_read
-    name = write(12)
-    assert_equal "2026-12-13-0012.md", name
+    name = write
+    assert_equal "2026-12-13-8a4d0b86.md", name # the task's id as a model is shown it
     assert File.file?(File.join(unchecked, name)) # results come from outside: unchecked
     assert_empty Dir.children(unchecked).grep(/tmp/) # no leftovers
     assert_equal "unchecked", @documents.locate(name)
     doc = @documents.read("unchecked", name)
     assert_equal ["Weather", "unchecked"], doc.values_at("title", "state")
-    assert_equal [12, "task", "Weather in Tokyo", ["https://w.example/"], "2026-12-13T16:20:00+09:00"],
+    assert_equal [TASK, "task", "Weather in Tokyo", ["https://w.example/"], "2026-12-13T16:20:00+09:00"],
                  doc["meta"].values_at("task", "origin", "question", "sources", "created_at")
     assert doc["body"].start_with?("# Weather\n")
     refute_includes doc["body"], "---"
@@ -43,7 +46,7 @@ class DocumentsTest < Minitest::Test
   end
 
   def test_states_and_moves
-    name = write(1)
+    name = write
     assert @documents.move(name, "quarantine")
     assert_equal "quarantine", @documents.locate(name)
     assert_equal ["quarantine"], @documents.list.map { _1["state"] }
@@ -68,7 +71,7 @@ class DocumentsTest < Minitest::Test
   end
 
   def test_hand_edits_and_hand_made_files
-    name = write(1)
+    name = write
     path = File.join(unchecked, name)
     File.write(path, File.read(path).sub("Sunny.", "Rain."))
     assert_equal "Rain.", Mio::Documents.conclusion_of(@documents.read("unchecked", name)["body"]) # read afresh
@@ -79,20 +82,20 @@ class DocumentsTest < Minitest::Test
     File.write(File.join(unchecked, ".hidden.md"), "# Hidden")
     File.write(File.join(unchecked, "notes.txt"), "not md")
     list = @documents.list
-    assert_equal ["2026-12-13-0001.md", "broken.md", "café.md", "memo.md", "no-heading.md"], list.map { _1["name"] }.sort
+    assert_equal [name, "broken.md", "café.md", "memo.md", "no-heading.md"], list.map { _1["name"] }.sort
     by = list.to_h { [_1["name"], _1] }
     assert_equal "A note written by hand", by["memo.md"]["title"]
     assert_equal "no-heading", by["no-heading.md"]["title"]
     assert_equal "Broken front matter", by["broken.md"]["title"]
-    assert_equal [true, true, false], by.values_at("memo.md", "2026-12-13-0001.md", "café.md").map { _1["openable"] }
+    assert_equal [true, true, false], by.values_at("memo.md", name, "café.md").map { _1["openable"] }
     assert_nil by["memo.md"]["task"]
     assert by["memo.md"]["updated_at"]
     assert_equal "Body", @documents.read("unchecked", "memo.md")["body"].lines.last
   end
 
   def test_list_is_latest_first
-    a = write(1, time: Time.new(2026, 12, 1, 9, 0, 0, "+09:00"))
-    b = write(2, time: Time.new(2026, 12, 10, 9, 0, 0, "+09:00"))
+    a = write(TASK, time: Time.new(2026, 12, 1, 9, 0, 0, "+09:00"))
+    b = write(OTHER, time: Time.new(2026, 12, 10, 9, 0, 0, "+09:00"))
     File.utime(Time.now - 60, Time.now - 60, File.join(unchecked, a))
     assert_equal [b, a], @documents.list.map { _1["name"] }
     File.utime(Time.now + 60, Time.now + 60, File.join(unchecked, a)) # edited: comes first

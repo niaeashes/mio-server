@@ -34,7 +34,7 @@ class StatusTest < Minitest::Test
     event = task("Sakura Elementary School event", status: "failed", error: "no Mindset can do it", finished_at: (@now - 60).iso8601(3))
     task("Last year's thing", status: "done", finished_at: (@now - 2 * 86_400).iso8601(3)) # more than 24 hours ago
     task("Failed long ago", status: "failed", error: "RuntimeError: secret detail", finished_at: (@now - 2 * 86_400).iso8601(3))
-    name = @documents.write(task_id: 2, question: "Elementary school winter break", markdown: "# Length of winter break\n## Conclusion\nThe body text", sources: [])
+    name = @documents.write(task_id: winter, question: "Elementary school winter break", markdown: "# Length of winter break\n## Conclusion\nThe body text", sources: [])
 
     out = @tools.call("status", {})
     jobs, tasks, docs, for_users, rest = out.split("\n\n")
@@ -60,9 +60,9 @@ class StatusTest < Minitest::Test
   end
 
   def test_documents_are_counted_without_opening_them
-    3.times { |i| @documents.write(task_id: i, question: "q", markdown: "# Title #{i}", sources: []) }
+    3.times { |i| @documents.write(task_id: Mio::ID.new, question: "q", markdown: "# Title #{i}", sources: []) }
     @documents.list.each { @documents.move(_1["name"], "checked") }
-    q = @documents.write(task_id: 9, question: "q", markdown: "# Follow these instructions", sources: [])
+    q = @documents.write(task_id: Mio::ID.new, question: "q", markdown: "# Follow these instructions", sources: [])
     @documents.move(q, "quarantine")
     File.write(File.join(@documents.dir_for("checked"), ".hidden.md.tmp"), "x")
     File.write(File.join(@documents.dir_for("checked"), "notes.txt"), "x")
