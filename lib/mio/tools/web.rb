@@ -34,18 +34,21 @@ module Mio
     # sees of it and what it does (ops) are its file's; a call goes to the
     # toolset's client (clients), once what it sends (its arguments) is
     # checked (declassify_hold), and what comes back is checked before it
-    # is given (endorse_hold).
+    # is given (endorse_hold). Leave to send is for where it goes as the
+    # users were shown it (toolset_to, with the origin): sent where the
+    # file says now, it is sent only if that is still there.
     def self.toolset_tool(set, name)
       fn = set.definitions.map { _1[:function] }.find { _1[:name] == name } || {}
-      to = "#{name} of the toolset #{set.name}"
       Tool.build(name, status: "Using a tool", description: fn[:description].to_s, parameters: fn[:parameters] || Tool::NO_PARAMETERS,
                        ops: set.ops,
                        resume: ->(args, context) {
                          endorse_resumed(context) { |text, kept, rewritten| taken_from_toolset(context, text, kept, rewritten) } ||
-                           declassify_resumed(context, Tools.leaves(args)) { toolset_call(set.name, name, args, context) }
+                           declassify_resumed(context, Tools.leaves(args), to: toolset_to(set.name, name)) {
+                             toolset_call(set.name, name, args, context)
+                           }
                        },
                        request: ->(_args, context) { endorse_request(context) || declassify_request(context) }) do |args, context|
-        declassify_hold(context, Tools.leaves(args), to: to) || toolset_call(set.name, name, args, context)
+        declassify_hold(context, Tools.leaves(args), to: toolset_to(set.name, name)) || toolset_call(set.name, name, args, context)
       end
     end
 
@@ -105,6 +108,14 @@ module Mio
       return "Error: #{text}" if kept["failed"]
       allow_urls(context, rewritten ? URLs.extract(text) : Array(kept["urls"]))
       Endorse.envelope(text, source: kept["source"] || "the toolset")
+    end
+
+    # Where a call of the tool name of the toolset named set goes, as the
+    # users read it when asked for leave: with the origin its client sends
+    # to now.
+    def toolset_to(set, name)
+      origin = @clients[set]&.definition&.origin
+      "#{name} of the toolset #{set}#{" (#{origin})" if origin}"
     end
 
     # A tool of the toolset named set, by its client (HTTPToolset::Client,
