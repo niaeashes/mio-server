@@ -26,6 +26,7 @@ module Mio
       META_KEYS = %w[proposed_by proposed_at approved_by approved_at status pending status_at].freeze
       NOT_TRIED = "it has not been tried yet"
       SAVED_AGAIN = "it was saved again, so it needs trying again"
+      TOOLS_CHANGED = "its server gave different tools, so it needs trying again"
       MAX_BYTES = 20_000
 
       # builtin_tools: tool names that are built in.
@@ -107,15 +108,22 @@ module Mio
 
       # Lists an active MCP toolset's tools from its server and pins them in
       # its file (MCPToolset). credentials: a Credentials::Store, for one
-      # that needs one. Returns the MCPToolset, or raises Error.
+      # that needs one. Returns the MCPToolset, or raises Error. A ready one
+      # whose tools came back changed is pending again: what was tried is
+      # not what is there now.
       def pin_tools(name, credentials: nil)
         data = parse("active", name) or raise Error, "no active toolset named #{name}"
         d = build(data)
         raise Error, "#{name} is not an MCP toolset" unless d.is_a?(MCPToolset)
-        data = data.merge("tools" => MCPToolset.pinned(d.client(credentials: credentials).list_tools))
+        tools = MCPToolset.pinned(d.client(credentials: credentials).list_tools)
+        changed = tools != data["tools"]
+        data = data.merge("tools" => tools)
         d = build(data)
         clash = active_all.reject { _1.name == name }.flat_map { _1.tools.keys } & d.tools.keys
         raise Error, "tools already given by another toolset: #{clash.join(", ")}" unless clash.empty?
+        if changed && data["status"] == "ready"
+          data = data.merge("status" => "pending", "pending" => TOOLS_CHANGED, "status_at" => @clock.call.iso8601)
+        end
         write("active", name, data)
         d
       end

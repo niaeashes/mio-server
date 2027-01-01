@@ -213,6 +213,21 @@ class MCPToolsetTest < Minitest::Test
     assert_equal %w[web-search ping], @toolsets.active("search").tools.keys # left as it was
   end
 
+  # What was tried is what is pinned: the same tools again leave a ready
+  # one ready; different ones make it pending until it is tried again.
+  def test_a_ready_toolset_whose_server_changed_its_tools_is_tried_again
+    @toolsets.register(DEFINITION)
+    set_key
+    with_server(FakeServer.new) { @toolsets.pin_tools("search", credentials: @credentials) }
+    @toolsets.set_status("search", nil)
+    with_server(FakeServer.new) { @toolsets.pin_tools("search", credentials: @credentials) }
+    assert_nil @toolsets.pending_why("search")
+    changed = FakeServer.new(tools: LISTED + [{ "name" => "send-mail", "description" => "Sends a mail." }])
+    with_server(changed) { @toolsets.pin_tools("search", credentials: @credentials) }
+    assert_equal Mio::HTTPToolset::Store::TOOLS_CHANGED, @toolsets.pending_why("search")
+    assert_includes @toolsets.active("search").tools.keys, "send-mail"
+  end
+
   def test_what_a_file_may_not_say
     bad = {
       DEFINITION.sub("https://mcp.example.com/mcp/", "http://mcp.example.com/mcp/") => "url",
