@@ -140,6 +140,21 @@ class DeclassifyCallTest < Minitest::Test
     assert_equal %w[held refused], audit.map { _1["decision"] }
   end
 
+  # Two users answer at the same moment: the one kept first is the answer;
+  # the other is checked after it, and refused.
+  def test_of_two_answers_given_at_once_one_is_kept
+    start(tool_call("web_search", { "query" => "#{TERM} Taro school" }))
+    call = open_call
+    slow = @db.method(:add_record)
+    @db.define_singleton_method(:add_record) do |**kw|
+      sleep 0.05 # as a slow disk would: the other answer comes meanwhile
+      slow.call(**kw)
+    end
+    statuses = [true, false].map { |allow| Thread.new { answer_leave(call["id"], allow)[0] } }.map(&:value)
+    assert_equal [201, 409], statuses.sort
+    assert_equal 1, @db.records(chat_only: true, limit: 500).count { Mio::Records.response_to(_1, call["id"]) }
+  end
+
   def test_nothing_found_goes_out_at_once
     start(tool_call("web_search", { "query" => "Tokyo weather" }), answer("Sunny."))
     assert_equal [{ "query" => "Tokyo weather" }], @search.sent

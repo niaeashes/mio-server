@@ -36,22 +36,18 @@ module Mio
     # The choice is kept in the chat as what they did (Chats#respond), the
     # text in the call's memo, and the call's job is woken; its resume tells
     # the rest. Returns the record; ArgumentError for a choice it does not
-    # take, Chats::Error when the call does not wait for this (now).
+    # take, NotWaiting when the call does not wait for this (now).
     def endorse_answer(call_id, choice, text: nil, speaker_name: nil, user_id: nil)
-      raise Chats::Error, "the chat is not available" unless @chats
       raise ArgumentError, "choice must be one of #{ENDORSE_CHOICES.join(", ")}" unless ENDORSE_CHOICES.include?(choice)
       text = text.to_s.strip
       raise ArgumentError, "text is empty: give what is to be taken in in its place" if choice == "rewrite" && text.empty?
-      unless request(call_id)&.dig("kind") == ENDORSE
-        raise Chats::Error, "no call waits for a choice on what it took in"
-      end
-      call = @db.tool_call(call_id)
-      if choice == "rewrite"
+      answer_waiting(call_id, ENDORSE, { "fields" => { "choice" => choice } }, "no call waits for a choice on what it took in",
+                     speaker_name:, user_id:) do |call|
+        next unless choice == "rewrite"
         context = { session: call["session_id"], call_id: call["id"] }
         kept = memo(context)
         remember(context, kept.merge("endorse" => kept["endorse"].merge("rewritten" => text)))
       end
-      @chats.respond(call, { "fields" => { "choice" => choice } }, speaker_name:, user_id:)
     end
 
     private
