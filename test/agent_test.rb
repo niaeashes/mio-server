@@ -580,6 +580,17 @@ class AgentTest < Minitest::Test
     assert_equal "Emma chose exa.", goes_on.requests.first[:messages].last["content"].lines.first.chomp
   end
 
+  # Options given as a JSON string are recorded as a list, so the app is
+  # shown them and the users can choose one.
+  def test_ask_choice_options_in_a_string_are_recorded_as_a_list
+    say(@chats, "Set it up?")
+    agent(FakeLLM.new(tool_call("ask_choice", CHOICE.merge("options" => JSON.generate(CHOICE["options"]))))).run(claim)
+    call = call_of(@db.session_records([session])[1])
+    assert_equal CHOICE["options"], call.dig("function", "arguments", "options")
+    assert_equal CHOICE["options"], @tools.request(call["id"])["options"]
+    assert_equal "user", @chats.choose(call["id"], "exa", speaker_name: "Emma")["role"]
+  end
+
   # Writing instead of choosing answers it too: the call gets NOT_CHOSEN
   # (a Tool Result, as every call has), then the message is read.
   def test_a_message_instead_of_a_choice_closes_it

@@ -46,9 +46,21 @@ module Mio
         },
         required: %w[question options],
       },
+      prepare: ->(args, _context) { prepare_choice(args) },
       resume: ->(_args, context) { choice_resumed(context) },
       request: ->(args, context) { choice_request(args, context) } do |args, context|
       ask_choice(args, context)
+    end
+
+    # ask_choice's call as it is recorded (Tool#prepare_call): options a
+    # list, also when the model gave it as a JSON string, so that what
+    # reads the recorded call (Chats#choose, choice_request) reads a list.
+    # Whether the options are right is for the run.
+    def self.prepare_choice(args)
+      options = args["options"]
+      return args unless options.is_a?(String)
+      parsed = (JSON.parse(options) rescue nil)
+      parsed.is_a?(Array) ? args.merge("options" => parsed) : args
     end
 
     # The text itself reaches the users as the content of the call's record
@@ -66,8 +78,7 @@ module Mio
     def ask_choice(args, context)
       return "Error: ask_choice works only in the chat" unless self.class.chat?(context)
       return "Error: question is empty" if args["question"].to_s.strip.empty?
-      options = args["options"]
-      options = (JSON.parse(options) rescue nil) if options.is_a?(String)
+      options = args["options"] # a list once prepared (prepare_choice)
       unless options.is_a?(Array) && (2..MAX_OPTIONS).cover?(options.size)
         return "Error: options: a list of 2 to #{MAX_OPTIONS} options, each {name, label, about}"
       end
