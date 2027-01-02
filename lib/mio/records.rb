@@ -40,7 +40,7 @@ module Mio
     # sent to a model. What they did is in its part hidden from models, for
     # the tool whose call waited for it to read and tell as that call's
     # result: {"call" => the call's id, "response" => a Response
-    # (response)} (Chats#choose, Chats#respond). It is input only
+    # (response)} (Chats#respond). It is input only
     # for the session whose call it answers (input_left?): one kept in the
     # chat for a task's call is that task's to read.
     def self.act?(r) = r["role"] == "user" && r["content"].to_s.empty?
