@@ -247,8 +247,9 @@ class DeclassifyCallTest < Minitest::Test
     assert_equal ["declassify", "task", @task["id"]], asked.values_at("kind", "scope", "task")
     assert_equal Mio::Tasks.texts(@db, @task["id"]), asked["texts"]
     assert_includes asked["found"], TERM.downcase
-    assert_equal [["declassify_asked", { "task" => @task["id"] }]], @db.events.map { _1.values_at("kind", "body") }
+    assert_equal [["declassify_asked", { "task" => @task["id"], "scope" => "task" }]], @db.events.map { _1.values_at("kind", "body") }
     refute_match(/#{TERM}/i, chat_side)
+    refute_includes Mio::Tools.events_text(@db.events), "about to send" # nothing is being sent: the task is judged
     assert_equal %i[internal_read], @db.task_attribute(@task["id"])
 
     assert_equal 201, answer_leave(judging["id"], true)[0]
@@ -271,6 +272,18 @@ class DeclassifyCallTest < Minitest::Test
     assert_match(/\ANot judged so: the users did not allow it\. This task stays in internal_read/,
                  llm.requests.first[:messages].last["content"])
     assert_equal %i[internal_read], @db.task_attribute(@task["id"])
+  end
+
+  # Had another job of the task it declassified meanwhile, the refusal
+  # does not say it stays in internal_read.
+  def test_refused_after_it_was_declassified_otherwise
+    @task = @db.add_task(content: { "question" => "Winter break at #{TERM}'s school", "urls" => [] }, attribute: %i[internal_read])
+    run_job(tool_call("declassify_task", {}))
+    answer_leave(open_call["id"], false)
+    Mio::Tasks.change_attribute(@db, @task["id"], "declassify") { Mio::Flow.declassify(_1) }
+    llm = run_job(answer("Done."))
+    assert_match(/\ANot judged so: the users did not allow it\. This task is in none of internal_read now/,
+                 llm.requests.first[:messages].last["content"])
   end
 
   def test_the_app_refuses_what_is_not_an_answer

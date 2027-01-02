@@ -306,10 +306,10 @@ module Mio
       asked = if how == :declassify
                 { "to" => TASK_SCOPE_TO, "texts" => texts }
               else
-                { "from" => TASK_SCOPE_FROM, "text" => texts.join("\n\n"), "texts" => texts, "choices" => TASK_ENDORSE_CHOICES }
+                { "from" => TASK_SCOPE_FROM, "texts" => texts, "choices" => TASK_ENDORSE_CHOICES }
               end
       remember(context, { how.to_s => { "state" => "asked", "scope" => "task", "why" => why, **asked } })
-      @chats.post_event("#{how}_asked", { "task" => task["id"] }, call: context[:call_id])
+      @chats.post_event("#{how}_asked", { "task" => task["id"], "scope" => "task" }, call: context[:call_id])
       AWAIT
     end
 
@@ -345,6 +345,8 @@ module Mio
       j = JUDGED.fetch(how)
       if why
         stays = @db.task_attribute(task["id"]) & j[:from]
+        # Another job of the task may have had it judged meanwhile.
+        return "Not judged so: #{why}. This task is in none of #{j[:from].join(", ")} now, though: call again what was refused." if stays.empty?
         "Not judged so: #{why}. This task stays in #{stays.join(", ")}: #{j[:lifts]} cannot be done. Go on without it, " \
           "and say in your answer what could not be done and why."
       else

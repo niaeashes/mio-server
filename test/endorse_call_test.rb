@@ -169,12 +169,17 @@ class EndorseCallTest < Minitest::Test
     assert_equal Mio::Tasks.texts(@db, @task["id"]), asked["texts"]
     assert_includes asked["text"], INJECTION
     assert_includes asked["text"], "Where does the child go to school?" # the whole task, not only what was found
-    assert_equal %w[endorse_asked endorse_asked], @db.events.map { _1["kind"] }
+    assert_equal [{ "task" => @task["id"] }, { "task" => @task["id"], "scope" => "task" }], @db.events.map { _1["body"] }
+    assert_equal asked["texts"].join("\n\n"), asked["text"]
+    refute_includes JSON.generate(@db.tool_memo(@task["session_id"], judging["id"])), "\"text\"" # kept once, as texts
     refute_includes chat_side, "Hogwarts"
     assert_equal %i[external_query], @db.task_attribute(@task["id"])
     assert_includes @tools.get_task(ref(@task["id"])), "they give it in the app"
 
-    assert_equal 400, choose(judging["id"], "rewrite", text: "School: Sakura")[0] # a whole task is not rewritten
+    # A whole task is not rewritten: said so, with or without text.
+    status, body = choose(judging["id"], "rewrite")
+    assert_equal [400, "choice must be one of drop, accept"], [status, body["error"]]
+    assert_equal 400, choose(judging["id"], "rewrite", text: "School: Sakura")[0]
     assert_equal 201, choose(judging["id"], "accept")[0]
     llm = run_job(answer("Found it."))
     assert_match(/\AJudged: the users read everything in this task so far and let it be taken in as checked/,
