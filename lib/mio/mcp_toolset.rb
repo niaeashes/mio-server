@@ -25,7 +25,7 @@ module Mio
     MAX_DESCRIPTION_CHARS = 1000
     MAX_SCHEMA_CHARS = 4000
     MAX_RESPONSE_BYTES = 2_000_000
-    MAX_RESULT_CHARS = 8000
+    MAX_RESULT_CHARS = HTTPToolset::MAX_RESULT_CHARS
 
     Tool = Data.define(:name, :description, :parameters)
 

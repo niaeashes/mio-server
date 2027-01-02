@@ -130,15 +130,19 @@ module Mio
       [text, URLs.extract(text)]
     end
 
-    # A tool of an HTTP toolset: [its items, numbered, one field a line;
-    # the URLs in fields of kind url], which may be fetched from now on.
+    # A tool of an HTTP toolset: [its items, numbered, one field a line, cut
+    # to HTTPToolset::MAX_RESULT_CHARS as an MCP tool's text is; the URLs
+    # in fields of kind url of what is left], which may be fetched from now
+    # on.
     def http_tool(client, name, args)
       tool = client.definition.tools[name]
       items = client.call(name, args)
       return ["No results.", []] if items.empty?
       fields = tool.fields_of("url")
-      urls = items.flat_map { |item| fields.filter_map { URLs.normalize(item[_1].to_s) } }
-      [items.each_with_index.map { |item, i| "#{i + 1}. #{tool.fields.keys.map { item[_1] }.join("\n   ")}" }.join("\n"), urls]
+      text = truncate(items.each_with_index.map { |item, i| "#{i + 1}. #{tool.fields.keys.map { item[_1] }.join("\n   ")}" }.join("\n"),
+                      HTTPToolset::MAX_RESULT_CHARS)
+      urls = items.flat_map { |item| fields.filter_map { URLs.normalize(item[_1].to_s) } }.select { text.include?(_1) }
+      [text, urls]
     end
 
     # What the job may open with web_fetch: what its task kept, or at first

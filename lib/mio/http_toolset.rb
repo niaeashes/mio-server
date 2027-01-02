@@ -37,6 +37,9 @@ module Mio
     PLACEHOLDER = /\A\{\{args\.([a-z0-9_]+)\}\}\z/
     TYPES = { "string" => String, "integer" => Integer, "number" => Numeric, "boolean" => [TrueClass, FalseClass] }.freeze
     MAX_RESPONSE_BYTES = 2_000_000
+    # How long what a toolset's tool gave may be, as a job is given it (and
+    # its record keeps it): an MCP toolset's, too (MCPToolset).
+    MAX_RESULT_CHARS = 8000
 
     # What a field of the reply is, beyond its value: url (a page the job
     # may open next) or title (that page's title).

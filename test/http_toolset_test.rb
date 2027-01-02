@@ -161,6 +161,26 @@ class HTTPToolsetTest < Minitest::Test
     assert_includes tools.call("forecast", {}, { mindset: WEB_READING, task_id: task["id"] }), "unknown tool"
   end
 
+  # What a tool gave is cut as an MCP tool's text is; what was cut opens
+  # nothing.
+  def test_what_a_tool_gave_is_cut_to_the_toolsets_limit
+    tool = definition["tools"].first.merge("response" => { "fields" => { "page" => { "from" => "page", "kind" => "url" },
+                                                                          "note" => "note" } })
+    d = H.new(definition("tools" => [tool]))
+    client = Struct.new(:definition) do
+      def call(*) = Array.new(200) { |i| { "page" => "https://open.example/#{i}", "note" => "x" * 100 } }
+    end.new(d)
+    mindset = Mio::Mindsets::Mindset.new(name: "m", tools: %w[web_fetch], toolsets: [d.toolset])
+    db = Mio::DB.new(":memory:")
+    task = db.add_task(content: { "question" => "q", "urls" => [] })
+    out = web_tools(db, clients: { "weather" => client }).call("forecast", {}, { mindset: mindset, task_id: task["id"] })
+    assert_operator out.length, :<, H::MAX_RESULT_CHARS + 200
+    allowed = db.task(task["id"]).dig("state", "allowed")
+    assert_includes allowed, "https://open.example/0"
+    refute_includes allowed, "https://open.example/199" # cut off: not shown, not opened
+    assert(allowed.all? { out.include?(_1) })
+  end
+
   # The recipe web-research's definition named name.
   def from_recipe(name)
     text = Mio::Recipes.read("web-research").scan(/```yaml\n(.*?)```/m).flatten.find { _1.start_with?("name: #{name}\n") }

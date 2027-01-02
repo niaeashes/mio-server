@@ -201,7 +201,8 @@ module Mio
         held = declassify_hold(context, Tools.leaves(arguments), to: "#{tool} of the toolset #{name} (#{d.origin})") and return held
       end
       out = d.client(credentials: @credentials).call(tool, arguments)
-      taken_in(context, "Called #{tool} of #{name}", out.is_a?(String) ? out : JSON.pretty_generate(out), source: "#{name} #{tool}",
+      out = truncate(out.is_a?(String) ? out : JSON.pretty_generate(out), HTTPToolset::MAX_RESULT_CHARS) # as a job is given it
+      taken_in(context, "Called #{tool} of #{name}", out, source: "#{name} #{tool}",
                from: "#{tool} of the toolset #{name}", tried: { "toolset" => name, "tool" => tool })
     rescue StandardError => e
       what = tool.to_s.empty? ? "Listing the tools of #{name}" : "Calling #{tool} of #{name}"
