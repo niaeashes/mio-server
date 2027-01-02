@@ -31,7 +31,8 @@ module Mio
     # declined, why); fields: values by name (an option chosen, say);
     # declined: they will not give what was asked. Which call it is for is
     # not in it: that is the giver's to say (answer_task's call, the call
-    # whose button was pressed).
+    # whose button was pressed). It is read in one form by Records.response,
+    # as a record keeps it; this is how a model is to give one (answer_task).
     RESPONSE_SCHEMA = {
       type: "object",
       properties: {
@@ -40,18 +41,6 @@ module Mio
         declined: { type: "boolean", description: "They will not answer, or want it stopped (optional)" },
       },
     }.freeze
-
-    # A Response as a Hash with every part ({body, fields, declined}), or
-    # nil: not one, or nothing in it.
-    def self.response(value)
-      value = (JSON.parse(value) rescue nil) if value.is_a?(String)
-      return nil unless value.is_a?(Hash)
-      fields = value["fields"]
-      fields = (JSON.parse(fields) rescue nil) if fields.is_a?(String)
-      out = { "body" => value["body"].to_s.strip, "fields" => fields.is_a?(Hash) ? fields : {},
-              "declined" => [true, "true"].include?(value["declined"]) }
-      out["body"].empty? && out["fields"].empty? && !out["declined"] ? nil : out
-    end
 
     # The labels of a result's second part (docs/writing-guide.md): what to
     # tell the users of it and what not. FOR_USERS in a result the chat
