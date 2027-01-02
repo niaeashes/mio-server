@@ -46,12 +46,12 @@ module Mio
     def endorse_answer(call_id, choice, text: nil, speaker_name: nil, user_id: nil)
       raise ArgumentError, "choice must be one of #{ENDORSE_CHOICES.join(", ")}" unless ENDORSE_CHOICES.include?(choice)
       text = text.to_s.strip
-      raise ArgumentError, "text is empty: give what is to be taken in in its place" if choice == "rewrite" && text.empty?
       answer_waiting(call_id, ENDORSE, { "fields" => { "choice" => choice } }, "no call waits for a choice on what it took in",
                      speaker_name:, user_id:) do |call, asked|
         offered = Array(asked["choices"])
         raise ArgumentError, "choice must be one of #{offered.join(", ")}" unless offered.include?(choice)
         next unless choice == "rewrite"
+        raise ArgumentError, "text is empty: give what is to be taken in in its place" if text.empty?
         context = { session: call["session_id"], call_id: call["id"] }
         kept = memo(context)
         remember(context, kept.merge("endorse" => kept["endorse"].merge("rewritten" => text)))
@@ -106,11 +106,12 @@ module Mio
     # What the app shows while a held call waits (Tool's request): what was
     # found (why), where the text came from (from), the text, and what may
     # be chosen. For a whole task (endorse_task: scope task), also each of
-    # its texts (texts).
+    # its texts (texts), which are kept alone: text is them joined.
     def endorse_request(context)
       held = memo(context)&.dig("endorse")
       return nil unless held && !endorse_response(context[:call_id])
-      { "kind" => ENDORSE, "found" => held["why"], "from" => held["from"], "text" => held["text"],
+      text = held["texts"] ? held["texts"].join("\n\n") : held["text"]
+      { "kind" => ENDORSE, "found" => held["why"], "from" => held["from"], "text" => text,
         "choices" => held["choices"] || ENDORSE_CHOICES, "scope" => held["scope"], "texts" => held["texts"] }.compact
     end
 

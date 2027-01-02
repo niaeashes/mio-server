@@ -66,7 +66,8 @@ module Mio
     # endorse with scope task, whose texts are everything in the task (for
     # endorse, text is them joined). Its choices are drop / accept only
     # (POST /api/endorse refuses rewrite with 400); declassify's is
-    # answered as before.
+    # answered as before. Its event (declassify_asked, endorse_asked) has
+    # scope task in its body too.
     API_VERSION = 13
     MIN_APP_API = 1
 
