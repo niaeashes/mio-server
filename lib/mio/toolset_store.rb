@@ -106,21 +106,28 @@ module Mio
         d
       end
 
-      # Lists an active MCP toolset's tools from its server and pins them in
-      # its file (MCPToolset). credentials: a Credentials::Store, for one
-      # that needs one. Returns the MCPToolset, or raises Error. A ready one
-      # whose tools came back changed is pending again: what was tried is
-      # not what is there now.
-      def pin_tools(name, credentials: nil)
+      # Lists an active MCP toolset's tools from its server, without
+      # pinning them: [the MCPToolset as it would be with them, the tools as
+      # the file would pin them (pin_tools' tools:)]. credentials: a
+      # Credentials::Store, for one that needs one. Raises Error.
+      def list_tools(name, credentials: nil)
         data = parse("active", name) or raise Error, "no active toolset named #{name}"
         d = build(data)
         raise Error, "#{name} is not an MCP toolset" unless d.is_a?(MCPToolset)
         tools = MCPToolset.pinned(d.client(credentials: credentials).list_tools)
+        [with_tools(name, data, tools), tools]
+      end
+
+      # Pins an active MCP toolset's tools in its file (MCPToolset): tools,
+      # as list_tools gave them, or else listed from its server now. Returns
+      # the MCPToolset, or raises Error. A ready one whose tools changed is
+      # pending again: what was tried is not what is there now.
+      def pin_tools(name, credentials: nil, tools: nil)
+        tools ||= list_tools(name, credentials: credentials).last
+        data = parse("active", name) or raise Error, "no active toolset named #{name}"
+        d = with_tools(name, data, tools)
         changed = tools != data["tools"]
         data = data.merge("tools" => tools)
-        d = build(data)
-        clash = active_all.reject { _1.name == name }.flat_map { _1.tools.keys } & d.tools.keys
-        raise Error, "tools already given by another toolset: #{clash.join(", ")}" unless clash.empty?
         if changed && data["status"] == "ready"
           data = data.merge("status" => "pending", "pending" => TOOLS_CHANGED, "status_at" => @clock.call.iso8601)
         end
@@ -153,6 +160,16 @@ module Mio
       end
 
       private
+
+      # The MCP toolset of this file (data) with these tools, checked, also
+      # against the other active toolsets' tool names.
+      def with_tools(name, data, tools)
+        d = build(data.merge("tools" => tools))
+        raise Error, "#{name} is not an MCP toolset" unless d.is_a?(MCPToolset)
+        clash = active_all.reject { _1.name == name }.flat_map { _1.tools.keys } & d.tools.keys
+        raise Error, "tools already given by another toolset: #{clash.join(", ")}" unless clash.empty?
+        d
+      end
 
       # The status of an active one written anew: pending, saying it was
       # saved again, when one of the name was there; else none (not tried).

@@ -8,14 +8,15 @@ module Mio
   # definition (type: mcp; a file in the user's toolsets, HTTPToolset::Store).
   #
   # Its tools are pinned in the file: listed from the server (tools/list)
-  # when the toolset is tried without a tool (Tools#try_toolset calls
-  # Store#pin_tools), and only those are offered and called. A server
+  # when the toolset is tried without a tool (Tools#try_toolset:
+  # Store#list_tools), and pinned once that listing is taken in
+  # (Store#pin_tools); only those are offered and called. A server
   # that changes its tools later changes nothing here until they are
   # pinned again. The server's url, the credential's header and the ops
   # are the file's, as for an HTTP toolset; what comes back is always
   # untrusted, and so are the descriptions and parameter schemas pinned
   # from it: try_toolset lists both, whole, for Endorse to judge before
-  # the job may say the toolset works.
+  # they are pinned.
   class MCPToolset
     class Error < HTTPToolset::Error; end
 
