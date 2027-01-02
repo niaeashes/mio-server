@@ -12,63 +12,12 @@ module Mio
   # GET /health needs no sign-in either: a monitor or a reverse proxy asks
   # it to see that the server is up (it tells nothing else).
   class App
-    # The API level, for apps released separately from the server.
-    # API_VERSION goes up by one when the API changes in a way an app sees;
-    # what changed is listed below. Nothing is kept for older apps: an app
-    # follows the server. MIN_APP_API stays at 1, so no app is told to
-    # update.
-    # 2: the chat is the record (GET /api/records, SSE record); messages and
-    # their kinds are gone.
-    # 3: Mindsets are made, changed and removed by the user
-    # (/api/mindsets/<name>); there are no proposals of them any more. A
-    # record has no origin nor silent (see records_json), a task no origin.
-    # 4: the chat may ask the users to choose (an ask_choice call with no
-    # result yet); POST /api/choices answers it.
-    # 5: a Mindset and an active toolset have a status (ready / pending, and
-    # why: pending); a key asked for can be declined (POST
-    # /api/credentials/<name>/decline), and its state may be declined.
-    # 6: there are no jobs to show any more (they are in memory only):
-    # GET /api/status gives tasks (the latest, each with what its session's
-    # inferences add up to) instead of jobs, and its chat no job; a record
-    # and a log line have no job_id; a session in /api/logs is of kind chat
-    # or task.
-    # 7: every id (a record's, a session's, a task's, a log line's...) is a
-    # UUIDv7 string, not a number; after= / before= / session= take them.
-    # 8: a choice (POST /api/choices) is kept as a user record with no
-    # content, the choice in hidden_from_models ({call, response: {fields:
-    # {option}}}: a Response, Records.response), and that is the record given
-    # back; the ask_choice call gets its result later, when the chat goes
-    # on (a tool record, as before). A key is no longer declined in the app
-    # (POST /api/credentials/<name>/decline is gone: the users say so in
-    # the chat), and a credential's status is none / requested / set /
-    # expired (no revoked nor declined); requested means a task waits for
-    # it now. A value can be entered for any declared credential, asked for
-    # or not.
-    # 9: what a waiting call asks the users for is read by its id (GET
-    # /api/asking/<tool_call_id>: {kind, ...}), and the calls that ask now
-    # are listed (GET /api/asking): choice (ask_choice), question
-    # (ask_user), credential (request_credential).
-    # 10: those are requests: GET /api/requests/<tool_call_id> gives
-    # {request: {tool_call_id, task, kind, ...}} and GET /api/requests
-    # gives {requests: [...]}. /api/asking is gone.
-    # 11: a call may ask leave to send something outside (kind declassify:
-    # {found, to, texts}); POST /api/declassify {tool_call_id, allow}
-    # answers it, kept as a user record with no content in the chat, as a
-    # choice is. An event of kind declassify_asked says one asks.
-    # 12: a call may ask what to do with what it took in from outside that
-    # reads as instructions to a model (kind endorse: {found, from, text,
-    # choices}); POST /api/endorse {tool_call_id, choice: drop / rewrite /
-    # accept, text: with rewrite, what is taken in in its place} answers
-    # it, kept as the choice is (the text only with the call). An event of
-    # kind endorse_asked says one asks.
-    # 13: a task's job may have the users judge the whole task
-    # (declassify_task, endorse_task): a request of kind declassify or
-    # endorse with scope task, whose texts are everything in the task (for
-    # endorse, text is them joined). Its choices are drop / accept only
-    # (POST /api/endorse refuses rewrite with 400); declassify's is
-    # answered as before. Its event (declassify_asked, endorse_asked) has
-    # scope task in its body too.
-    API_VERSION = 13
+    # The API level, for apps released separately from the server. No app
+    # is released yet, so it stays at 1 however the API changes: nothing is
+    # kept for older apps, and an app follows the server. Once one is
+    # released, it goes up by one when the API changes in a way an app
+    # sees. MIN_APP_API stays at 1, so no app is told to update.
+    API_VERSION = 1
     MIN_APP_API = 1
 
     MAX_MESSAGE_CHARS = 4000
