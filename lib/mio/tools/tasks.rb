@@ -234,7 +234,7 @@ module Mio
     # made in a job counts: its record is where the answer is.
     def answer_task(args, context)
       return "Error: answer_task works only in the chat" unless self.class.chat?(context) && context[:call_id]
-      response = Tools.response(args["response"]) or return "Error: response is empty: give their answer in its body"
+      response = Records.response(args["response"]) or return "Error: response is empty: give their answer in its body"
       given = ID.parse(args["call"]) or
         return "Error: call: the ID of the call that asks, as the event shows it (such as #3f9a2c1e)"
       not_waiting = "Error: no call ##{ID.short(given)} waits for an answer (get_task shows how a task stands); the answer went nowhere.\n" +
@@ -384,7 +384,7 @@ module Mio
       return nil unless call_id && after
       @db.chat_calls("answer_task", after: after).find do |c|
         args = c.dig("function", "arguments")
-        next false unless args.is_a?(Hash) && Tools.response(args["response"])
+        next false unless args.is_a?(Hash) && Records.response(args["response"])
         (given = ID.parse(args["call"])) && named_call?(call_id, given)
       end
     end
@@ -392,7 +392,7 @@ module Mio
     # The Response of that call (answering_call), or nil.
     def answer_given(call_id, after:)
       call = answering_call(call_id, after: after) or return nil
-      Tools.response(call.dig("function", "arguments", "response"))
+      Records.response(call.dig("function", "arguments", "response"))
     end
   end
 end
