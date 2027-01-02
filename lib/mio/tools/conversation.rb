@@ -5,6 +5,8 @@ module Mio
     # from, waited on (ask_choice).
 
     MAX_OPTIONS = 6
+    # What an ask_choice asks the users (Tool's request: its kind).
+    CHOICE = "choice"
     OPTION_NAME = /\A[a-z0-9][a-z0-9_-]{0,39}\z/
 
     # The result of an ask_choice the users answered by writing instead
@@ -81,7 +83,7 @@ module Mio
     end
 
     # It waits until the users answer it, the first way they do after it:
-    # their choice (Chats#choose keeps it in the chat) is its result; a
+    # their choice (choice_answer keeps it in the chat) is its result; a
     # message they wrote closes it instead (NOT_CHOSEN).
     def choice_resumed(context)
       r = self.class.answer_after(context[:records], { "id" => context[:call_id], "since" => context[:since] })
@@ -97,8 +99,23 @@ module Mio
     # them; POST /api/choices answers it.
     def choice_request(args, context)
       return nil if self.class.answered_after?(context[:records], { "id" => context[:call_id], "since" => context[:since] })
-      { "kind" => "choice", "question" => args["question"].to_s, "options" => args["options"], "recommended" => args["recommended"],
+      { "kind" => CHOICE, "question" => args["question"].to_s, "options" => args["options"], "recommended" => args["recommended"],
         "why" => args["why"] }.compact
+    end
+
+    # The users choose for the chat's ask_choice (POST /api/choices):
+    # choice, the name of one of its options. Kept in the chat as what they
+    # did (Chats#respond), and the chat is woken; the call's result is
+    # choice_resumed's. Only the chat alive now is waited on. Returns the
+    # record; NoOption for a name it did not give, NotWaiting when the chat
+    # does not wait for this choice (now).
+    def choice_answer(call_id, choice, speaker_name: nil, user_id: nil)
+      why = "the chat is not waiting for this choice"
+      answer_waiting(call_id.to_s, CHOICE, { "fields" => { "option" => choice.to_s } }, why, speaker_name:, user_id:) do |call, asked|
+        raise NotWaiting, why unless call["session_id"] == @chats.current
+        names = Array(asked["options"]).filter_map { _1["name"] if _1.is_a?(Hash) }
+        raise NoOption, "there is no option #{choice.to_s.inspect}" unless names.include?(choice.to_s)
+      end
     end
 
     # What answers an ask_choice call (open_calls' {id, since}) in the

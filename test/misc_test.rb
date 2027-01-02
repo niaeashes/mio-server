@@ -81,7 +81,10 @@ class MiscTest < Minitest::Test
   def test_post_choice_answers_the_chats_ask_choice
     db = Mio::DB.new(":memory:")
     worker = Struct.new(:woken) { def wake = self.woken = true; def publish_status; end }.new
-    app = signed_in_app(db: db, hub: Mio::Hub.new, worker: worker, persona: persona, tools: Mio::Tools.new(db: db))
+    # One chat for the App and the Tools, as Mio.boot makes it.
+    chats = Mio::Chats.new(db: db, sessions: Mio::Sessions.new(db: db), on_input: -> { worker.wake })
+    app = signed_in_app(db: db, hub: Mio::Hub.new, worker: worker, persona: persona, chats: chats,
+                        tools: Mio::Tools.new(db: db, chats: chats))
     post = lambda do |path, body|
       status, _, res = app.call(Rack::MockRequest.env_for(path, method: "POST", input: JSON.generate(body)))
       [status, JSON.parse(res.join)]

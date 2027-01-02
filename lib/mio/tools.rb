@@ -25,6 +25,13 @@ module Mio
     # which may read more (a key in Secrets).
     AWAIT = Object.new.freeze
 
+    # What the users gave in their app for a call (choice_answer,
+    # declassify_answer, endorse_answer) that does not wait for it now: no
+    # such call, it has its answer, or it asks something else.
+    class NotWaiting < StandardError; end
+    # A choice that is not one of the options the call gave.
+    class NoOption < NotWaiting; end
+
     # A Response: what the users gave a call that waited for them, in one
     # form whatever gave it, so the waiting tool's resume reads it without
     # knowing who or what gave it. body: what they said, as text (with
@@ -199,6 +206,22 @@ module Mio
       raise ArgumentError, "tool #{tool.name}: request gave no kind" if out["kind"].to_s.empty?
       { "tool_call_id" => call["id"], "task" => context[:task_id], "kind" => out["kind"].to_s }
         .merge(out.except("tool_call_id", "task", "kind"))
+    end
+
+    # The users' answer (a Response) to the call of this id, kept in the
+    # chat (Chats#respond) only if, as it is kept, the call asks them this
+    # (its request's kind): checked under the chat's lock, so a second
+    # answer given at the same time is refused. The block, given the call
+    # and what it asks, runs there too, before the answer is kept (it may
+    # refuse with NotWaiting). Else NotWaiting, why.
+    def answer_waiting(call_id, kind, response, why, speaker_name: nil, user_id: nil)
+      raise NotWaiting, "the chat is not available" unless @chats
+      call = @db.tool_call(call_id) or raise NotWaiting, why
+      @chats.respond(call, response, speaker_name:, user_id:) do
+        asked = request(call_id)
+        raise NotWaiting, why unless asked&.dig("kind") == kind
+        yield(call, asked) if block_given?
+      end
     end
 
     # The Mindset the task runs with, or nil (none yet, or gone).

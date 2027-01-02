@@ -36,7 +36,7 @@ module Mio
     # UUIDv7 string, not a number; after= / before= / session= take them.
     # 8: a choice (POST /api/choices) is kept as a user record with no
     # content, the choice in hidden_from_models ({call, response: {fields:
-    # {option}}}: a Response, Tools.response), and that is the record given
+    # {option}}}: a Response, Records.response), and that is the record given
     # back; the ask_choice call gets its result later, when the chat goes
     # on (a tool record, as before). A key is no longer declined in the app
     # (POST /api/credentials/<name>/decline is gone: the users say so in
@@ -462,11 +462,12 @@ module Mio
     def post_choice(req, me)
       body = (JSON.parse(req.body.read) rescue nil)
       return json({ error: "bad request" }, 400) unless body.is_a?(Hash)
-      rec = @chats.choose(body["tool_call_id"], body["choice"], user_id: me[:user_id], speaker_name: me[:name])
+      return json({ error: "not found" }, 404) unless @tools
+      rec = @tools.choice_answer(body["tool_call_id"], body["choice"], speaker_name: me[:name], user_id: me[:user_id])
       @worker.publish_status
       json({ record: Records.json(rec) }, 201)
-    rescue Chats::Error => e
-      json({ error: e.message }, e.is_a?(Chats::NoOption) ? 422 : 409)
+    rescue Tools::NotWaiting => e
+      json({ error: e.message }, e.is_a?(Tools::NoOption) ? 422 : 409)
     end
 
     def post_declassify(req, me)
@@ -477,7 +478,7 @@ module Mio
                                      speaker_name: me[:name], user_id: me[:user_id])
       @worker&.publish_status
       json({ record: Records.json(rec) }, 201)
-    rescue Chats::Error => e
+    rescue Tools::NotWaiting => e
       json({ error: e.message }, 409)
     end
 
@@ -492,7 +493,7 @@ module Mio
       json({ record: Records.json(rec) }, 201)
     rescue ArgumentError => e
       json({ error: e.message }, 400)
-    rescue Chats::Error => e
+    rescue Tools::NotWaiting => e
       json({ error: e.message }, 409)
     end
 

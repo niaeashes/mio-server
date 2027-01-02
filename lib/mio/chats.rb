@@ -19,8 +19,6 @@ module Mio
   # (Agent#deliver_events) and is given as the result of fetch_events.
   class Chats
     class Error < StandardError; end
-    # A choice that is not one of the options.
-    class NoOption < Error; end
 
     attr_writer :on_input
 
@@ -89,46 +87,24 @@ module Mio
       event
     end
 
-    # The users choose for the chat's ask_choice (the call the chat waits
-    # on: Records.waiting_call, that they have neither written nor chosen
-    # after): that they did is kept in the chat as a user record with
-    # nothing said (Records.act?), and the chat is woken. The call's result
-    # is its tool's to give from it (Tools#choice_resumed). choice: the
-    # name of one of its options. Returns the record; Error when the chat
-    # is not waiting for this call, or there is no such option.
-    def choose(tool_call_id, choice, user_id: nil, speaker_name: nil)
-      rec = @mutex.synchronize do
-        session = current or raise Error, "the chat is not waiting for a choice"
-        records = @db.session_records([session])
-        call = Records.waiting_call(records)
-        call = nil unless call && call["id"] == tool_call_id.to_s && call.dig("function", "name") == "ask_choice"
-        raise Error, "the chat is not waiting for this choice" unless call && !Tools.answered_after?(records, call)
-        names = Array(call.dig("function", "arguments", "options")).filter_map { _1["name"] if _1.is_a?(Hash) }
-        raise NoOption, "there is no option #{choice.to_s.inspect}" unless names.include?(choice.to_s)
-        r = @db.add_record(session_id: session, role: "user", content: "", user_id: user_id, speaker_name: speaker_name,
-                           hidden_from_models: { "call" => call["id"], "response" => { "fields" => { "option" => choice.to_s } } })
-        @db.jobs.wake(session, chat: true)
-        r
-      end
-      @logger&.info("choice #{tool_call_id}: #{choice} by #{speaker_name}")
-      publish(rec)
-      @on_input.call
-      rec
-    end
-
     # What the users did for a call that waits for them, a task's or the
-    # chat's (not ask_choice: choose), as its tool allowed it
-    # (Tools#declassify_answer, Tools#endorse_answer): kept in the chat as
+    # chat's, as its tool allowed it (Tools#choice_answer,
+    # Tools#declassify_answer, Tools#endorse_answer): kept in the chat as
     # a user record with nothing said (Records.act?): in the call's own
     # session when it is the chat's, else in the chat alive now. The
     # call's session is woken; its result is its tool's resume's to give.
     # call: as DB#tool_call gives it.
-    # response: a Response (Tools.response). Returns the record.
+    # response: a Response (Records.response). The block, when given, is
+    # the tool's check that the call still waits for this: it runs under
+    # the chat's lock, just before the record is kept, so of two answers
+    # given at once the second is checked against the first (it raises to
+    # refuse). Returns the record.
     def respond(call, response, speaker_name: nil, user_id: nil)
       raise Error, "there is no such call" unless call
       session = call["session_id"]
       chat = @db.chat_session?(session)
       rec = @mutex.synchronize do
+        yield if block_given?
         r = @db.add_record(session_id: chat ? session : open, role: "user", content: "", speaker_name: speaker_name, user_id: user_id,
                            hidden_from_models: { "call" => call["id"], "response" => response })
         @db.jobs.wake(session, chat: chat)
