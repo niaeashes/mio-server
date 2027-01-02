@@ -25,24 +25,32 @@ module Mio
     # its model. What they chose is kept in the chat (Chats#respond), what
     # they wrote only in the call's memo; the call's resume reads both. The
     # audit (endorse_call) says what was decided, never what the text was.
+    # endorse_task asks the users in the same way, for the whole task
+    # (Tools#judge_task): the same request (kind endorse, scope task) and
+    # answer, with drop and accept only.
 
     # What a held call asks the users (Tool's request: its kind).
     ENDORSE = "endorse"
-    # What the users may choose for it.
+    # What the users may choose for it. For a whole task (endorse_task),
+    # only drop and accept (Tools::TASK_ENDORSE_CHOICES): its request says
+    # which (choices).
     ENDORSE_CHOICES = %w[drop rewrite accept].freeze
 
     # The users answer a held call (its id), as their app gives it: choice,
-    # one of ENDORSE_CHOICES; text, what they wrote in its place (rewrite).
-    # The choice is kept in the chat as what they did (Chats#respond), the
-    # text in the call's memo, and the call's job is woken; its resume tells
-    # the rest. Returns the record; ArgumentError for a choice it does not
-    # take, NotWaiting when the call does not wait for this (now).
+    # one of ENDORSE_CHOICES that the call offers; text, what they wrote in
+    # its place (rewrite). The choice is kept in the chat as what they did
+    # (Chats#respond), the text in the call's memo, and the call's job is
+    # woken; its resume tells the rest. Returns the record; ArgumentError
+    # for a choice it does not take, NotWaiting when the call does not wait
+    # for this (now).
     def endorse_answer(call_id, choice, text: nil, speaker_name: nil, user_id: nil)
       raise ArgumentError, "choice must be one of #{ENDORSE_CHOICES.join(", ")}" unless ENDORSE_CHOICES.include?(choice)
       text = text.to_s.strip
       raise ArgumentError, "text is empty: give what is to be taken in in its place" if choice == "rewrite" && text.empty?
       answer_waiting(call_id, ENDORSE, { "fields" => { "choice" => choice } }, "no call waits for a choice on what it took in",
-                     speaker_name:, user_id:) do |call|
+                     speaker_name:, user_id:) do |call, asked|
+        offered = Array(asked["choices"])
+        raise ArgumentError, "choice must be one of #{offered.join(", ")}" unless offered.include?(choice)
         next unless choice == "rewrite"
         context = { session: call["session_id"], call_id: call["id"] }
         kept = memo(context)
@@ -97,11 +105,13 @@ module Mio
 
     # What the app shows while a held call waits (Tool's request): what was
     # found (why), where the text came from (from), the text, and what may
-    # be chosen.
+    # be chosen. For a whole task (endorse_task: scope task), also each of
+    # its texts (texts).
     def endorse_request(context)
       held = memo(context)&.dig("endorse")
       return nil unless held && !endorse_response(context[:call_id])
-      { "kind" => ENDORSE, "found" => held["why"], "from" => held["from"], "text" => held["text"], "choices" => ENDORSE_CHOICES }
+      { "kind" => ENDORSE, "found" => held["why"], "from" => held["from"], "text" => held["text"],
+        "choices" => held["choices"] || ENDORSE_CHOICES, "scope" => held["scope"], "texts" => held["texts"] }.compact
     end
 
     # What the users chose for the call's text (a Response with a choice),

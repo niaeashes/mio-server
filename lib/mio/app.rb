@@ -61,7 +61,13 @@ module Mio
     # accept, text: with rewrite, what is taken in in its place} answers
     # it, kept as the choice is (the text only with the call). An event of
     # kind endorse_asked says one asks.
-    API_VERSION = 12
+    # 13: a task's job may have the users judge the whole task
+    # (declassify_task, endorse_task): a request of kind declassify or
+    # endorse with scope task, whose texts are everything in the task (for
+    # endorse, text is them joined). Its choices are drop / accept only
+    # (POST /api/endorse refuses rewrite with 400); declassify's is
+    # answered as before.
+    API_VERSION = 13
     MIN_APP_API = 1
 
     MAX_MESSAGE_CHARS = 4000

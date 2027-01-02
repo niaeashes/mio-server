@@ -20,7 +20,9 @@ module Mio
   # - llm_denied: no endpoint in llms may be given what a job holds, and
   #   it was stopped before anything was sent (Agent#endpoint).
   # - declassify / endorse: whether a whole task may cross / be taken in
-  #   (Tasks.declassify, Tasks.endorse).
+  #   (Tasks.declassify, Tasks.endorse), and who judged it (by: rules, or
+  #   users when the rules found something and they were asked:
+  #   Tools#judge_task). The attribute_changed that follows says by too.
   # - declassify_call: a tool's own check of what one call would send
   #   outside found something (Tools#declassify_hold): what kind of thing
   #   (Privacy#match), and the decision: held (the users are asked),
