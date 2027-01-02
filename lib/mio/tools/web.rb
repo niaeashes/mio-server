@@ -34,26 +34,30 @@ module Mio
     # sees of it and what it does (ops) are its file's; a call goes to the
     # toolset's client (clients), once what it sends (its arguments) is
     # checked (declassify_hold), and what comes back is checked before it
-    # is given (endorse_hold).
+    # is given (endorse_hold). Leave to send is for where it goes as the
+    # users were shown it (toolset_to, with the origin): sent where the
+    # file says now, it is sent only if that is still there.
     def self.toolset_tool(set, name)
       fn = set.definitions.map { _1[:function] }.find { _1[:name] == name } || {}
-      to = "#{name} of the toolset #{set.name}"
       Tool.build(name, status: "Using a tool", description: fn[:description].to_s, parameters: fn[:parameters] || Tool::NO_PARAMETERS,
                        ops: set.ops,
                        resume: ->(args, context) {
                          endorse_resumed(context) { |text, kept, rewritten| taken_from_toolset(context, text, kept, rewritten) } ||
-                           declassify_resumed(context, Tools.leaves(args)) { toolset_call(set.name, name, args, context) }
+                           declassify_resumed(context, Tools.leaves(args), to: toolset_to(set.name, name)) {
+                             toolset_call(set.name, name, args, context)
+                           }
                        },
                        request: ->(_args, context) { endorse_request(context) || declassify_request(context) }) do |args, context|
-        declassify_hold(context, Tools.leaves(args), to: to) || toolset_call(set.name, name, args, context)
+        declassify_hold(context, Tools.leaves(args), to: toolset_to(set.name, name)) || toolset_call(set.name, name, args, context)
       end
     end
 
     # The strings in a call's arguments, at any depth (what it would send),
-    # in order; other values as JSON gives them.
+    # in order, an object's keys too (they are sent as well); other values
+    # as JSON gives them.
     def self.leaves(value)
       case value
-      when Hash then value.values.flat_map { leaves(_1) }
+      when Hash then value.flat_map { |k, v| [k.to_s, *leaves(v)] }
       when Array then value.flat_map { leaves(_1) }
       when String then [value]
       when nil then []
@@ -86,8 +90,9 @@ module Mio
       fetch_failed(message)
     end
 
-    # A page as web_fetch gives it.
-    def fetched(url, text) = "URL: #{url}\n\n#{text}"
+    # A page as web_fetch gives it: in an envelope (Endorse), as all that
+    # is taken in from outside.
+    def fetched(url, text) = "URL: #{url}\n\n#{Endorse.envelope(text, source: url)}"
 
     def fetch_failed(message) = "Error: fetching the page failed (#{message})"
 
@@ -102,7 +107,15 @@ module Mio
     def taken_from_toolset(context, text, kept, rewritten)
       return "Error: #{text}" if kept["failed"]
       allow_urls(context, rewritten ? URLs.extract(text) : Array(kept["urls"]))
-      text
+      Endorse.envelope(text, source: kept["source"] || "the toolset")
+    end
+
+    # Where a call of the tool name of the toolset named set goes, as the
+    # users read it when asked for leave: with the origin its client sends
+    # to now.
+    def toolset_to(set, name)
+      origin = @clients[set]&.definition&.origin
+      "#{name} of the toolset #{set}#{" (#{origin})" if origin}"
     end
 
     # A tool of the toolset named set, by its client (HTTPToolset::Client,
@@ -110,9 +123,11 @@ module Mio
     def toolset_call(set, name, args, context)
       client = @clients[set] or return "Error: #{name} is not available"
       text, urls = client.is_a?(MCPToolset::Client) ? mcp_tool(client, name, args) : http_tool(client, name, args)
-      held = endorse_hold(context, text, from: "#{name} of the toolset #{set}", kept: { "urls" => urls }) and return held
+      source = "#{set} #{name}"
+      held = endorse_hold(context, text, from: "#{name} of the toolset #{set}", kept: { "urls" => urls, "source" => source }) and
+        return held
       allow_urls(context, urls)
-      text
+      Endorse.envelope(text, source: source)
     rescue HTTPToolset::Error => e
       # What went wrong may quote the server (an MCP tool's error): it is
       # checked as what came back is.

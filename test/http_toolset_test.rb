@@ -152,7 +152,7 @@ class HTTPToolsetTest < Minitest::Test
     task = db.add_task(content: { "question" => "q", "urls" => [] })
     context = { mindset: mindset, task_id: task["id"] }
     assert_equal "Using a tool", mindset.tool("forecast").status
-    assert_equal "1. Tokyo\n   https://open.example/a\n   see https://other.example/b", tools.call("forecast", {}, context)
+    assert_equal "1. Tokyo\n   https://open.example/a\n   see https://other.example/b", unwrapped(tools.call("forecast", {}, context))
     assert_equal ["https://open.example/a"], db.task(task["id"]).dig("state", "allowed") # kept on the task
     assert_includes tools.call("web_fetch", { "url" => "https://other.example/b" }, context), "cannot be fetched"
     assert_includes tools.call("web_fetch", { "url" => "https://open.example/a" }, context), "This is the body."

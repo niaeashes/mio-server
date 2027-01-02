@@ -77,7 +77,7 @@ class DeclassifyCallTest < Minitest::Test
     status, body = get("/api/requests/#{call["id"]}")
     assert_equal 200, status
     asked = body["request"]
-    assert_equal ["declassify", @task["id"], "web_search of the toolset tavily", ["#{TERM} Taro school"]],
+    assert_equal ["declassify", @task["id"], "web_search of the toolset tavily (https://api.tavily.com)", ["query", "#{TERM} Taro school"]],
                  asked.values_at("kind", "task", "to", "texts")
     assert_includes asked["found"], TERM.downcase
     assert_equal [{ "task" => @task["id"] }], @db.events.map { _1["body"] }
@@ -108,7 +108,7 @@ class DeclassifyCallTest < Minitest::Test
 
     llm = run_job(answer("Could not find it."))
     assert_equal [{ "query" => "#{TERM} Taro school" }], @search.sent
-    assert_equal "No results.", llm.requests.first[:messages].last["content"]
+    assert_equal "No results.", unwrapped(llm.requests.first[:messages].last["content"])
     assert_equal "done", @db.task(@task["id"])["status"]
     assert_equal %w[held allowed], audit.map { _1["decision"] }
     refute_match(/#{TERM}/i, JSON.generate(@db.audit))
@@ -123,6 +123,21 @@ class DeclassifyCallTest < Minitest::Test
     assert_match(/\ANot sent: .* they did not allow it/, llm.requests.first[:messages].last["content"])
     assert_equal %w[held refused], audit.map { _1["decision"] }
     assert_equal "done", @db.task(@task["id"])["status"]
+  end
+
+  # Leave is for the place the users were shown: if the toolset's file
+  # points elsewhere by the time the call goes on, nothing is sent.
+  def test_leave_is_for_where_it_was_to_go
+    start(tool_call("web_search", { "query" => "#{TERM} Taro school" }))
+    call = open_call
+    moved = Struct.new(:origin).new("https://elsewhere.example")
+    @search.define_singleton_method(:definition) { moved }
+    assert_equal 201, answer_leave(call["id"], true)[0]
+    llm = run_job(answer("It was not sent."))
+    assert_empty @search.sent
+    assert_equal "Not sent: where this call would send now is not where the users allowed.",
+                 llm.requests.first[:messages].last["content"]
+    assert_equal %w[held refused], audit.map { _1["decision"] }
   end
 
   # Two users answer at the same moment: the one kept first is the answer;
@@ -146,6 +161,12 @@ class DeclassifyCallTest < Minitest::Test
     assert_equal %w[task_finished], @db.events.map { _1["kind"] }
     assert_empty audit
     assert_equal "done", @db.task(@task["id"])["status"]
+  end
+
+  # An object's keys are sent as its values are, so they are checked too.
+  def test_what_is_checked_holds_the_keys_too
+    args = { "query" => "q", "filters" => { TERM => [1, { "near" => "x" }] } }
+    assert_equal ["query", "q", "filters", TERM, "1", "near", "x"], Mio::Tools.leaves(args)
   end
 
   # A URL a tool result gave is checked; one the user gave the task is theirs.
@@ -176,7 +197,7 @@ class DeclassifyCallTest < Minitest::Test
       id
     end
     id = held.()
-    assert_equal "No results.", @tools.resume("web_search", { "query" => TERM }, context.(id))
+    assert_equal "No results.", unwrapped(@tools.resume("web_search", { "query" => TERM }, context.(id)))
     assert_nil @tools.resume("web_search", { "query" => TERM }, context.(id)) # cut off as it sent: not again
     assert_equal 1, @search.sent.size
 
