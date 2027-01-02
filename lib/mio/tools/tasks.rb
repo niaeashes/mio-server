@@ -76,11 +76,18 @@ module Mio
     # task's Attribute refuses points to them.
     TASK_TOOLS = %w[declassify_task endorse_task].freeze
 
+    # Each judges the whole task by Declassify's / Endorse's rules; when
+    # they find something, the call waits for the users (judge_task), as a
+    # tool's own call does (declassify_hold, endorse_hold): they are shown
+    # everything in the task, in the app, and allow it or not.
     Tool.define "declassify_task", status: "Checking what may go outside",
       description: "Has everything in this task so far (what it was given, what came back to it, what you wrote) judged " \
                    "whether it may go outside. When it may, the task is no longer taken as holding the user's data " \
                    "(internal_read becomes declassified_read), and what that forbade, such as querying outside, can be done. " \
-                   "Use it when a call was refused because this task is in internal_read." do |_args, context|
+                   "It may wait for the users to judge it. " \
+                   "Use it when a call was refused because this task is in internal_read.",
+      resume: ->(_args, context) { task_judged(context, :declassify) },
+      request: ->(_args, context) { declassify_request(context) } do |_args, context|
       judge_task(context, :declassify)
     end
 
@@ -88,7 +95,10 @@ module Mio
       description: "Has everything in this task so far (what it was given, what came back to it, what you wrote) judged " \
                    "whether it may be taken in as checked. When it may, what came in from outside is endorsed " \
                    "(external_* becomes endorsed_*), and what that forbade, such as changing Mio's settings, can be done. " \
-                   "Use it when a call was refused because this task is in external_fetch or external_query." do |_args, context|
+                   "It may wait for the users to judge it. " \
+                   "Use it when a call was refused because this task is in external_fetch or external_query.",
+      resume: ->(_args, context) { task_judged(context, :endorse) },
+      request: ->(_args, context) { endorse_request(context) } do |_args, context|
       judge_task(context, :endorse)
     end
 
@@ -276,19 +286,70 @@ module Mio
     }.freeze
 
     # The whole task judged (Tasks.declassify, Tasks.endorse), as its job
-    # asked: what came of it, and what it may do now.
+    # asked: what came of it, and what it may do now. When the rules find
+    # something, the users judge it: everything in the task (Tasks.texts)
+    # is kept in the call's memo, as they are shown it, and the call waits
+    # (AWAIT) until they allow it or not in the app (declassify_answer,
+    # endorse_answer: accept or drop; a whole task is not rewritten). The
+    # chat hears only that a call waits for them (an event), as for a
+    # tool's own call; task_judged gives the rest. Outside a job (no call
+    # to wait on), the rules' refusal stands.
     def judge_task(context, how)
       task = task_of(context) or return "Error: this works only in a task's job"
       j = JUDGED.fetch(how)
       held = @db.task_attribute(task["id"]) & j[:from]
       return "Nothing to judge: this task is in none of #{j[:from].join(", ")}." if held.empty?
       why = how == :declassify ? Tasks.declassify(@db, task["id"], privacy: privacy) : Tasks.endorse(@db, task["id"])
+      return task_judgment(task, how, nil) unless why
+      return task_judgment(task, how, "#{why}, and there is no one to ask") unless context[:session] && context[:call_id] && @chats
+      texts = Tasks.texts(@db, task["id"])
+      asked = if how == :declassify
+                { "to" => TASK_SCOPE_TO, "texts" => texts }
+              else
+                { "from" => TASK_SCOPE_FROM, "text" => texts.join("\n\n"), "texts" => texts, "choices" => TASK_ENDORSE_CHOICES }
+              end
+      remember(context, { how.to_s => { "state" => "asked", "scope" => "task", "why" => why, **asked } })
+      @chats.post_event("#{how}_asked", { "task" => task["id"] }, call: context[:call_id])
+      AWAIT
+    end
+
+    # What the users are shown the texts are, for a whole task: where they
+    # would go (declassify), where they came from (endorse).
+    TASK_SCOPE_TO = "outside, by this task from now on (everything in it so far)"
+    TASK_SCOPE_FROM = "everything in this task so far"
+    # What they may choose for a whole task: allow it, or not.
+    TASK_ENDORSE_CHOICES = %w[drop accept].freeze
+
+    # A judge_task call as its job runs again: nil when it did not wait
+    # (cut off as it ran), AWAIT until the users answer. Then the whole task
+    # is judged by them, on what they were shown: the Attribute moves only
+    # when they allowed it and the task holds just that still.
+    def task_judged(context, how)
+      held = memo(context)&.dig(how.to_s) or return nil
+      return nil unless held["scope"] == "task"
+      task = task_of(context) or return nil
+      shown = Array(held["texts"])
+      why = if how == :declassify
+              r = declassify_response(context[:call_id]) or return AWAIT
+              Tasks.declassify(@db, task["id"], privacy: privacy, shown: shown, allowed: !r["declined"] && r.dig("fields", "allow") == true)
+            else
+              r = endorse_response(context[:call_id]) or return AWAIT
+              Tasks.endorse(@db, task["id"], shown: shown, allowed: r.dig("fields", "choice") == "accept")
+            end
+      task_judgment(task, how, why, by_users: true)
+    end
+
+    # What the job is told of the whole task's judgment (why: why not; nil,
+    # it was judged so).
+    def task_judgment(task, how, why, by_users: false)
+      j = JUDGED.fetch(how)
       if why
-        "Not judged so: #{why}. This task stays in #{held.join(", ")}: #{j[:lifts]} cannot be done. Go on without it, " \
+        stays = @db.task_attribute(task["id"]) & j[:from]
+        "Not judged so: #{why}. This task stays in #{stays.join(", ")}: #{j[:lifts]} cannot be done. Go on without it, " \
           "and say in your answer what could not be done and why."
       else
-        "Judged: everything in this task so far may #{j[:what]}. It is in #{j[:to]} now, and #{j[:lifts]} can be done. " \
-          "What comes in after this is judged anew."
+        "Judged: #{by_users ? "the users read everything in this task so far and let it" : "everything in this task so far may"} " \
+          "#{j[:what]}. It is in #{j[:to]} now, and #{j[:lifts]} can be done. What comes in after this is judged anew."
       end
     end
 

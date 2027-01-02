@@ -40,27 +40,47 @@ module Mio
     # Declassify's judgment of the whole task (texts): when it may cross,
     # internal_read becomes declassified_read. => why not, or nil when it
     # may. Judged and moved as one, so nothing that comes in meanwhile goes
-    # unjudged.
-    def self.declassify(db, task_id, privacy:)
-      db.atomically do
-        found, why = Declassify.judge(texts(db, task_id), privacy: privacy)
-        # What was found, never the text nor what of it was found.
-        Audit.record(db, "declassify", { "declassified" => why.nil?, "found" => found }, task: task_id)
-        change_attribute(db, task_id, "declassify") { Flow.declassify(_1) } unless why
-        why
-      end
+    # unjudged. By its rules; or, given shown (what the users were shown of
+    # the task: texts) and whether they allowed it, by the users (judged).
+    def self.declassify(db, task_id, privacy:, shown: nil, allowed: false)
+      judged(db, task_id, "declassify", shown, allowed) { Declassify.judge(_1, privacy: privacy) }
     end
 
     # Endorse's judgment of the whole task: when it may be taken in,
-    # external_* becomes endorsed_*. => why not, or nil when it may.
-    def self.endorse(db, task_id)
+    # external_* becomes endorsed_*. => why not, or nil when it may. By
+    # its rules, or by the users, as declassify.
+    def self.endorse(db, task_id, shown: nil, allowed: false)
+      judged(db, task_id, "endorse", shown, allowed) { |texts| [nil, texts.lazy.filter_map { Endorse.denial(_1) }.first] }
+    end
+
+    # What each judgment of the whole task is audited as, and how it moves
+    # the Attribute.
+    JUDGMENTS = { "declassify" => ["declassified", ->(attr) { Flow.declassify(attr) }],
+                  "endorse" => ["endorsed", ->(attr) { Flow.endorse(attr) }] }.freeze
+
+    # The whole task judged (how: declassify / endorse). By the rules (the
+    # block, given its texts: [what kind of thing was found, why not], why
+    # nil when it may); or by the users, who judged what they were shown
+    # (shown): it may when they allowed it and the task holds just that
+    # still. Audited with who judged (by: rules / users) and what was
+    # found, never the text nor what of it was found.
+    def self.judged(db, task_id, how, shown, allowed)
+      done, move = JUDGMENTS.fetch(how)
       db.atomically do
-        why = texts(db, task_id).lazy.filter_map { Endorse.denial(_1) }.first
-        Audit.record(db, "endorse", { "endorsed" => why.nil? }, task: task_id)
-        change_attribute(db, task_id, "endorse") { Flow.endorse(_1) } unless why
+        texts = texts(db, task_id)
+        found, why =
+          if shown.nil? then yield(texts)
+          elsif !allowed then [nil, "the users did not allow it"]
+          elsif texts != shown then [nil, "what the task holds now is not what the users were shown"]
+          else [nil, nil]
+          end
+        by = shown.nil? ? "rules" : "users"
+        Audit.record(db, how, { done => why.nil?, "found" => found, "by" => by }.compact, task: task_id)
+        change_attribute(db, task_id, how, { "by" => by }) { move.(_1) } unless why
         why
       end
     end
+    private_class_method :judged
 
     # Everything in the task: what it was given, and its session as it
     # was recorded (what came in, what its model wrote and called with).

@@ -25,7 +25,9 @@ module Mio
     # reads it, and sends only when they allowed, and only the texts they
     # were shown. Leave is not kept for another call. The audit
     # (declassify_call) says what was decided, with what kind of thing was
-    # found (Privacy#match), never what it was.
+    # found (Privacy#match), never what it was. declassify_task asks the
+    # users in the same way, for the whole task (Tools#judge_task): the
+    # same request (kind declassify, scope task) and answer.
 
     # What a held call asks the users (Tool's request: its kind).
     DECLASSIFY = "declassify"
@@ -90,11 +92,12 @@ module Mio
     end
 
     # What the app shows while a held call waits (Tool's request): what was
-    # found (why), where it would go (to), and what would go (texts).
+    # found (why), where it would go (to), and what would go (texts); for a
+    # whole task (declassify_task), scope task.
     def declassify_request(context)
       held = memo(context)&.dig("declassify")
       return nil unless held && held["state"] == "asked" && !declassify_response(context[:call_id])
-      { "kind" => DECLASSIFY, "found" => held["why"], "to" => held["to"], "texts" => held["texts"] }
+      { "kind" => DECLASSIFY, "found" => held["why"], "to" => held["to"], "texts" => held["texts"], "scope" => held["scope"] }.compact
     end
 
     # What the users chose for the call (a Response), or nil: not yet.

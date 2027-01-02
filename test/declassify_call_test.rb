@@ -236,6 +236,43 @@ class DeclassifyCallTest < Minitest::Test
     assert_equal [{ "q" => TERM }], sent
   end
 
+  # The whole task judged: what the rules find there, the users judge,
+  # shown everything in it; the chat's model reads none of it.
+  def test_the_whole_task_is_declassified_once_the_users_allow_it
+    @task = @db.add_task(content: { "question" => "Winter break at #{TERM}'s school", "urls" => [] }, attribute: %i[internal_read])
+    run_job(tool_call("declassify_task", {}))
+    judging = open_call
+    assert_equal "declassify_task", judging.dig("function", "name")
+    asked = get("/api/requests/#{judging["id"]}")[1]["request"]
+    assert_equal ["declassify", "task", @task["id"]], asked.values_at("kind", "scope", "task")
+    assert_equal Mio::Tasks.texts(@db, @task["id"]), asked["texts"]
+    assert_includes asked["found"], TERM.downcase
+    assert_equal [["declassify_asked", { "task" => @task["id"] }]], @db.events.map { _1.values_at("kind", "body") }
+    refute_match(/#{TERM}/i, chat_side)
+    assert_equal %i[internal_read], @db.task_attribute(@task["id"])
+
+    assert_equal 201, answer_leave(judging["id"], true)[0]
+    llm = run_job(answer("Done."))
+    assert_match(/\AJudged: the users read everything in this task so far and let it go outside/,
+                 llm.requests.first[:messages].last["content"])
+    assert_equal %i[declassified_read], @db.task_attribute(@task["id"])
+    judged = @db.audit(kind: "declassify").map { _1["detail"] }
+    assert_equal [[false, "private_term", "rules"], [true, nil, "users"]], judged.map { _1.values_at("declassified", "found", "by") }
+    moved = @db.audit(kind: "attribute_changed").last["detail"]
+    assert_equal ["declassify", "users", ["internal_read"], ["declassified_read"]], moved.values_at("cause", "by", "from", "to")
+    refute_match(/#{TERM}/i, JSON.generate(@db.audit))
+  end
+
+  def test_the_whole_task_refused_stays_as_it_is
+    @task = @db.add_task(content: { "question" => "Winter break at #{TERM}'s school", "urls" => [] }, attribute: %i[internal_read])
+    run_job(tool_call("declassify_task", {}))
+    answer_leave(open_call["id"], false)
+    llm = run_job(answer("Could not."))
+    assert_match(/\ANot judged so: the users did not allow it\. This task stays in internal_read/,
+                 llm.requests.first[:messages].last["content"])
+    assert_equal %i[internal_read], @db.task_attribute(@task["id"])
+  end
+
   def test_the_app_refuses_what_is_not_an_answer
     assert_equal 400, answer_leave(Mio::ID.new, "yes")[0]
     assert_equal 409, answer_leave(Mio::ID.new, true)[0]

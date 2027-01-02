@@ -147,6 +147,55 @@ class EndorseCallTest < Minitest::Test
     assert_equal %w[held accepted held], audit.map { _1["decision"] }
   end
 
+  def endorse_audit = @db.audit(kind: "endorse").map { _1["detail"].values_at("endorsed", "by") }
+
+  # What the users accepted for one call stays in the task, and the rules
+  # find it again when the whole task is judged: then the users judge it,
+  # shown everything in the task, in the app.
+  def whole_task_held
+    call = search_held
+    choose(call["id"], "accept")
+    run_job(tool_call("endorse_task", {}))
+    open_call
+  end
+
+  def test_accepted_the_whole_task_is_endorsed_once_the_users_allow_it
+    judging = whole_task_held
+    assert_equal "endorse_task", judging.dig("function", "name")
+    assert_nil @db.jobs.get(@task["session_id"]) # it waits
+    asked = get("/api/requests/#{judging["id"]}")[1]["request"]
+    assert_equal ["endorse", "task", @task["id"], "everything in this task so far", %w[drop accept]],
+                 asked.values_at("kind", "scope", "task", "from", "choices")
+    assert_equal Mio::Tasks.texts(@db, @task["id"]), asked["texts"]
+    assert_includes asked["text"], INJECTION
+    assert_includes asked["text"], "Where does the child go to school?" # the whole task, not only what was found
+    assert_equal %w[endorse_asked endorse_asked], @db.events.map { _1["kind"] }
+    refute_includes chat_side, "Hogwarts"
+    assert_equal %i[external_query], @db.task_attribute(@task["id"])
+    assert_includes @tools.get_task(ref(@task["id"])), "they give it in the app"
+
+    assert_equal 400, choose(judging["id"], "rewrite", text: "School: Sakura")[0] # a whole task is not rewritten
+    assert_equal 201, choose(judging["id"], "accept")[0]
+    llm = run_job(answer("Found it."))
+    assert_match(/\AJudged: the users read everything in this task so far and let it be taken in as checked/,
+                 llm.requests.first[:messages].last["content"])
+    assert_equal %i[endorsed_query], @db.task_attribute(@task["id"])
+    assert_equal [[false, "rules"], [true, "users"]], endorse_audit
+    moved = @db.audit(kind: "attribute_changed").last["detail"]
+    assert_equal ["endorse", "users", ["external_query"], ["endorsed_query"]], moved.values_at("cause", "by", "from", "to")
+    refute_includes chat_side, "Hogwarts"
+  end
+
+  def test_the_whole_task_dropped_stays_as_it_is
+    judging = whole_task_held
+    choose(judging["id"], "drop")
+    llm = run_job(answer("Could not check it."))
+    assert_match(/\ANot judged so: the users did not allow it\. This task stays in external_query/,
+                 llm.requests.first[:messages].last["content"])
+    assert_equal %i[external_query], @db.task_attribute(@task["id"])
+    assert_equal [[false, "rules"], [false, "users"]], endorse_audit
+  end
+
   def test_a_page_is_checked_and_not_fetched_again
     url = "https://school.example/"
     start(tool_call("web_fetch", { "url" => url }), urls: [url])
