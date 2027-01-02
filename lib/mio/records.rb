@@ -1,3 +1,5 @@
+require "json"
+
 module Mio
   # The record (the records table): what every LLM session is made of, one
   # entry at a time, as it happened: the user's messages, what the model
@@ -38,7 +40,7 @@ module Mio
     # sent to a model. What they did is in its part hidden from models, for
     # the tool whose call waited for it to read and tell as that call's
     # result: {"call" => the call's id, "response" => a Response
-    # (Tools.response)} (Chats#choose, Chats#respond). It is input only
+    # (response)} (Chats#choose, Chats#respond). It is input only
     # for the session whose call it answers (input_left?): one kept in the
     # chat for a task's call is that task's to read.
     def self.act?(r) = r["role"] == "user" && r["content"].to_s.empty?
@@ -46,7 +48,20 @@ module Mio
     # The Response a record gives the call of this id (an act's), or nil.
     def self.response_to(r, call_id)
       return nil unless act?(r) && r.dig("hidden_from_models", "call") == call_id
-      Tools.response(r.dig("hidden_from_models", "response"))
+      response(r.dig("hidden_from_models", "response"))
+    end
+
+    # A Response (what the users gave a call that waited for them:
+    # Tools::RESPONSE_SCHEMA) as a Hash with every part ({body, fields,
+    # declined}), or nil: not one, or nothing in it.
+    def self.response(value)
+      value = (JSON.parse(value) rescue nil) if value.is_a?(String)
+      return nil unless value.is_a?(Hash)
+      fields = value["fields"]
+      fields = (JSON.parse(fields) rescue nil) if fields.is_a?(String)
+      out = { "body" => value["body"].to_s.strip, "fields" => fields.is_a?(Hash) ? fields : {},
+              "declined" => [true, "true"].include?(value["declined"]) }
+      out["body"].empty? && out["fields"].empty? && !out["declined"] ? nil : out
     end
 
     # The calls of the session's last request with tool calls that have no
