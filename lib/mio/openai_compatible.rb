@@ -152,8 +152,18 @@ module Mio
       req = Net::HTTP::Post.new(@uri, headers)
       req.body = JSON.generate(body)
       res = http.request(req)
-      raise Error, "llm #{res.code}: #{res.body.to_s[0, 500]}" unless res.is_a?(Net::HTTPSuccess)
-      JSON.parse(res.body)
+      # What the endpoint said goes to the log only: an error ends up in a
+      # task's error, which models read, and it was not checked (Endorse).
+      unless res.is_a?(Net::HTTPSuccess)
+        @logger&.warn("llm #{res.code}: #{res.body.to_s[0, 500]}")
+        raise Error, "llm #{res.code}"
+      end
+      begin
+        JSON.parse(res.body)
+      rescue JSON::ParserError
+        @logger&.warn("llm: the reply is not JSON: #{res.body.to_s[0, 500]}")
+        raise Error, "llm: the reply is not JSON"
+      end
     rescue Net::ReadTimeout, Net::OpenTimeout, Errno::ECONNREFUSED, Errno::ECONNRESET, Errno::EHOSTUNREACH,
            OpenSSL::SSL::SSLError, SocketError => e
       raise Error, "llm: #{e.class}: #{e.message}"
